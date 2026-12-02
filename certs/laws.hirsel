@@ -1228,7 +1228,7 @@ fn spot(endpoint: String) -> s3.Bucket {
 fn takeover(r: Random) -> store.ClaimAuth {
     let mut attempt: Bytes = list.with_capacity(16u64)
     host.random(r, mut attempt)
-    store.ClaimAuth(expect: None, attempt: take attempt, class: Adopt)
+    store.ClaimAuth(expect: None, expect_progress: None, attempt: take attempt, class: Adopt)
 }
 
 fn bucket(n: Net, r: Random, endpoint: String, key: Secret) -> runner.Backing {
