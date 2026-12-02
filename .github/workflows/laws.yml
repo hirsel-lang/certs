@@ -49,6 +49,7 @@ jobs:
       - name: Check and audit the workspace
         run: |
           hirsel fmt --check .
+          hirsel fetch . --locked
           for package in acme dns_cloudflare dns_route53 certs; do
             hirsel check "$package" --frozen
           done

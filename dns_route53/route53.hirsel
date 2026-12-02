@@ -1,6 +1,6 @@
 // Amazon Route 53 as a DNS-01 provider of certs@1 (docs/spec/certs.md, CERT-4): one TXT
 // record set per name, written with ChangeResourceRecordSets and read with
-// ListResourceRecordSets, signed with s3.sigv4 (hirsel.ai/s3). Like `acme`, this is a pure step
+// ListResourceRecordSets, signed with aws_sigv4 (hirsel.ai/aws_sigv4). Like `acme`, this is a pure step
 // function over a call value: it sends nothing and holds no state, and the caller carries
 // each request. README.md states the contract.
 /// What the call does. Present leaves the value in the name's TXT set and returns once
@@ -377,17 +377,34 @@ fn change_body(c: Call, action: Action, values: List[String], ttl: u32, before: 
     out
 }
 
+fn derive_key(key: Secret, prefix: Bytes, data: Bytes, uses: String) -> Result[Secret,
+    SecretError] {
+    secret.derive_hmac_sha256(key, prefix, data, uses)
+}
+
+fn share_key(key: Secret) -> Secret noalloc {
+    secret.share(key)
+}
+
+fn hmac(key: Secret, data: Bytes) -> Result[Inline[u8, 32], MacError] noalloc {
+    secret.hmac_sha256(key, data)
+}
+
+fn key_ops() -> aws_sigv4.KeyOps noalloc {
+    aws_sigv4.KeyOps(derive: derive_key, share: share_key, hmac: hmac)
+}
+
 // Signs one request (SigV4 with host, x-amz-date and any session token) and returns it
 // as the fetch the caller carries.
 fn signed(p: Provider, clock: Clock, method: String, path: String, query: String, body: String) ->
     Result[std.http_client.Fetch, Error] {
     let now = host.wall_ms(clock)
     let root = secret.share(p.credentials.secret)
-    let signer = s3.sigv4.open(clock, take root, string.from(REGION), string.from(
-        SERVICE)) ?=> |_| Signing
-    let keys = s3.sigv4.share_keys(signer)
+    let signer = aws_sigv4.open(now, take root, string.from(REGION), string.from(SERVICE),
+        key_ops()) ?=> |_| Signing
+    let keys = aws_sigv4.share_keys(signer)
     let mut date: Bytes = list.with_capacity(16u64)
-    s3.sigv4.write_date(mut date, now) ?=> |_| Signing
+    aws_sigv4.write_date(mut date, now) ?=> |_| Signing
     let mut headers: List[std.http_client.Header] = list.new()
     list.push(mut headers, field("host", HOST))
     list.push(mut headers, std.http_client.Header(name: "x-amz-date", value: Public(clone(date))))
@@ -395,12 +412,12 @@ fn signed(p: Provider, clock: Clock, method: String, path: String, query: String
     if token {
         list.push(mut headers, field("x-amz-security-token", p.credentials.session_token))
     }
-    let request = s3.sigv4.Request(method: string.from(method), uri: string.from(path),
+    let request = aws_sigv4.Request(method: string.from(method), uri: string.from(path),
         query: string.from(query), headers: take headers,
         payload: Sha256(std.sha256.hash(string.as_bytes(body))))
     let mut scratch: Bytes = list.with_capacity(4096u64)
     let mut authorization: Bytes = list.with_capacity(512u64)
-    s3.sigv4.authorize(keys, mut authorization, mut scratch, now, now, p.credentials.access_key_id,
+    aws_sigv4.authorize(keys, mut authorization, mut scratch, now, now, p.credentials.access_key_id,
         request) ?=> |_| Signing
     let mut sent: List[std.http_client.Header] = list.new()
     list.push(mut sent,
