@@ -37,9 +37,10 @@ pub type Config: codec + send {
 
 pub fn defaults() -> Config {
     Config(directory: "https://acme-v02.api.letsencrypt.org/directory", contact: None,
-        terms_agreed: false, retry_initial_ms: 60000u64, retry_max_ms: 21600000u64, orders: Limit(
-        count: 150u64, window_ms: 10800000u64), domain: Limit(count: 25u64,
-        window_ms: 604800000u64), name_set: Limit(count: 2u64, window_ms: 604800000u64),
+        terms_agreed: false, retry_initial_ms: 60000u64, retry_max_ms: 21600000u64,
+        orders: Limit(count: 150u64, window_ms: 10800000u64),
+        domain: Limit(count: 25u64, window_ms: 604800000u64),
+        name_set: Limit(count: 2u64, window_ms: 604800000u64),
         failures: Limit(count: 3u64, window_ms: 3600000u64), dns_wait_ms: 600000u64)
 }
 
@@ -79,8 +80,8 @@ pub type Settings {
 
 fn limit_of(setting: Option[LimitSetting], otherwise: Limit) -> Limit {
     match setting {
-        Some(given) => Limit(count: given.count, window_ms: int.saturating_mul(given.window_s,
-            1000u64)),
+        Some(given) => Limit(count: given.count,
+            window_ms: int.saturating_mul(given.window_s, 1000u64)),
         None => otherwise,
     }
 }
@@ -126,7 +127,7 @@ type AccountRow: codec + send {
 }
 
 type NameRow: codec + send {
-    challenge: acme.Challenge,
+    subject: acme.OrderSubject,
     group: String
 }
 
@@ -183,7 +184,9 @@ pub opaque type Tables: shareable + send {
     budget: store.Table[String, List[u64]],
     armed: store.Table[String, u64],
     dns: store.Table[String, String],
+    https_records: store.Table[String, Advertisement],
     kek: store.Table[String, Rotation],
+    ticket_keys: store.Table[String, List[TicketRow]],
     triggers: runner.triggers.Tables,
     steps: runner.steps.Tables
 }
@@ -223,10 +226,13 @@ pub fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let budget: store.Table[String, List[u64]] = table(mut d, "certs.budget")?
     let armed: store.Table[String, u64] = table(mut d, "certs.armed")?
     let dns: store.Table[String, String] = table(mut d, "certs.dns")?
+    let https_records: store.Table[String, Advertisement] = table(mut d, "certs.https_records")?
     let kek: store.Table[String, Rotation] = table(mut d, "certs.kek")?
+    let ticket_keys: store.Table[String, List[TicketRow]] = table(mut d, "certs.ticket_keys")?
     Ok(Tables(account: take account, names: take names, groups: take groups, certs: take certs,
         orders: take orders, challenges: take challenges, budget: take budget, armed: take armed,
-        dns: take dns, kek: take kek, triggers: take waiting, steps: take step_handles))
+        dns: take dns, https_records: take https_records, kek: take kek,
+        ticket_keys: take ticket_keys, triggers: take waiting, steps: take step_handles))
 }
 
 fn trigger_tables(h: Tables) -> runner.triggers.Tables {
@@ -289,8 +295,8 @@ pub type Pending: codec + send {
 /// The pending order of `name`, if it has one.
 pub fn pending(tx: store.Tx, h: Tables, name: String) -> Result[Option[Pending], store.Error] {
     match store.fetch(tx, h.orders, name)? {
-        Some(row) => Ok(Some(Pending(attempt: row.attempt, retry_at: row.retry_at, held: clone(
-            row.held), cause: clone(row.cause)))),
+        Some(row) => Ok(Some(Pending(attempt: row.attempt, retry_at: row.retry_at,
+            held: clone(row.held), cause: clone(row.cause)))),
         None => Ok(None),
     }
 }
@@ -402,8 +408,8 @@ fn arm(mut tx: store.Tx, h: Tables, name: String, due: runner.triggers.Due) -> R
     let target = (take made) ?=> |_| Trigger
     let mut entries = runner.triggers.empty_entries()
     runner.triggers.allow(mut entries, target) ?=> |_| Trigger
-    let _ = runner.steps.schedule(mut tx, h.steps, entries, target, Renew(name: clone(name),
-        seq: seq), STEP_CAP, due) ?=> |_| Trigger
+    let _ = runner.steps.schedule(mut tx, h.steps, entries, target,
+        Renew(name: clone(name), seq: seq), STEP_CAP, due) ?=> |_| Trigger
     Ok(())
 }
 
@@ -421,6 +427,7 @@ pub type SetNames: codec + send {
 pub type NameError: codec + send =
     ChallengeForWildcard(String)
     | ChallengeForIp(String)
+    | InvalidName(String)
     | NoDnsProvider(String)
     | Taken(String)
     | Rejected
@@ -466,10 +473,10 @@ pub fn write_names(mut tx: store.Tx, h: Tables, arg: SetNames) -> Result[(), Nam
         if wildcard && answered != Dns01 {
             return Error(ChallengeForWildcard(clone(wanted.name)))
         }
-        if answered == Dns01 {
-            if let Ok(_) = std.net.parse_ip(wanted.name) {
-                return Error(ChallengeForIp(clone(wanted.name)))
-            }
+        let subject = match acme.parse_subject(wanted.name, answered) {
+            Ok(take subject) => take subject,
+            Error(IpChallengeRequired) => return Error(ChallengeForIp(clone(wanted.name))),
+            Error(_) => return Error(InvalidName(clone(wanted.name))),
         }
         if answered == Dns01 && kept(zone_entry(tx, h, wanted.name))? == None {
             return Error(NoDnsProvider(clone(wanted.name)))
@@ -479,14 +486,15 @@ pub fn write_names(mut tx: store.Tx, h: Tables, arg: SetNames) -> Result[(), Nam
                 if row.group != arg.group {
                     return Error(Taken(clone(wanted.name)))
                 }
-                if row.challenge != answered {
-                    kept(store.put(mut tx, h.names, wanted.name, NameRow(challenge: answered,
-                        group: clone(arg.group))))?
+                if acme.challenge_for(row.subject) != answered {
+                    kept(store.put(mut tx, h.names, wanted.name,
+                        NameRow(subject: clone(subject), group: clone(arg.group))))?
                 }
             },
             None => {
-                kept(store.put(mut tx, h.names, wanted.name, NameRow(challenge: answered,
-                    group: clone(arg.group))))?
+                kept(store.put(mut tx, h.names, wanted.name,
+                    NameRow(subject: clone(subject), group: clone(arg.group))))?
+                want_https(mut tx, h, wanted.name) ?=> |_| Rejected
                 if let Error(_) = arm(mut tx, h, wanted.name, AfterCommit) {
                     return Error(Rejected)
                 }
@@ -497,6 +505,7 @@ pub fn write_names(mut tx: store.Tx, h: Tables, arg: SetNames) -> Result[(), Nam
     for old in before {
         if !std.list.contains(after, old) {
             kept(forget(mut tx, h, old))?
+            want_https(mut tx, h, old) ?=> |_| Rejected
         }
     }
     kept(store.put(mut tx, h.groups, arg.group, after))
@@ -576,7 +585,7 @@ pub type Carried: codec + send = Replied(Reply) | Unsent | Doubt
 /// durable; `lookup` is set when the request resolves a doubtful step. Fetch is GET,
 /// Probe is HEAD, and Submit is POST of `body` as application/jose+json.
 pub type Exchange: send {
-    step: Option[acme.Step],
+    step: Option[acme.NextStep],
     id: Bytes,
     lookup: bool,
     verb: Verb,
@@ -610,7 +619,8 @@ fn seed_copy(s: Seed) -> Seed {
     }
     let mut dns: List[DnsGrant] = list.new()
     for g in s.dns {
-        list.push(mut dns, DnsGrant(entry: clone(g.entry), provider: share_provider(g.provider)))
+        list.push(mut dns, DnsGrant(entry: clone(g.entry), provider: share_provider(g.provider),
+            https_zone: clone(g.https_zone)))
     }
     Seed(carrier: channel.sender(s.carrier), dns: take dns, keks: take keks, random: s.random,
         clock: s.clock, config: clone(s.config))
@@ -648,7 +658,7 @@ fn make_grants(seed: Seed, unused_handles: Tables, ctx: runner.TriggerContext) -
     Ok(Grants(context: runner.share_trigger_context(ctx), seed: seed_copy(seed)))
 }
 
-fn carry(p: Seed, step: Option[acme.Step], id: Bytes, looking: bool, request: acme.Request) ->
+fn carry(p: Seed, step: Option[acme.NextStep], id: Bytes, looking: bool, request: acme.Request) ->
     Carried waits {
     let verb: Verb = match request.method {
         Get => Fetch,
@@ -680,7 +690,7 @@ type Minted: codec + send {
 }
 
 type MintAsk: codec + send {
-    name: String,
+    subject: acme.OrderSubject,
     gen: u32
 }
 
@@ -689,18 +699,13 @@ type MintAsk: codec + send {
 // the first order of a directory keeps, and the jitter of CERT-3. Nothing here reaches
 // the CA.
 fn mint(p: Seed, take ask: MintAsk) -> Result[Minted, Fault] {
-    let MintAsk(name: take name, gen: gen) = take ask
+    let MintAsk(subject: take subject, gen: gen) = take ask
     let Some(at) = kek_at(p, gen) else {
         return Error(Kek)
     }
     let mut public: Bytes = list.with_capacity(65u64)
     let key = secret.sign_key(P256, p.random, "tls_serve sign(p256)", mut public) ?=> |_| Key
-    let mut names: List[std.x509_build.San] = list.new()
-    let san: std.x509_build.San = match std.net.parse_ip(name) {
-        Ok(ip) => Address(ip),
-        Error(_) => Dns(take name),
-    }
-    list.push(mut names, take san)
+    let names = acme.sans(subject)
     let mut csr: Bytes = list.new()
     std.x509_build.csr_p256(mut csr, key, p.random, public, names) ?=> |_| Csr
     let mut key_wrap: Bytes = list.with_capacity(WRAP_BYTES)
@@ -730,7 +735,7 @@ type Outbound: codec + send {
 // attempt looks it up. Unreadable: the reply was not ACME.
 type Onward: codec + send =
     More(u64)
-    | Chain(Bytes)
+    | Chain(Bytes, acme.Endpoints)
     | Refused(acme.Failure)
     | Unsent
     | Lost
@@ -744,8 +749,8 @@ type Stepped: codec + send {
 fn exchange(p: Seed, id: Bytes, take o: acme.Order, a: Outbound, looking: bool) -> Result[Stepped,
     Fault] waits {
     if a.wait_ms > 0u64 {
-        host.sleep_until(p.clock, int.saturating_add(host.mono_ns(p.clock), int.saturating_mul(
-            a.wait_ms, 1000000u64)))
+        host.sleep_until(p.clock,
+            int.saturating_add(host.mono_ns(p.clock), int.saturating_mul(a.wait_ms, 1000000u64)))
     }
     let Some(at) = kek_at(p, a.account_gen) else {
         return Error(Kek)
@@ -772,10 +777,10 @@ fn exchange(p: Seed, id: Bytes, take o: acme.Order, a: Outbound, looking: bool) 
             Some(ms) => ms,
             None => 0u64,
         }))),
-        Ok((take next, Issued(take chain))) => Ok(Stepped(order: take next, next: Chain(
-            take chain))),
-        Ok((take next, Failed(take failure))) => Ok(Stepped(order: take next, next: Refused(
-            take failure))),
+        Ok((take next, Issued(take chain, take e))) => Ok(
+            Stepped(order: take next, next: Chain(take chain, take e))),
+        Ok((take next, Failed(take failure))) => Ok(
+            Stepped(order: take next, next: Refused(take failure))),
         Error(_) => Ok(Stepped(order: acme.doubt(take before), next: Unreadable)),
     }
 }
@@ -825,8 +830,8 @@ fn provider_of(p: Seed, entry: String) -> Option[DnsProvider] {
 }
 
 fn txt_until(p: Seed) -> Until {
-    At(p.clock, int.saturating_add(host.mono_ns(p.clock), int.saturating_mul(p.config.dns_wait_ms,
-        1000000u64)))
+    At(p.clock, int.saturating_add(host.mono_ns(p.clock),
+        int.saturating_mul(p.config.dns_wait_ms, 1000000u64)))
 }
 
 fn txt_send(p: Seed, id: Bytes, take a: Txt) -> Result[TxtDone, Fault] waits {
@@ -896,16 +901,13 @@ fn txt_step(mut ctx: runner.steps.Ctx[Seed], name: String, take a: Txt) -> Resul
 
 // The TXT record to present before the challenge is marked ready, unless this run has.
 fn to_present(o: acme.Order, presented: Option[String]) -> Option[(String, String)] {
-    if o.step != MarkReady {
+    if !acme.ready_to_mark(o) {
         return None
     }
-    let Some(answer) = view o.answer else {
+    let Some(proof) = acme.pending_proof(o) else {
         return None
     }
-    if answer.marked {
-        return None
-    }
-    match view answer.proof {
+    match proof {
         DnsRecord(name: name, value: value) => if presented == Some(clone(value)) {
             None
         } else {
@@ -918,10 +920,10 @@ fn to_present(o: acme.Order, presented: Option[String]) -> Option[(String, Strin
 // The TXT record to clear once its authorisation settles: the step moved past it, or the
 // order ended. A request whose fate is unknown leaves the authorisation pending.
 fn to_clear(before: acme.Order, stepped: Stepped) -> Option[(String, String)] {
-    let Some(answer) = view before.answer else {
+    let Some(proof) = acme.pending_proof(before) else {
         return None
     }
-    let DnsRecord(name: name, value: value) = view answer.proof else {
+    let DnsRecord(name: name, value: value) = proof else {
         return None
     }
     match view stepped.next {
@@ -929,8 +931,8 @@ fn to_clear(before: acme.Order, stepped: Stepped) -> Option[(String, String)] {
         Lost => return None,
         Unreadable => return None,
         More(_) => {
-            if let Some(now) = view stepped.order.answer {
-                if let DnsRecord(value: still, ..) = view now.proof {
+            if let Some(now) = acme.pending_proof(stepped.order) {
+                if let DnsRecord(value: still, ..) = now {
                     if still == value {
                         return None
                     }
@@ -1029,7 +1031,7 @@ fn count_order(mut tx: store.Tx, h: Tables, name: String, config: Config, now: u
 fn gate(mut tx: store.Tx, h: Tables, name: String, order: acme.Order, config: Config, now: u64) ->
     Result[Option[Deferred], Fault] {
     let next = acme.at(order)
-    if next == NewOrder && order.replaces == None {
+    if next == NewOrder && !acme.has_replaces(order) {
         if let Some(held) = order_budget(tx, h, name, config, now)? {
             return Ok(Some(take held))
         }
@@ -1103,8 +1105,8 @@ fn failed(mut tx: store.Tx, h: Tables, name: String, config: Config, row: OrderR
     }
     let retry_at = int.saturating_add(now, delay)
     stored(store.put(mut tx, h.orders, name, OrderRow(live: take keep, attempt: attempt,
-        retry_at: retry_at, no_replaces: row.no_replaces || no_replaces, held: None, cause: Some(
-        string.from(cause)), routes: take routes)))?
+        retry_at: retry_at, no_replaces: row.no_replaces || no_replaces, held: None,
+        cause: Some(string.from(cause)), routes: take routes)))?
     arm(mut tx, h, name, At(retry_at))?
     Ok(Retrying(attempt, retry_at))
 }
@@ -1142,8 +1144,8 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
         }
     }
     let resumable: Option[(acme.Order, Signer)] = match view row.live {
-        Some(live) => Some((clone(live.order), Signer(wrap: clone(live.account_wrap), public: clone(
-            live.account_public), gen: live.account_gen))),
+        Some(live) => Some((clone(live.order), Signer(wrap: clone(live.account_wrap),
+            public: clone(live.account_public), gen: live.account_gen))),
         None => None,
     }
     if let Some((take order, take signer)) = take resumable {
@@ -1166,8 +1168,8 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     let account: AccountRow = match stored(store.fetch(tx, h.account, a.config.directory))? {
         Some(take saved) => take saved,
         None => {
-            let made = AccountRow(url: None, contact: string.from(contact), key_wrap: clone(
-                a.minted.account_wrap), public: clone(a.minted.account_public),
+            let made = AccountRow(url: None, contact: string.from(contact),
+                key_wrap: clone(a.minted.account_wrap), public: clone(a.minted.account_public),
                 kek_gen: a.minted.kek_gen)
             stored(store.put(mut tx, h.account, a.config.directory, made))?
             take made
@@ -1183,21 +1185,19 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     }
     let mut contacts: List[String] = list.new()
     list.push(mut contacts, clone(account.contact))
-    let mut names: List[String] = list.new()
-    list.push(mut names, clone(a.name))
     let order = acme.order(acme.Account(directory: clone(a.config.directory),
-        contact: take contacts, terms_agreed: true, url: clone(account.url)), take names,
-        named.challenge, clone(a.minted.csr), take replaces, None)
+        contact: take contacts, terms_agreed: true, url: clone(account.url)), clone(named.subject),
+        clone(a.minted.csr), take replaces)
     if let Some(take held) = gate(mut tx, h, a.name, order, a.config, now)? {
         return Ok(Stop(hold(mut tx, h, a.name, take row, take held)?))
     }
     stored(store.put(mut tx, h.orders, a.name, OrderRow(live: Some(Live(order: clone(order),
-        key_wrap: clone(a.minted.key_wrap), kek_gen: a.minted.kek_gen, account_wrap: clone(
-        account.key_wrap), account_public: clone(account.public), account_gen: account.kek_gen)),
-        attempt: row.attempt, retry_at: 0u64, no_replaces: row.no_replaces, held: None,
-        cause: clone(row.cause), routes: list.new())))?
-    Ok(Go(take order, Signer(wrap: clone(account.key_wrap), public: clone(account.public),
-        gen: account.kek_gen)))
+        key_wrap: clone(a.minted.key_wrap), kek_gen: a.minted.kek_gen,
+        account_wrap: clone(account.key_wrap), account_public: clone(account.public),
+        account_gen: account.kek_gen)), attempt: row.attempt, retry_at: 0u64,
+        no_replaces: row.no_replaces, held: None, cause: clone(row.cause), routes: list.new())))?
+    Ok(Go(take order,
+        Signer(wrap: clone(account.key_wrap), public: clone(account.public), gen: account.kek_gen)))
 }
 
 type Advance: codec + send {
@@ -1221,8 +1221,8 @@ fn fallback(not_before: u64, not_after: u64, jitter: u64) -> u64 {
     not_before + lifetime / 3u64 * 2u64 + drawn
 }
 
-fn install(mut tx: store.Tx, h: Tables, a: Advance, row: OrderRow, live: Live, chain: Bytes) ->
-    Result[Verdict, Fault] {
+fn install(mut tx: store.Tx, h: Tables, a: Advance, row: OrderRow, live: Live, chain: Bytes,
+    endpoints: acme.Endpoints) -> Result[Verdict, Fault] {
     let Some(der) = leaf(chain) else {
         return Ok(Done(failed(mut tx, h, a.name, a.config, row, None, "chain", None, false)?))
     }
@@ -1234,15 +1234,13 @@ fn install(mut tx: store.Tx, h: Tables, a: Advance, row: OrderRow, live: Live, c
     }
     let _ = stored(store.delete(mut tx, h.orders, a.name))?
     // The chain and its key are one row: no reader pairs two issuances (CERT-5).
-    stored(store.put(mut tx, h.certs, a.name, CertRow(chain: clone(chain), key_wrap: clone(
-        live.key_wrap), kek_gen: live.kek_gen, not_before: not_before, not_after: not_after,
-        renew_at: fallback(not_before, not_after, a.jitter), ari: None)))?
+    stored(store.put(mut tx, h.certs, a.name, CertRow(chain: clone(chain),
+        key_wrap: clone(live.key_wrap), kek_gen: live.kek_gen, not_before: not_before,
+        not_after: not_after, renew_at: fallback(not_before, not_after, a.jitter), ari: None)))?
     let mut ask: Option[AriAsk] = None
-    if let Some(endpoints) = view a.stepped.order.endpoints {
-        if endpoints.renewal_info != None {
-            if let Some(id) = acme.certificate_id(der) {
-                ask = Some(AriAsk(endpoints: clone(endpoints), id: take id))
-            }
+    if endpoints.renewal_info != None {
+        if let Some(id) = acme.certificate_id(der) {
+            ask = Some(AriAsk(endpoints: clone(endpoints), id: take id))
         }
     }
     Ok(Fresh(take ask))
@@ -1262,7 +1260,7 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
     let order = view a.stepped.order
     match view a.stepped.next {
         More(_) => {
-            if let Some(url) = view order.account.url {
+            if let Some(url) = acme.account_location(order) {
                 if let Some(take saved) = stored(store.fetch(tx, h.account, a.config.directory))? {
                     if saved.url == None {
                         let mut named = take saved
@@ -1275,8 +1273,8 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
                 let _ = stored(store.delete(mut tx, h.challenges, route))?
             }
             let mut routes: List[String] = list.new()
-            if let Some(answer) = view order.answer {
-                match view answer.proof {
+            if let Some(proof) = acme.pending_proof(order) {
+                match proof {
                     HttpToken(token: token, key_authorization: text) => {
                         let route = http_route(token)
                         let mut value: Bytes = list.new()
@@ -1303,7 +1301,7 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
             stored(store.put(mut tx, h.orders, a.name, saved))?
             Ok(Continue)
         },
-        Chain(chain) => install(mut tx, h, a, row, live, chain),
+        Chain(chain, endpoints) => install(mut tx, h, a, row, live, chain, endpoints),
         Refused(failure) => {
             let mut floor: Option[u64] = None
             let mut no_replaces = false
@@ -1311,7 +1309,7 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
                 Rejected(problem) => {
                     floor = problem.retry_after_ms
                     // RFC 9773 section 5: the next attempt orders without the field.
-                    no_replaces = order.replaces != None && order.step == NewOrder
+                    no_replaces = acme.has_replaces(order) && acme.creating_order(order)
                     clone(problem.kind)
                 },
                 Validation(_) => {
@@ -1328,8 +1326,8 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
             let keep = Live(order: clone(order), key_wrap: clone(live.key_wrap),
                 kek_gen: live.kek_gen, account_wrap: clone(live.account_wrap),
                 account_public: clone(live.account_public), account_gen: live.account_gen)
-            Ok(Done(failed(mut tx, h, a.name, a.config, row, Some(take keep), "unsent", None,
-                false)?))
+            Ok(Done(
+                failed(mut tx, h, a.name, a.config, row, Some(take keep), "unsent", None, false)?))
         },
         Lost => {
             let keep = Live(order: clone(order), key_wrap: clone(live.key_wrap),
@@ -1421,8 +1419,21 @@ type Run: codec + send {
     held: Option[u32]
 }
 
-// The generation that wraps this run's keys: the one the Store names, or, before any key
-// is wrapped, the newest the holder has, which this records.
+type PrepareMint: codec + send {
+    name: String,
+    held: Option[u32]
+}
+
+// Read the validated identifier and select the wrapping generation in one step.
+fn prepare_mint(mut tx: store.Tx, h: Tables, a: PrepareMint) -> Result[Option[MintAsk], Fault] {
+    let Some(named) = stored(store.fetch(tx, h.names, a.name))? else {
+        return Ok(None)
+    }
+    let gen = wrapping(mut tx, h, a.held)?
+    Ok(Some(MintAsk(subject: clone(named.subject), gen: gen)))
+}
+
+// The generation that wraps new keys, recording the first when necessary.
 fn wrapping(mut tx: store.Tx, h: Tables, held: Option[u32]) -> Result[u32, Fault] {
     let row: Rotation = match stored(store.fetch(tx, h.kek, EDGE))? {
         Some(take saved) => take saved,
@@ -1434,35 +1445,36 @@ fn wrapping(mut tx: store.Tx, h: Tables, held: Option[u32]) -> Result[u32, Fault
     let Some(gen) = held else {
         return Error(Kek)
     }
-    stored(store.put(mut tx, h.kek, EDGE, Rotation(gen: Some(gen), asked: row.asked,
-        refused: row.refused, seq: row.seq)))?
+    stored(store.put(mut tx, h.kek, EDGE,
+        Rotation(gen: Some(gen), asked: row.asked, refused: row.refused, seq: row.seq)))?
     Ok(gen)
 }
 
 fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
     runner.steps.StepError[Fault]] waits {
-    let gen: u32 = match runner.steps.transaction(mut ctx, (run.held : Option[u32]), code.describe(
-        wrapping)) {
-        Ok(named) => named,
-        Error(Callback(fault)) => return runner.steps.transaction(mut ctx, GiveUp(name: clone(
-            run.name), config: clone(run.config), cause: fault_name(fault)), code.describe(
-            give_up)),
+    let minting: MintAsk = match runner.steps.transaction(mut ctx,
+        PrepareMint(name: clone(run.name), held: run.held), code.describe(prepare_mint)) {
+        Ok(Some(take ask)) => take ask,
+        Ok(None) => return Ok(Gone),
+        Error(Callback(fault)) => return runner.steps.transaction(mut ctx,
+            GiveUp(name: clone(run.name), config: clone(run.config), cause: fault_name(fault)),
+            code.describe(give_up)),
         Error(take other) => return Error(take other),
     }
-    let minting = MintAsk(name: clone(run.name), gen: gen)
     let drawn = runner.steps.step(mut ctx, (clone(minting) : MintAsk), code.describe(mint))
     let minted: Minted = match take drawn {
         Ok(take made) => take made,
         // Minting reaches nothing outside this host: a doubtful draw is drawn again.
         Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, take minting,
             code.describe(mint))?,
-        Error(Callback(fault)) => return runner.steps.transaction(mut ctx, GiveUp(name: clone(
-            run.name), config: clone(run.config), cause: fault_name(fault)), code.describe(
-            give_up)),
+        Error(Callback(fault)) => return runner.steps.transaction(mut ctx,
+            GiveUp(name: clone(run.name), config: clone(run.config), cause: fault_name(fault)),
+            code.describe(give_up)),
         Error(take other) => return Error(take other),
     }
-    let plan: Plan = runner.steps.transaction(mut ctx, Begin(name: clone(run.name), seq: run.seq,
-        config: clone(run.config), minted: clone(minted)), code.describe(begin))?
+    let plan: Plan = runner.steps.transaction(mut ctx,
+        Begin(name: clone(run.name), seq: run.seq, config: clone(run.config), minted: clone(
+        minted)), code.describe(begin))?
     let (take first, take signer) = match take plan {
         Go(take o, take key) => (take o, take key),
         Stop(take outcome) => return Ok(take outcome),
@@ -1473,18 +1485,20 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
     let mut presented: Option[String] = None
     loop {
         if used + 16u64 > STEP_CAP {
-            return runner.steps.transaction(mut ctx, GiveUp(name: clone(run.name), config: clone(
-                run.config), cause: "steps"), code.describe(give_up))
+            return runner.steps.transaction(mut ctx,
+                GiveUp(name: clone(run.name), config: clone(run.config), cause: "steps"),
+                code.describe(give_up))
         }
         used += 2u64
         if let Some((take record, take value)) = to_present(order, presented) {
             used += 4u64
-            let done = txt_step(mut ctx, run.name, Txt(entry: string.new(), name: take record,
-                value: clone(value), op: Publish))?
+            let done = txt_step(mut ctx, run.name,
+                Txt(entry: string.new(), name: take record, value: clone(value), op: Publish))?
             if !settled(done) {
                 // Not presented: the challenge is not marked ready, and the attempt fails.
-                return runner.steps.transaction(mut ctx, GiveUp(name: clone(run.name),
-                    config: clone(run.config), cause: "dns"), code.describe(give_up))
+                return runner.steps.transaction(mut ctx,
+                    GiveUp(name: clone(run.name), config: clone(run.config), cause: "dns"),
+                    code.describe(give_up))
             }
             presented = Some(take value)
         }
@@ -1495,9 +1509,9 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
             Ok(take answered) => take answered,
             Error(InDoubt(doubt)) => runner.steps.resolve_keyed(mut ctx, doubt, take out,
                 code.describe(send), code.describe(find))?,
-            Error(Callback(fault)) => return runner.steps.transaction(mut ctx, GiveUp(name: clone(
-                run.name), config: clone(run.config), cause: fault_name(fault)), code.describe(
-                give_up)),
+            Error(Callback(fault)) => return runner.steps.transaction(mut ctx,
+                GiveUp(name: clone(run.name), config: clone(run.config), cause: fault_name(fault)),
+                code.describe(give_up)),
             Error(take other) => return Error(take other),
         }
         let verdict: Verdict = runner.steps.transaction(mut ctx, Advance(name: clone(run.name),
@@ -1506,8 +1520,8 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
         if let Some((take record, take value)) = to_clear(order, stepped) {
             used += 4u64
             // A clear the provider refuses leaves a stale TXT record and changes no order.
-            let _ = txt_step(mut ctx, run.name, Txt(entry: string.new(), name: take record,
-                value: take value, op: Withdraw))?
+            let _ = txt_step(mut ctx, run.name,
+                Txt(entry: string.new(), name: take record, value: take value, op: Withdraw))?
             presented = None
         }
         match take verdict {
@@ -1535,8 +1549,9 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
                     },
                     None => None,
                 }
-                return runner.steps.transaction(mut ctx, Settle(name: clone(run.name),
-                    jitter: minted.jitter, window: take window), code.describe(settle))
+                return runner.steps.transaction(mut ctx,
+                    Settle(name: clone(run.name), jitter: minted.jitter, window: take window),
+                    code.describe(settle))
             },
         }
     }
@@ -1567,7 +1582,7 @@ pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner
     runner.transact_recovered(mut registry, code.describe(ask_rewrap), ENTRY_BYTES,
         runner.DEFAULT_STEPS)?
     runner.steps.register(mut registry, step_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
-    runner.steps.register_transaction(mut registry, code.describe(wrapping), step_tables,
+    runner.steps.register_transaction(mut registry, code.describe(prepare_mint), step_tables,
         same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.steps.register_transaction(mut registry, code.describe(take_up), step_tables,
         same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
@@ -1589,6 +1604,11 @@ pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner
         same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.steps.register_transaction(mut registry, code.describe(entry_for), step_tables,
         same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut registry, code.describe(plan_https), step_tables,
+        same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut registry, code.describe(finish_https), step_tables,
+        same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.granted(mut registry, code.describe(advertise), ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(renew), ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(rewrap), ENTRY_BYTES, runner.DEFAULT_STEPS)
 }
@@ -1610,16 +1630,19 @@ pub fn place_setup(take backing: runner.Backing, sizes: store.Settings, c: Clock
     let turned: Result[runner.triggers.Entry[Rewrap], std.codec.EncodeError] =
         runner.triggers.granted(code.describe(rewrap))
     result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take turned)))
-    let triggered = runner.TriggerConfig(entries: take entries, author: store.Caller(issuer: 0u8,
-        subject: list.new()))
+    let advertised: Result[runner.triggers.Entry[HttpsWork], std.codec.EncodeError] =
+        runner.triggers.granted(code.describe(advertise))
+    result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take advertised)))
+    let triggered = runner.TriggerConfig(entries: take entries,
+        author: store.Caller(issuer: 0u8, subject: list.new()))
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     wire.n_pool = PLACE_BYTES
     runner.PlaceSetup(startup: None, backing: take backing, sizes: clone(sizes), selection: Reopen,
         place: code.describe(place), n_place: PLACE_BYTES, schema: code.describe(schema),
         session: wire, max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
         listen: Network(std.net.localhost(0u16)), net: n, tasks: tasks, clock: c, random: r,
-        telemetry: trace_sink, stop: runner.Stop(lag_ms: 0u64, grace_ms: 1000u64), triggers: Some(
-        take triggered), idle: None, http: None, members: None)
+        telemetry: trace_sink, stop: runner.Stop(lag_ms: 0u64, grace_ms: 1000u64),
+        triggers: Some(take triggered), idle: None, http: None, members: None)
 }
 
 /// The serving configuration of `setup` with the `seed` every run is granted. A seed with

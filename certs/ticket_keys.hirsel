@@ -1,0 +1,145 @@
+/// A key delivered to the TLS host. Its issuance time is Unix milliseconds.
+pub type TicketKey: send {
+    key: Secret,
+    issued_at: u64
+}
+
+pub type TicketSet: send {
+    keys: List[TicketKey],
+    encrypt_at: Option[u64]
+}
+
+pub opaque type WrappedTicket: codec + send {
+    blob: Bytes,
+    kek_gen: u32
+}
+
+type TicketRow: codec + send {
+    wrapped: WrappedTicket,
+    issued_at: u64
+}
+
+/// One full replacement snapshot. Its serializable values are wrapped under edge KEKs.
+pub opaque type TicketSnapshot: codec + send {
+    rows: List[TicketRow],
+    encrypt_at: Option[u64]
+}
+
+const TICKET_ISSUE_MS: u64 = 43200000u64
+
+const TICKET_KEEP_MS: u64 = 86400000u64
+
+const TICKET_USE: String = "tls_ticket"
+
+/// Wrap a fresh host-minted key before entering a Store transaction or recorded step.
+/// The mint must supply an opaque 32-byte Secret sealed for tls_ticket.
+pub fn wrap_ticket(kek: Kek, key: Secret) -> Result[WrappedTicket, Fault] {
+    let mut blob: Bytes = list.with_capacity(WRAP_BYTES)
+    let _ = secret.wrap(kek.key, key, mut blob) ?=> |_| Kek
+    Ok(WrappedTicket(blob: take blob, kek_gen: kek.gen))
+}
+
+fn ticket_rows(tx: store.Tx, h: Tables) -> Result[List[TicketRow], store.Error] {
+    match store.fetch(tx, h.ticket_keys, EDGE)? {
+        Some(take rows) => Ok(take rows),
+        None => Ok(list.new()),
+    }
+}
+
+fn alive(issued: u64, now: u64, lifetime: u64) -> bool noalloc {
+    issued <= now && now - issued < lifetime
+}
+
+fn live_tickets(rows: List[TicketRow], now: u64) -> TicketSnapshot {
+    let mut live: List[TicketRow] = list.new()
+    let mut encrypt: Option[u64] = None
+    for row in rows {
+        if alive(row.issued_at, now, TICKET_KEEP_MS) {
+            list.push(mut live, clone(row))
+        }
+        if alive(row.issued_at, now, TICKET_ISSUE_MS) {
+            if let Some(newer) = encrypt {
+                if newer >= row.issued_at {
+                    continue
+                }
+            }
+            encrypt = Some(row.issued_at)
+        }
+    }
+    TicketSnapshot(rows: take live, encrypt_at: encrypt)
+}
+
+/// Retire expired keys and install a prepared key when the encrypt window rolls over.
+/// Returns the full current set, including the preceding key still usable for decryption.
+/// An absent candidate leaves encryption disabled when a key is due.
+pub fn rotate_tickets(mut tx: store.Tx, h: Tables, take candidate: Option[WrappedTicket]) -> Result[
+    TicketSnapshot, Fault] {
+    let now = store.info(mut tx).at
+    let mut rows = stored(ticket_rows(tx, h))?
+    let mut i = list.len(rows)
+    let mut latest_issued: Option[u64] = None
+    let mut changed = false
+    while i != 0u64 {
+        i -= 1u64
+        let issued = rows[i].issued_at
+        if issued <= now && now - issued >= TICKET_KEEP_MS {
+            let _ = list.remove(mut rows, i)
+            changed = true
+        } else if latest_issued == None {
+            latest_issued = Some(issued)
+        }
+    }
+    let due = match latest_issued {
+        Some(issued) => issued <= now && !alive(issued, now, TICKET_ISSUE_MS),
+        None => true,
+    }
+    if due {
+        if let Some(take wrapped) = take candidate {
+            let gen = wrapping(mut tx, h, Some(wrapped.kek_gen))?
+            if gen != wrapped.kek_gen {
+                return Error(Kek)
+            }
+            list.push(mut rows, TicketRow(wrapped: take wrapped, issued_at: now))
+            changed = true
+        }
+    }
+    let snapshot = live_tickets(rows, now)
+    if changed {
+        stored(store.put(mut tx, h.ticket_keys, EDGE, take rows))?
+    }
+    Ok(take snapshot)
+}
+
+/// Read the full replacement feed at the supplied wall time.
+pub fn ticket_snapshot(tx: store.Tx, h: Tables, now: u64) -> Result[TicketSnapshot, store.Error] {
+    let rows = ticket_rows(tx, h)?
+    Ok(live_tickets(rows, now))
+}
+
+/// Unix milliseconds of the next rotation, or None when a mint is needed now.
+pub fn next_ticket_at(snapshot: TicketSnapshot) -> Option[u64] noalloc {
+    match snapshot.encrypt_at {
+        Some(issued) => Some(int.saturating_add(issued, TICKET_ISSUE_MS)),
+        None => None,
+    }
+}
+
+/// Open the complete replacement set for the TLS host. Every opened handle has only
+/// tls_ticket use. A missing KEK or invalid wrap refuses the complete replacement.
+pub fn open_tickets(snapshot: TicketSnapshot, keks: List[Kek]) -> Result[TicketSet, Fault] {
+    let mut keys: List[TicketKey] = list.with_capacity(list.len(snapshot.rows))
+    for row in snapshot.rows {
+        let mut found: Option[Secret] = None
+        for kek in keks {
+            if kek.gen == row.wrapped.kek_gen {
+                found = Some(secret.unwrap(kek.key, row.wrapped.blob, TICKET_USE) ?=> |_| Kek)
+                break
+            }
+        }
+        let Some(take key) = take found else {
+            return Error(Kek)
+        }
+        list.push(mut keys, TicketKey(key: take key, issued_at: row.issued_at))
+    }
+    Ok(TicketSet(keys: take keys, encrypt_at: snapshot.encrypt_at))
+}

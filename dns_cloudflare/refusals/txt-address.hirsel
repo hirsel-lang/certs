@@ -1,0 +1,4 @@
+// expect: refuse LANG-11 at 3:31
+fn write(p: dns_cloudflare.Provider, take record: Ip) -> dns_cloudflare.Call {
+    dns_cloudflare.address(p, p, Present, "edge.example.org", record)
+}

@@ -1,6 +1,6 @@
-// Amazon Route 53 as a DNS-01 provider of certs@1 (CERT-4): one TXT
+// Amazon Route 53 as a DNS-01 provider of certs@1 (docs/spec/certs.md, CERT-4): one TXT
 // record set per name, written with ChangeResourceRecordSets and read with
-// ListResourceRecordSets, signed with s3.sigv4. Like `acme`, this is a pure step
+// ListResourceRecordSets, signed with s3.sigv4 (hirsel.ai/s3). Like `acme`, this is a pure step
 // function over a call value: it sends nothing and holds no state, and the caller carries
 // each request. README.md states the contract.
 /// What the call does. Present leaves the value in the name's TXT set and returns once
@@ -8,13 +8,171 @@
 /// of the set. Lookup only reads.
 pub type Op: codec + key + send = Present | Clear | Lookup
 
-type Kind: codec + key + send = Txt | A | Aaaa
+/// A service-mode RFC 9460 HTTPS record with an optional ALPN SvcParam.
+pub opaque type HttpsRecord: send {
+    priority: u16,
+    target: std.dns.Name,
+    alpn: List[Bytes]
+}
 
-fn kind_text(kind: Kind) -> String {
-    match kind {
-        Txt => "TXT",
-        A => "A",
-        Aaaa => "AAAA",
+pub fn https_record(priority: u16, target: String, take alpn: List[Bytes]) -> Result[HttpsRecord,
+    Error] {
+    let parsed = std.dns.name(target) ?=> |_| InvalidHttps
+    if priority == 0u16 {
+        return Error(InvalidHttps)
+    }
+    let mut len = 0u64
+    for id in alpn {
+        let n = list.len(id)
+        if n == 0u64 || n > 255u64 {
+            return Error(InvalidHttps)
+        }
+        len += n + 1u64
+        if len + list.len(parsed.wire) + 6u64 > 65535u64 {
+            return Error(InvalidHttps)
+        }
+    }
+    Ok(HttpsRecord(priority: priority, target: take parsed, alpn: take alpn))
+}
+
+fn alpn_wire(record: HttpsRecord) -> Bytes {
+    let mut out: Bytes = list.new()
+    for id in record.alpn {
+        list.push(mut out, int.truncate(list.len(id)))
+        list.append(mut out, id)
+    }
+    take out
+}
+
+/// RFC 9460 sections 2.2 and 7.1.1. TargetName is uncompressed.
+pub fn https_wire(record: HttpsRecord) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.put_word_be(mut out, record.priority)
+    list.append(mut out, record.target.wire)
+    if list.len(record.alpn) != 0u64 {
+        let encoded = alpn_wire(record)
+        list.put_word_be(mut out, 1u16)
+        let n: u16 = int.narrow(list.len(encoded))
+        list.put_word_be(mut out, n)
+        list.append(mut out, encoded)
+    }
+    take out
+}
+
+fn svcparams(record: HttpsRecord) -> String {
+    if list.len(record.alpn) == 0u64 {
+        return ""
+    }
+    let mut out = string.from("alpn=\"")
+    let mut first = true
+    for id in record.alpn {
+        if !first {
+            string.push(mut out, ",")
+        }
+        first = false
+        for b in id {
+            if b == b',' || b == b'\\' {
+                string.push(mut out, "\\\\")
+            }
+            if b < 33u8 || b > 126u8 || b == b'"' || b == b'\\' {
+                string.push(mut out, "\\")
+                let n: u64 = int.widen(b)
+                string.push_u64(mut out, n / 100u64)
+                string.push_u64(mut out, n / 10u64 % 10u64)
+                string.push_u64(mut out, n % 10u64)
+            } else {
+                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
+            }
+        }
+    }
+    string.push(mut out, "\"")
+    take out
+}
+
+fn https_text(record: HttpsRecord) -> String {
+    let mut out = string.new()
+    string.push_u64(mut out, int.widen(record.priority))
+    string.push(mut out, " ")
+    let _ = std.dns.name_text(record.target, mut out)
+    if list.len(record.target.wire) > 1u64 {
+        string.push(mut out, ".")
+    }
+    if list.len(record.alpn) != 0u64 {
+        string.push(mut out, " ")
+        string.push(mut out, svcparams(record))
+    }
+    take out
+}
+
+fn https_params_match(record: HttpsRecord, value: String) -> bool {
+    let want = svcparams(record)
+    if value == want {
+        return true
+    }
+    let Some(quoted) = std.string.strip_prefix(want, "alpn=\"") else {
+        return false
+    }
+    let Some(ids) = std.string.strip_suffix(quoted, "\"") else {
+        return false
+    }
+    let Some(actual) = std.string.strip_prefix(value, "alpn=") else {
+        return false
+    }
+    actual == ids
+}
+
+fn https_matches(record: HttpsRecord, priority: u64, target: String, params: String) -> bool {
+    if priority != int.widen(record.priority) {
+        return false
+    }
+    match std.dns.name(target) {
+        Ok(actual) => actual.wire == record.target.wire && https_params_match(record, params),
+        Error(_) => false,
+    }
+}
+
+fn https_text_matches(record: HttpsRecord, text: String) -> bool {
+    let Some((number, tail)) = std.string.split_once(std.string.trim_ascii(text), " ") else {
+        return false
+    }
+    let Ok(priority) = int.parse_uint(number, 10u32) else {
+        return false
+    }
+    let rest = std.string.trim_ascii(tail)
+    if let Some((target, params)) = std.string.split_once(rest, " ") {
+        return https_matches(record, priority, target, std.string.trim_ascii(params))
+    }
+    https_matches(record, priority, rest, "")
+}
+
+type Record: send = Txt(String) | Addr(Ip) | Https(HttpsRecord)
+
+fn kind_text(record: Record) -> String {
+    match record {
+        Txt(_) => "TXT",
+        Addr(V4(..)) => "A",
+        Addr(V6(..)) => "AAAA",
+        Https(_) => "HTTPS",
+    }
+}
+
+fn guarded(record: Record) -> bool {
+    match record {
+        Addr(_) => true,
+        Https(_) => true,
+        Txt(_) => false,
+    }
+}
+
+fn value_text(record: Record) -> String {
+    match record {
+        Txt(text) => string.from(text),
+        Https(binding) => https_text(binding),
+        Addr(ip) => {
+            let mut out = string.new()
+            std.net.push_ip(mut out, ip)
+            take out
+        },
     }
 }
 
@@ -25,13 +183,13 @@ pub type Error: codec + send =
     | Unreadable
     | Signing
     | OutsideZone
+    | InvalidHttps
     | UnsupportedSet
 
 /// The granted provider entry. The credential is the operator's grant: an access key id
 /// with its secret access key as a Secret sealed for "kdf" and the session token, or "".
 pub type Provider: send {
     hosted_zone: String,
-    address_zone: Option[String],
     credentials: std.cred.Credentials,
     ttl: u32,
     poll_ms: u64
@@ -50,11 +208,11 @@ const API: String = "/2013-04-01"
 const XMLNS: String = "https://route53.amazonaws.com/doc/2013-04-01/"
 
 pub fn share(p: Provider) -> Provider {
-    Provider(hosted_zone: clone(p.hosted_zone), address_zone: clone(p.address_zone),
-        credentials: std.cred.Credentials(access_key_id: clone(p.credentials.access_key_id),
-        secret: secret.share(p.credentials.secret), session_token: clone(
-        p.credentials.session_token), expires_ns: p.credentials.expires_ns), ttl: p.ttl,
-        poll_ms: p.poll_ms)
+    Provider(hosted_zone: clone(p.hosted_zone), credentials: std.cred.Credentials(
+        access_key_id: clone(p.credentials.access_key_id),
+        secret: secret.share(p.credentials.secret),
+        session_token: clone(p.credentials.session_token), expires_ns: p.credentials.expires_ns),
+        ttl: p.ttl, poll_ms: p.poll_ms)
 }
 
 type Action: codec + key + send = Upsert | Delete | Create | Replace
@@ -67,12 +225,11 @@ type Phase: codec + send =
     | Broken(Error)
 
 /// One call in progress. `name` is the record's absolute name with its final dot, and
-/// `value` the TXT character-string as Route 53 writes it, in quotes.
-pub opaque type Call: codec + send {
+/// TXT text is quoted as Route 53 writes it.
+pub opaque type Call: send {
     op: Op,
-    kind: Kind,
     name: String,
-    value: String,
+    record: Record,
     ttl: u32,
     poll_ms: u64,
     phase: Phase
@@ -90,37 +247,68 @@ pub fn call(p: Provider, op: Op, name: String, value: String) -> Call {
     let mut quoted = string.from("\"")
     string.push(mut quoted, value)
     string.push(mut quoted, "\"")
-    Call(op: op, kind: Txt, name: take absolute, value: take quoted, ttl: p.ttl, poll_ms: p.poll_ms,
+    Call(op: op, name: take absolute, record: Txt(take quoted), ttl: p.ttl, poll_ms: p.poll_ms,
         phase: Read)
 }
 
-// A provider's address grant covers the zone apex and its descendants.
-fn in_address_zone(p: Provider, name: String) -> bool {
-    let Some(zone) = view p.address_zone else {
-        return false
-    }
-    let (Ok(parsed), Ok(scope)) = (std.dns.name(name), std.dns.name(zone)) else {
-        return false
-    }
-    let mut actual = string.new()
-    let mut suffix = string.from(".")
-    let _ = std.dns.name_text(parsed, mut actual)
-    let _ = std.dns.name_text(scope, mut suffix)
-    suffix != ".." && (actual == string.slice(suffix, 1u64, string.byte_len(suffix)) ||
-        std.string.ends_with(actual, suffix))
+/// A validated, non-root zone whose apex and descendants can carry addresses.
+pub opaque type AddressZone: send {
+    zone: std.dns.Name
 }
 
-/// Add, remove or look up one address in the provider's granted DNS zone. The address
-/// determines the record type. Clear keeps every other address at the name.
-pub fn address(p: Provider, op: Op, name: String, ip: Ip) -> Call {
-    let mut record = call(p, op, name, "")
-    record.kind = match ip {
-        V4(..) => A,
-        V6(..) => Aaaa,
+pub fn address_zone(text: String) -> Result[AddressZone, Error] {
+    let Ok(take zone) = std.dns.name(text) else {
+        return Error(OutsideZone)
     }
-    record.value = string.new()
-    std.net.push_ip(mut record.value, ip)
-    record
+    if list.len(zone.wire) <= 1u64 {
+        return Error(OutsideZone)
+    }
+    Ok(AddressZone(zone: take zone))
+}
+
+pub fn contains_address_name(scope: AddressZone, text: String) -> bool {
+    let Ok(owner) = std.dns.name(text) else {
+        return false
+    }
+    let end = list.len(owner.wire)
+    let mut at = 0u64
+    while at < end {
+        if list.slice(owner.wire, at, end) == scope.zone.wire {
+            return true
+        }
+        at += 1u64 + int.widen(owner.wire[at])
+    }
+    false
+}
+
+/// Add, remove or look up one address in the validated zone. The address supplies
+/// the record type. Clear keeps every other address at the name.
+pub fn address(p: Provider, zone: AddressZone, op: Op, name: String, ip: Ip) -> Call {
+    let mut made = call(p, op, name, "")
+    if !contains_address_name(zone, name) {
+        made.phase = Broken(OutsideZone)
+    }
+    made.record = Addr(ip)
+    take made
+}
+
+/// HTTPS service bindings also permit a validated leftmost wildcard owner.
+pub fn contains_https_name(scope: AddressZone, text: String) -> bool {
+    if let Some(base) = std.string.strip_prefix(text, "*.") {
+        return string.byte_len(base) <= 252u64 && contains_address_name(scope, base)
+    }
+    contains_address_name(scope, text)
+}
+
+/// Add, remove or look up a service binding in the validated zone.
+pub fn https(p: Provider, zone: AddressZone, op: Op, name: String, take record: HttpsRecord) ->
+    Call {
+    let mut made = call(p, op, name, "")
+    if !contains_https_name(zone, name) {
+        made.phase = Broken(OutsideZone)
+    }
+    made.record = Https(take record)
+    take made
 }
 
 fn id_token(text: String) -> bool {
@@ -138,8 +326,8 @@ fn id_token(text: String) -> bool {
 
 // ---- requests ----
 fn field(name: String, value: String) -> std.http_client.Header {
-    std.http_client.Header(name: string.from(name), value: Public(string.into_bytes(string.from(
-        value))))
+    std.http_client.Header(name: string.from(name),
+        value: Public(string.into_bytes(string.from(value))))
 }
 
 fn escaped(mut out: String, text: String) {
@@ -156,7 +344,7 @@ fn write_change(mut out: String, c: Call, action: String, values: List[String], 
     string.push(mut out, "</Action><ResourceRecordSet><Name>")
     escaped(mut out, c.name)
     string.push(mut out, "</Name><Type>")
-    string.push(mut out, kind_text(c.kind))
+    string.push(mut out, kind_text(c.record))
     string.push(mut out, "</Type><TTL>")
     string.push_u64(mut out, int.widen(ttl))
     string.push(mut out, "</TTL><ResourceRecords>")
@@ -208,15 +396,15 @@ fn signed(p: Provider, clock: Clock, method: String, path: String, query: String
         list.push(mut headers, field("x-amz-security-token", p.credentials.session_token))
     }
     let request = s3.sigv4.Request(method: string.from(method), uri: string.from(path),
-        query: string.from(query), headers: take headers, payload: Sha256(std.sha256.hash(
-        string.as_bytes(body))))
+        query: string.from(query), headers: take headers,
+        payload: Sha256(std.sha256.hash(string.as_bytes(body))))
     let mut scratch: Bytes = list.with_capacity(4096u64)
     let mut authorization: Bytes = list.with_capacity(512u64)
     s3.sigv4.authorize(keys, mut authorization, mut scratch, now, now, p.credentials.access_key_id,
         request) ?=> |_| Signing
     let mut sent: List[std.http_client.Header] = list.new()
-    list.push(mut sent, std.http_client.Header(name: "authorization", value: Public(
-        take authorization)))
+    list.push(mut sent,
+        std.http_client.Header(name: "authorization", value: Public(take authorization)))
     if body != "" {
         list.push(mut sent, field("content-type", "text/xml"))
     }
@@ -250,7 +438,7 @@ fn zone_path(p: Provider, rest: String) -> String {
 /// The request the call needs sent now, or where it ended. A fresh call first reads the
 /// name's TXT set; every change is built from that read.
 pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
-    if !id_token(p.hosted_zone) || (c.kind != Txt && !in_address_zone(p, c.name)) {
+    if !id_token(p.hosted_zone) {
         return Failed(OutsideZone)
     }
     let made = match view c.phase {
@@ -262,7 +450,7 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
             let mut query = string.from("maxitems=1&name=")
             std.uri.encode(mut query, string.as_bytes(c.name), QueryPart)
             string.push(mut query, "&type=")
-            string.push(mut query, kind_text(c.kind))
+            string.push(mut query, kind_text(c.record))
             signed(p, clock, "GET", zone_path(p, "/rrset"), query, "")
         },
         Write(action, values, ttl, before) => signed(p, clock, "POST", zone_path(p, "/rrset/"), "",
@@ -356,7 +544,7 @@ fn read_set(c: Call, s: String) -> Option[Set] {
     let stop = std.string.find(s, start, "</ResourceRecordSet>")?
     let (name, _) = element(s, "Name", start, stop)?
     let (kind, _) = element(s, "Type", start, stop)?
-    if !same_name(name, c.name) || kind != kind_text(c.kind) {
+    if !same_name(name, c.name) || kind != kind_text(c.record) {
         return Some(take out)
     }
     if let Some((ttl, _)) = element(s, "TTL", start, stop) {
@@ -364,7 +552,7 @@ fn read_set(c: Call, s: String) -> Option[Set] {
             out.ttl = int.try_narrow(n)
         }
     }
-    for tag in["SetIdentifier", "AliasTarget", "HealthCheckId", "TrafficPolicyInstanceId"] {
+    for tag in ["SetIdentifier", "AliasTarget", "HealthCheckId", "TrafficPolicyInstanceId"] {
         if let Some(_) = element(s, tag, start, stop) {
             out.special = true
         }
@@ -378,17 +566,15 @@ fn read_set(c: Call, s: String) -> Option[Set] {
 }
 
 fn holds(c: Call, value: String) -> bool {
-    if c.kind == Txt {
-        return value == c.value
+    match c.record {
+        Txt(text) => value == text,
+        Addr(ip) => std.net.parse_ip(value) == Ok(ip),
+        Https(record) => https_text_matches(record, value),
     }
-    let Ok(ip) = std.net.parse_ip(c.value) else {
-        return false
-    }
-    std.net.parse_ip(value) == Ok(ip)
 }
 
 fn change(c: Call, s: Set) -> Phase {
-    if c.kind != Txt && (s.special || (list.len(s.values) != 0u64 && s.ttl == None)) {
+    if guarded(c.record) && (s.special || (list.len(s.values) != 0u64 && s.ttl == None)) {
         return Broken(UnsupportedSet)
     }
     let mut found = false
@@ -411,9 +597,9 @@ fn change(c: Call, s: Set) -> Phase {
         Clear if list.len(rest) == 0u64 => Write(Delete, clone(s.values), ttl, list.new()),
         _ => {
             if c.op == Present {
-                list.push(mut rest, clone(c.value))
+                list.push(mut rest, value_text(c.record))
             }
-            if c.kind == Txt {
+            if !guarded(c.record) {
                 Write(Upsert, take rest, ttl, list.new())
             } else if list.len(s.values) == 0u64 {
                 Write(Create, take rest, ttl, list.new())
@@ -449,7 +635,7 @@ pub fn step(take c: Call, status: u16, take body: Bytes) -> Call {
             Some(take set) => change(out, set),
         },
         Write(..) => match element(s, "Id", 0u64, string.byte_len(s)) {
-            Some((take id, _)) if change_id(id) => if out.op == Present || out.kind != Txt {
+            Some((take id, _)) if change_id(id) => if out.op == Present || guarded(out.record) {
                 Sync(take id, 0u64)
             } else {
                 Finished(false)

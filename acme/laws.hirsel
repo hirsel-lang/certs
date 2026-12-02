@@ -51,7 +51,7 @@ type OrderState: key = Pending | Ready | Processing | Valid | Invalid
 type AuthzState: key = Waiting | Checking | Proved | Refused
 
 type Ca {
-    ip: bool,
+    ip: Option[String],
     counter: u64,
     live: List[String],
     posts: u64,
@@ -77,7 +77,7 @@ type Ca {
 }
 
 fn ca() -> Ca {
-    Ca(ip: false, counter: 0, live: list.new(), posts: 0, bad_nonce_at: 0, accounts: 0, orders: 0,
+    Ca(ip: None, counter: 0, live: list.new(), posts: 0, bad_nonce_at: 0, accounts: 0, orders: 0,
         marks: 0, finalizes: 0, order: Pending, authz: Waiting, proved: true, processing: 0,
         reject_csr: false, replaces: None, already_replaced: false, violation: None)
 }
@@ -144,9 +144,10 @@ type Protected {
 }
 
 fn read_protected(s: String, mut cur: std.json.Cursor) -> Result[Protected, std.json.Error] {
-    std.json.record_of(s, mut cur, Protected(alg: None, nonce: None, url: None, kid: None,
-        jwk: None, members: 0), fn(key: String, input: String, mut v: std.json.Cursor,
-        mut p: Protected) -> Result[(), std.json.Error] {
+    std.json.record_of(s, mut cur,
+        Protected(alg: None, nonce: None, url: None, kid: None, jwk: None, members: 0), fn(
+        key: String, input: String, mut v: std.json.Cursor, mut p: Protected) -> Result[(),
+        std.json.Error] {
         p.members += 1
         if key == "jwk" {
             let raw = std.json.read_raw(input, mut v)?
@@ -311,11 +312,13 @@ fn authz_body(c: Ca) -> String {
         Refused => "invalid",
     })
     string.push(mut out, "\",\"identifier\":")
-    string.push(mut out, if c.ip {
-        "{\"type\":\"ip\",\"value\":\"203.0.113.9\"}"
+    if let Some(ip) = view c.ip {
+        string.push(mut out, "{\"type\":\"ip\",\"value\":\"")
+        string.push(mut out, ip)
+        string.push(mut out, "\"}")
     } else {
-        "{\"type\":\"dns\",\"value\":\"www.example.org\"}"
-    })
+        string.push(mut out, "{\"type\":\"dns\",\"value\":\"www.example.org\"}")
+    }
     string.push(mut out, ",\"challenges\":[")
     string.push(mut out, challenge_body(c, "http-01"))
     string.push(mut out, ",")
@@ -360,11 +363,14 @@ fn new_account(mut c: Ca, s: Signed) -> acme.Response {
 }
 
 fn new_order(mut c: Ca, s: Signed) -> acme.Response {
-    let mut want = string.from(if c.ip {
-        "{\"identifiers\":[{\"type\":\"ip\",\"value\":\"203.0.113.9\"}],\"profile\":\"shortlived\""
+    let mut want = string.from("{\"identifiers\":[")
+    if let Some(ip) = view c.ip {
+        string.push(mut want, "{\"type\":\"ip\",\"value\":\"")
+        string.push(mut want, ip)
+        string.push(mut want, "\"}],\"profile\":\"shortlived\"")
     } else {
-        "{\"identifiers\":[{\"type\":\"dns\",\"value\":\"www.example.org\"}]"
-    })
+        string.push(mut want, "{\"type\":\"dns\",\"value\":\"www.example.org\"}]")
+    }
     let mut carried = false
     if std.string.contains(s.payload, "\"replaces\"") {
         carried = true
@@ -394,7 +400,7 @@ fn serve(mut c: Ca, req: acme.Request) -> acme.Response {
             return violate(mut c, "GET of a resource that needs POST-as-GET")
         }
         let mut body: Bytes = list.new()
-        list.append(mut body, if c.ip {
+        list.append(mut body, if c.ip != None {
             b"{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\",\"meta\":{\"profiles\":{\"shortlived\":\"Short-lived certificates\"}}}"
         } else {
             b"{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\",\"renewalInfo\":\"https://ca.test/renewal-info\",\"meta\":{\"termsOfService\":\"https://ca.test/terms\"}}"
@@ -500,18 +506,18 @@ fn order_for(name: String, challenge: acme.Challenge, take replaces: Option[Stri
     let mut contact: List[String] = list.new()
     list.push(mut contact, "mailto:cert-admin@example.org")
     list.push(mut contact, "mailto:admin@example.org")
-    let mut names: List[String] = list.new()
-    list.push(mut names, string.from(name))
-    acme.order(acme.Account(directory: path("/dir"), contact: take contact, terms_agreed: true,
-        url: None), take names, challenge, request_der(), take replaces, None)
+    let subject = result.unwrap(acme.parse_subject(name, challenge))
+    acme.order(
+        acme.Account(directory: path("/dir"), contact: take contact, terms_agreed: true, url: None),
+        take subject, request_der(), take replaces)
 }
 
 // The proof RFC 8555 section 8 and RFC 8737 section 3 require for TOKEN under the key.
 fn proves(o: acme.Order, challenge: acme.Challenge, expected: String) -> bool {
-    let Some(answer) = view o.answer else {
+    let Some(proof) = acme.pending_proof(o) else {
         return false
     }
-    match view answer.proof {
+    match proof {
         HttpToken(token: token, key_authorization: text) => challenge == Http01 && token == TOKEN &&
             text == KEY_AUTHORIZATION,
         AlpnDigest(name: name, digest: digest) => challenge == TlsAlpn01 && name == expected &&
@@ -521,14 +527,14 @@ fn proves(o: acme.Order, challenge: acme.Challenge, expected: String) -> bool {
     }
 }
 
-type End = Chain(Bytes) | Stopped(acme.Failure)
+type End = Chain(Bytes, acme.Endpoints) | Stopped(acme.Failure)
 
 // What a run does at one step: lose the reply after the CA handled the request, or lose
 // the request itself. Either way the caller resolves the doubt (CERT-2).
 type Loss: key = Reply | Request
 
 type Doubt {
-    step: acme.Step,
+    step: acme.NextStep,
     loss: Loss
 }
 
@@ -542,10 +548,9 @@ fn drive(mut c: Ca, take start: acme.Order, challenge: acme.Challenge, take doub
     let mut req = result.unwrap(acme.request(o, k, r))
     for _ in 0u64 .. 200 {
         let now = acme.at(o)
-        let identified = if c.ip {
-            "203.0.113.9"
-        } else {
-            NAME
+        let identified = match view c.ip {
+            Some(ip) => string.from(ip),
+            None => string.from(NAME),
         }
         if now == MarkReady && !proves(o, challenge, identified) {
             fail("the proof is not the RFC's for this challenge")
@@ -575,7 +580,7 @@ fn drive(mut c: Ca, take start: acme.Order, challenge: acme.Challenge, take doub
             Send(take wanted, _) => {
                 req = take wanted
             },
-            Issued(take chain) => return (take o, Chain(take chain)),
+            Issued(take chain, take e) => return (take o, Chain(take chain, take e)),
             Failed(take failure) => return (take o, Stopped(take failure)),
         }
     }
@@ -593,7 +598,7 @@ fn clean(c: Ca) {
 fn issued_once(c: Ca, o: acme.Order, take end: End) {
     clean(c)
     match take end {
-        Chain(chain) => {
+        Chain(chain, _) => {
             if chain != ca_chain() {
                 fail("the issued chain is not the CA's")
             }
@@ -631,16 +636,17 @@ fn shortlived_ip_order() -> Result[(), ()] {
     let mut challenges: List[acme.Challenge] = list.new()
     list.push(mut challenges, Http01)
     list.push(mut challenges, TlsAlpn01)
-    for challenge in challenges {
-        let mut c = ca()
-        c.ip = true
-        let (o, end) = drive(mut c, order_for("203.0.113.9", challenge, None), challenge, None,
-            provide.random(17))
-        issued_once(c, o, take end)
+    for (spelling, canonical) in [("203.0.113.9", "203.0.113.9"), ("2001:0DB8:0:0:0:0:0:9",
+        "2001:db8::9")] {
+        for challenge in challenges {
+            let mut c = ca()
+            c.ip = Some(clone(canonical))
+            let (o, end) = drive(mut c, order_for(spelling, challenge, None), challenge, None,
+                provide.random(17))
+            issued_once(c, o, take end)
+        }
     }
-    let key = account_key()
-    let blocked = order_for("203.0.113.9", Dns01, None)
-    if let Error(IpDns01) = acme.request(blocked, key, provide.random(18)) {
+    if let Error(IpChallengeRequired) = acme.parse_subject("203.0.113.9", Dns01) {
         ()
     } else {
         fail("ACME attempted DNS-01 for an IP identifier")
@@ -729,7 +735,7 @@ fn stops_when_the_order_goes_invalid() -> Result[(), ()] {
 /// and 7.4, with the request or its reply lost at each such step.
 @test
 fn resolves_a_doubtful_step_by_lookup() -> Result[(), ()] {
-    let mut steps: List[acme.Step] = list.new()
+    let mut steps: List[acme.NextStep] = list.new()
     list.push(mut steps, NewAccount)
     list.push(mut steps, NewOrder)
     list.push(mut steps, MarkReady)
@@ -741,8 +747,8 @@ fn resolves_a_doubtful_step_by_lookup() -> Result[(), ()] {
     for at in steps {
         for loss in losses {
             let mut c = ca()
-            let (o, end) = drive(mut c, order(TlsAlpn01, None), TlsAlpn01, Some(Doubt(step: at,
-                loss: loss)), provide.random(4))
+            let (o, end) = drive(mut c, order(TlsAlpn01, None), TlsAlpn01,
+                Some(Doubt(step: at, loss: loss)), provide.random(4))
             if at == NewOrder && loss == Reply {
                 // The lost order issues nothing; the next attempt is a second order.
                 if c.orders != 2 {
@@ -751,7 +757,8 @@ fn resolves_a_doubtful_step_by_lookup() -> Result[(), ()] {
                 c.orders = 1
             }
             issued_once(c, o, take end)
-            if !same(o.account.url, path("/acct/1")) {
+            if acme.account_location(o) == None || option.unwrap(acme.account_location(o)) != path(
+                "/acct/1") {
                 fail("the account URL was not recorded")
             }
         }
@@ -772,10 +779,13 @@ fn renews_with_replaces() -> Result[(), ()] {
     c.replaces = Some(string.from(ARI_ID))
     let (o, end) = drive(mut c, order(Http01, Some(string.from(ARI_ID))), Http01, None,
         provide.random(5))
-    issued_once(c, o, take end)
-    let Some(endpoints) = view o.endpoints else {
-        fail("the order lost its directory")
+    let endpoints: acme.Endpoints = {
+        let Chain(_, directory) = view end else {
+            fail("the order did not issue")
+        }
+        clone(directory)
     }
+    issued_once(c, o, take end)
     let info = option.unwrap(acme.renewal_request(endpoints, ARI_ID))
     if info.method != Get || info.url !=
         "https://ca.test/renewal-info/aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE" {
@@ -827,16 +837,17 @@ fn signs_as_rfc_7515_a3_verifies() -> Result[(), ()] {
     // carried jwk; a body signed by another key must not have been accepted.
     let other = provide.random(8)
     let mut unused: Bytes = list.with_capacity(65)
-    let stranger = acme.Key(secret: result.unwrap(secret.sign_key(P256, other, "sign(p256)",
-        mut unused)), public: point())
+    let stranger = acme.Key(
+        secret: result.unwrap(secret.sign_key(P256, other, "sign(p256)", mut unused)),
+        public: point())
     let mut forged = ca()
     let mut start = order(TlsAlpn01, None)
     let k = account_key()
     let mut req = result.unwrap(acme.request(start, k, other))
     for _ in 0u64 .. 2 {
         let answer = serve(mut forged, req)
-        let (take next, take outcome) = result.unwrap(acme.step(take start, stranger, other,
-            take answer))
+        let (take next, take outcome) = result.unwrap(
+            acme.step(take start, stranger, other, take answer))
         start = take next
         if let Send(take wanted, _) = take outcome {
             req = take wanted
@@ -853,4 +864,105 @@ fn read_text(s: String, mut c: std.json.Cursor) -> Result[String, std.json.Error
     let mut text = string.new()
     std.json.read_string(mut text, s, mut c)?
     Ok(take text)
+}
+
+// RFC 8555 §7.1.6.1 and §7.5: a pending challenge survives a missing nonce,
+// but a settled authorization's URL and proof never carry into the next one.
+@test
+fn advances_each_authorization_after_nonce_and_doubt() -> Result[(), ()] {
+    let k = account_key()
+    let r = provide.random(23u64)
+    let subject = result.unwrap(acme.dns_names(["one.example.org", "two.example.org",
+        "three.example.org"], Http01, None))
+    let initial = acme.order(acme.Account(directory: "https://ca.test/dir", contact: list.new(),
+        terms_agreed: true, url: Some("https://ca.test/acct/1")), take subject, request_der(), None)
+    let mut current = take initial
+    let mut wanted = result.unwrap(acme.request(current, k, r))
+    for (url, body, nonce) in [
+        ("https://ca.test/dir",
+            b"{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\"}",
+            true),
+        ("https://ca.test/order",
+            b"{\"status\":\"pending\",\"authorizations\":[\"https://ca.test/a/1\",\"https://ca.test/a/2\",\"https://ca.test/a/3\"],\"finalize\":\"https://ca.test/f/1\"}",
+            true),
+        ("https://ca.test/a/1",
+            b"{\"status\":\"valid\",\"identifier\":{\"type\":\"dns\",\"value\":\"one.example.org\"}}",
+            false),
+        ("https://ca.test/nonce", b"", true),
+        ("https://ca.test/a/2",
+            b"{\"status\":\"pending\",\"identifier\":{\"type\":\"dns\",\"value\":\"two.example.org\"},\"challenges\":[{\"type\":\"http-01\",\"url\":\"https://ca.test/c/2\",\"token\":\"second\"}]}",
+            false),
+        ("https://ca.test/nonce", b"", true),
+        ("https://ca.test/c/2", b"{\"status\":\"processing\"}", true),
+        ("https://ca.test/a/2",
+            b"{\"status\":\"valid\",\"identifier\":{\"type\":\"dns\",\"value\":\"two.example.org\"}}",
+            true),
+        ("https://ca.test/a/3",
+            b"{\"status\":\"valid\",\"identifier\":{\"type\":\"dns\",\"value\":\"three.example.org\"}}",
+            true),
+    ] {
+        if wanted.url != url {
+            fail("the order read an authorization out of sequence")
+        }
+        let status: u16 = if url == "https://ca.test/order" {
+            201u16
+        } else {
+            200u16
+        }
+        let location: Option[String] = if status == 201u16 {
+            Some("https://ca.test/o/1")
+        } else {
+            None
+        }
+        let replay: Option[String] = if nonce {
+            Some("nonce")
+        } else {
+            None
+        }
+        if url == "https://ca.test/c/2" {
+            {
+                let Some(HttpToken(token: token, ..)) = acme.pending_proof(current) else {
+                    fail("the nonce fetch lost the pending challenge proof")
+                }
+                if token != "second" {
+                    fail("the next authorization reused an earlier proof")
+                }
+            }
+            let doubted = acme.doubt(take current)
+            let lookup = result.unwrap(acme.request(doubted, k, r))
+            if lookup.method != Head || lookup.url != "https://ca.test/nonce" {
+                fail("a doubtful write must get a fresh nonce before its lookup")
+            }
+            let (take after, take next) = result.unwrap(acme.step(take doubted, k, r, acme.Response(
+                status: 200u16, nonce: Some("fresh"), location: None, retry_after_ms: None,
+                body: b"")))
+            let Send(probe, _) = view next else {
+                fail("the nonce reply did not resume the doubtful challenge")
+            }
+            if probe.url != url || acme.at(after) != ReadChallenge {
+                fail("the doubtful challenge was submitted without reading its status")
+            }
+            current = take after
+        }
+        let (take after, take next) = result.unwrap(acme.step(take current, k, r, acme.Response(
+            status: status, nonce: take replay, location: take location, retry_after_ms: None,
+            body: clone(body))))
+        let Send(take request, _) = take next else {
+            fail("the order stopped before its final authorization")
+        }
+        current = take after
+        wanted = take request
+        if url == "https://ca.test/a/2" && nonce {
+            if let Some(_) = acme.pending_proof(current) {
+                fail("the settled authorization left a stale challenge proof")
+            }
+        }
+    }
+    if let Some(_) = acme.pending_proof(current) {
+        fail("the final authorization left a stale challenge proof")
+    }
+    if wanted.url != "https://ca.test/o/1" {
+        fail("the final authorization did not move to the order resource")
+    }
+    Ok(())
 }

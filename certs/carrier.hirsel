@@ -57,15 +57,15 @@ pub fn carrier(take line: Line, tasks: Tasks, take ca: Receiver[Exchange], take 
             break
         }
         let mut headers: List[std.http_client.Header] = list.new()
-        list.push(mut headers, std.http_client.Header(name: "User-Agent", value: Public(
-            string.into_bytes(string.from(USER_AGENT)))))
+        list.push(mut headers, std.http_client.Header(name: "User-Agent",
+            value: Public(string.into_bytes(string.from(USER_AGENT)))))
         let mut body: List[std.http_client.Segment] = list.new()
         let method = match x.verb {
             Fetch => "GET",
             Probe => "HEAD",
             Submit => {
-                list.push(mut headers, std.http_client.Header(name: "Content-Type", value: Public(
-                    string.into_bytes(string.from("application/jose+json")))))
+                list.push(mut headers, std.http_client.Header(name: "Content-Type",
+                    value: Public(string.into_bytes(string.from("application/jose+json")))))
                 list.push(mut body, Plain(clone(x.body)))
                 "POST"
             },
@@ -211,8 +211,8 @@ fn head_of(line: Line, conn: std.http_client.Connection) -> Reply {
 // One exchange on a new connection, closed when it ends.
 fn over_https(line: Line, method: String, url: String, headers: List[std.http_client.Header],
     body: List[std.http_client.Segment]) -> Carried waits {
-    let deadline = int.saturating_add(host.mono_ns(line.clock), int.saturating_mul(line.wait_ms,
-        1000000u64))
+    let deadline = int.saturating_add(host.mono_ns(line.clock),
+        int.saturating_mul(line.wait_ms, 1000000u64))
     let Some(o) = origin_of(url) else {
         return Unsent
     }

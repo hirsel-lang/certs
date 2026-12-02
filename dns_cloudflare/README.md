@@ -8,7 +8,7 @@ The caller sends each request. The `certs` package uses this provider for
 ## The credential grant
 
 ```hirsel signatures dns_cloudflare/dns_cloudflare
-pub type Provider: send { zone_id: String, address_zone: Option[String], token: Secret, ttl: u32 }
+pub type Provider: send { zone_id: String, token: Secret, ttl: u32 }
 pub fn share(p: Provider) -> Provider
 ```
 
@@ -21,7 +21,8 @@ header, so its bytes never pass through this package.
 
 ```hirsel signatures dns_cloudflare/dns_cloudflare
 pub fn call(p: Provider, op: Op, name: String, value: String) -> Call
-pub fn address(p: Provider, op: Op, name: String, ip: Ip) -> Call
+pub fn address_zone(text: String) -> Result[AddressZone, Error]
+pub fn address(p: Provider, zone: AddressZone, op: Op, name: String, ip: Ip) -> Call
 pub fn next(p: Provider, c: Call) -> Next
 pub fn step(take c: Call, status: u16, take body: Bytes) -> Call
 ```
@@ -47,7 +48,16 @@ its lookup.
 ## Address records
 
 `address` does the same three operations for an A or AAAA value selected by the
-IP family. The grant's `address_zone` must name the apex or enclose the record
-name. Missing or out-of-zone grants return `OutsideZone` before sending.
+IP family. Both `address` and `https` require a validated `AddressZone`.
+Its apex and descendants are in scope. An out-of-zone owner returns
+`OutsideZone` before sending.
 Cloudflare creates or deletes a record by its address and keeps other addresses at
 the name.
+
+
+## HTTPS records
+
+Build a service-mode binding with `https_record(priority, target, alpn)`. The
+target is a DNS name or `.` for the owner. Pass the binding and the zone to
+`https` to present, clear or look it up. `https_wire` returns the RFC 9460
+RDATA. The provider sends the corresponding values through its HTTP API.

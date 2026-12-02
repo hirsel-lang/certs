@@ -1,0 +1,186 @@
+type HttpsOwner: codec + send = Possible(String) | Published(String)
+
+type Advertisement: codec + send {
+    owner: Option[HttpsOwner],
+    armed: bool
+}
+
+type HttpsWork: codec + send {
+    name: String
+}
+
+type DesiredHttps: codec + send {
+    name: String,
+    granted: List[String]
+}
+
+type HttpsChange: codec + send {
+    name: String,
+    entry: String,
+    publish: bool
+}
+
+type HttpsResult: codec + send {
+    change: HttpsChange,
+    settled: bool,
+    retry_ms: u64
+}
+
+const HTTPS_STEPS: u64 = 8u64
+
+fn schedule_https(mut tx: store.Tx, h: Tables, name: String, due: runner.triggers.Due) -> Result[(),
+    Fault] {
+    let entry: Result[runner.triggers.Entry[HttpsWork], std.codec.EncodeError] =
+        runner.triggers.granted(code.describe(advertise))
+    let target = (take entry) ?=> |_| Trigger
+    let mut entries = runner.triggers.empty_entries()
+    runner.triggers.allow(mut entries, target) ?=> |_| Trigger
+    let _ = runner.steps.schedule(mut tx, h.steps, entries, target,
+        HttpsWork(name: string.from(name)), HTTPS_STEPS, due) ?=> |_| Trigger
+    Ok(())
+}
+
+fn want_https(mut tx: store.Tx, h: Tables, name: String) -> Result[(), Fault] {
+    let mut row = match stored(store.fetch(tx, h.https_records, name))? {
+        Some(take held) => take held,
+        None => {
+            if stored(zone_entry(tx, h, name))? == None {
+                return Ok(())
+            }
+            Advertisement(owner: None, armed: false)
+        },
+    }
+    if !row.armed {
+        row.armed = true
+        stored(store.put(mut tx, h.https_records, name, take row))?
+        schedule_https(mut tx, h, name, AfterCommit)?
+    }
+    Ok(())
+}
+
+fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[HttpsChange], Fault] {
+    let Some(take row) = stored(store.fetch(tx, h.https_records, a.name))? else {
+        return Ok(None)
+    }
+    let mut target: Option[String] = None
+    if let Some(_) = stored(store.fetch(tx, h.names, a.name))? {
+        if let Some(take entry) = stored(zone_entry(tx, h, a.name))? {
+            if std.list.contains(a.granted, entry) {
+                target = Some(take entry)
+            }
+        }
+    }
+    match view row.owner {
+        Some(Published(entry)) if target == Some(clone(entry)) => {
+            stored(store.put(mut tx, h.https_records, a.name,
+                Advertisement(owner: clone(row.owner), armed: false)))?
+            return Ok(None)
+        },
+        Some(Published(entry)) => {
+            stored(store.put(mut tx, h.https_records, a.name,
+                Advertisement(owner: Some(Possible(clone(entry))), armed: true)))?
+            return Ok(Some(HttpsChange(name: clone(a.name), entry: clone(entry), publish: false)))
+        },
+        Some(Possible(entry)) => return Ok(Some(HttpsChange(name: clone(a.name), entry: clone(
+            entry), publish: target == Some(clone(entry))))),
+        None => (),
+    }
+    let Some(take entry) = take target else {
+        let _ = stored(store.delete(mut tx, h.https_records, a.name))?
+        return Ok(None)
+    }
+    // Record a possible owner before the external write so a lost reply can still
+    // be followed by a withdrawal if the name is removed.
+    stored(store.put(mut tx, h.https_records, a.name,
+        Advertisement(owner: Some(Possible(clone(entry))), armed: true)))?
+    Ok(Some(HttpsChange(name: clone(a.name), entry: take entry, publish: true)))
+}
+
+fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] waits {
+    for g in p.dns {
+        if g.entry != a.entry {
+            continue
+        }
+        let Some(zone) = view g.https_zone else {
+            return Ok(false)
+        }
+        let op: TxtOp = if a.publish {
+            Publish
+        } else {
+            Withdraw
+        }
+        let changed = drive(g.provider, op, a.name, Https(clone(zone)), txt_until(p))
+        return Ok(match changed {
+            Ok(found) => found == a.publish,
+            Error(_) => false,
+        })
+    }
+    Ok(false)
+}
+
+fn finish_https(mut tx: store.Tx, h: Tables, a: HttpsResult) -> Result[(), Fault] {
+    if !a.settled {
+        let now = store.info(mut tx).at
+        return schedule_https(mut tx, h, a.change.name, At(int.saturating_add(now, a.retry_ms)))
+    }
+    let owner = if a.change.publish {
+        Some(Published(clone(a.change.entry)))
+    } else {
+        None
+    }
+    stored(store.put(mut tx, h.https_records, a.change.name,
+        Advertisement(owner: take owner, armed: true)))?
+    schedule_https(mut tx, h, a.change.name, AfterCommit)
+}
+
+fn https_owner(zone: AddressZone, name: String) -> bool {
+    match zone {
+        CloudflareZone(z) => dns_cloudflare.contains_https_name(z, name),
+        Route53Zone(z) => dns_route53.contains_https_name(z, name),
+    }
+}
+
+fn advertise_run(mut ctx: runner.steps.Ctx[Seed], take job: HttpsRun) -> Result[(),
+    runner.steps.StepError[Fault]] waits {
+    let HttpsRun(work: take work, granted: take granted, retry_ms: retry_ms) = take job
+    let planned: Option[HttpsChange] = runner.steps.transaction(mut ctx,
+        DesiredHttps(name: clone(work.name), granted: take granted), code.describe(plan_https))?
+    let Some(take change) = take planned else {
+        return Ok(())
+    }
+    let applied = runner.steps.step(mut ctx, clone(change), code.describe(change_https))
+    let done: bool = match take applied {
+        Ok(done) => done,
+        Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, clone(change),
+            code.describe(change_https))?,
+        Error(take other) => return Error(take other),
+    }
+    runner.steps.transaction(mut ctx,
+        HttpsResult(change: take change, settled: done, retry_ms: retry_ms),
+        code.describe(finish_https))
+}
+
+type HttpsRun: codec + send {
+    work: HttpsWork,
+    granted: List[String],
+    retry_ms: u64
+}
+
+fn advertise(g: Grants, caller: runner.Caller, take work: HttpsWork) -> Result[(), Capacity] waits {
+    let mut granted: List[String] = list.new()
+    for entry in g.seed.dns {
+        if let Some(zone) = view entry.https_zone {
+            if https_owner(zone, work.name) {
+                list.push(mut granted, clone(entry.entry))
+            }
+        }
+    }
+    let mut allowed: Map[u64, Seed] = map.new()
+    for index in 0u64 .. HTTPS_STEPS {
+        map.insert(mut allowed, index, seed_copy(g.seed))
+    }
+    let _ = runner.steps.run(g.context, take allowed,
+        HttpsRun(work: take work, granted: take granted, retry_ms: g.seed.config.retry_initial_ms),
+        advertise_run)
+    Ok(())
+}

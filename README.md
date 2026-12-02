@@ -20,3 +20,22 @@ path to use a protocol or provider package on its own.
 DNS providers against scripted HTTP exchanges. The
 [certificate specification](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/certs.md)
 describes the Place and its host contract.
+
+
+For serving, pass a `certs.Config` to `certs_host.serve`. Start with
+`certs.defaults()` or parse operator settings with `certs.read_config`. Host
+arguments can override the ACME directory, contact and terms agreement.
+
+Use `certs.txt_grant` for challenge records. To publish an HTTPS service binding
+for each catalogued name in a zone, supply an `address_provider` as a
+`certs.https_grant`. The catalog reconciles the binding on addition and removal
+through the granted carrier.
+
+`wrap_ticket`, `rotate_tickets` and `open_tickets` form the ticket key feed.
+The host supplies a 32-byte `tls_ticket` Secret and the current KEK. Store writes
+and full replacement snapshots carry only wrapped values. The oldest usable
+decryption key expires after 24 hours, and the encrypting key changes at 12 hours.
+
+For QUIC, publish `identity_material` from the current certificate row through
+`Latest`. Read it with `quic_identity` and pass the result to `quic.set_identity`.
+It carries the leaf-first DER chain and its TLS-serving Secret.

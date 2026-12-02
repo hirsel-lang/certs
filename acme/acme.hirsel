@@ -7,7 +7,7 @@ pub type Challenge: codec + key + send = TlsAlpn01 | Http01 | Dns01
 /// The request an order sends next. GetNonce stands in front of any signed step while the
 /// order holds no nonce. FindAccount, ReadChallenge and ReadOrder are also the lookups that
 /// resolve a doubtful NewAccount, MarkReady and Finalize (doubt).
-pub type Step: codec + key + send =
+pub type NextStep: codec + key + send =
     GetDirectory
     | GetNonce
     | NewAccount
@@ -49,32 +49,118 @@ pub type Proof: codec + send =
     | AlpnDigest(name: String, digest: Bytes)
     | DnsRecord(name: String, value: String)
 
-/// The challenge of the authorization in hand: its URL, its proof, and whether the CA has
-/// been told it is ready.
-pub type Answer: codec + send {
-    url: String,
-    proof: Proof,
-    marked: bool
+pub type IpChallenge: codec + key + send = IpHttp01 | IpTlsAlpn01
+
+// Hirsel gap: the core Ip type has no codec. Keep its typed bits in persisted orders.
+type OrderIp: codec + key + send = IPv4(u32) | IPv6(u64, u64)
+
+fn persist_ip(ip: Ip) -> OrderIp {
+    if let Some(bits) = std.net.v4_bits(ip) {
+        return IPv4(bits)
+    }
+    let (high, low) = option.unwrap(std.net.v6_bits(ip))
+    IPv6(high, low)
 }
 
-/// An order value: everything the next request and the reading of its reply depend on.
-/// answer is Some exactly while an authorization is pending with a challenge of this order.
-pub type Order: codec + send {
+fn restore_ip(ip: OrderIp) -> Ip noalloc {
+    match ip {
+        IPv4(bits) => std.net.from_v4_bits(bits),
+        IPv6(high, low) => std.net.from_v6_bits(high, low),
+    }
+}
+
+pub opaque type OrderSubject: codec + send =
+    DnsNames(names: List[String], challenge: Challenge, profile: Option[String])
+    | IpAddresses(ips: List[OrderIp], challenge: IpChallenge)
+
+pub type SubjectError: key = EmptySubject | InvalidDnsName | IpChallengeRequired
+
+/// DNS identifiers may include a wildcard in the leftmost label.
+pub fn dns_names(take names: List[String], challenge: Challenge, take profile: Option[String]) ->
+    Result[OrderSubject, SubjectError] {
+    if list.len(names) == 0u64 {
+        return Error(EmptySubject)
+    }
+    for name in names {
+        if let Ok(_) = std.net.parse_ip(name) {
+            return Error(InvalidDnsName)
+        }
+        check_dns_name(name)?
+    }
+    Ok(DnsNames(names: take names, challenge: challenge, profile: take profile))
+}
+
+fn check_dns_name(name: String) -> Result[(), SubjectError] {
+    let base = match std.string.strip_prefix(name, "*.") {
+        Some(suffix) => suffix,
+        None => view name,
+    }
+    let parsed = std.dns.name(base) ?=> |_| InvalidDnsName
+    if list.len(parsed.wire) <= 1u64 {
+        return Error(InvalidDnsName)
+    }
+    Ok(())
+}
+
+pub fn ip_addresses(ips: List[Ip], challenge: IpChallenge) -> Result[OrderSubject, SubjectError] {
+    if list.len(ips) == 0u64 {
+        return Error(EmptySubject)
+    }
+    let mut stored: List[OrderIp] = list.with_capacity(list.len(ips))
+    for ip in ips {
+        list.push(mut stored, persist_ip(ip))
+    }
+    Ok(IpAddresses(ips: take stored, challenge: challenge))
+}
+
+/// Parse a single identifier at ingress, choosing the shortlived profile for an IP.
+pub fn parse_subject(name: String, challenge: Challenge) -> Result[OrderSubject, SubjectError] {
+    if let Ok(ip) = std.net.parse_ip(name) {
+        let kind: IpChallenge = match challenge {
+            Http01 => IpHttp01,
+            TlsAlpn01 => IpTlsAlpn01,
+            Dns01 => return Error(IpChallengeRequired),
+        }
+        let mut ips: List[OrderIp] = list.new()
+        list.push(mut ips, persist_ip(ip))
+        return Ok(IpAddresses(ips: take ips, challenge: kind))
+    }
+    check_dns_name(name)?
+    let mut names: List[String] = list.new()
+    list.push(mut names, string.from(name))
+    Ok(DnsNames(names: take names, challenge: challenge, profile: None))
+}
+
+type PendingChallenge: codec + send =
+    Pending(url: String, proof: Proof)
+    | Marked(url: String, proof: Proof)
+
+type AuthzState: codec + send {
+    remaining: List[String],
+    pending: Option[PendingChallenge]
+}
+
+type Phase: codec + send =
+    GetDirectory
+    | EnsureAccount(endpoints: Endpoints, lookup_only: bool)
+    | CreateOrder(endpoints: Endpoints)
+    | Authorize(endpoints: Endpoints, order_url: String, authz: AuthzState)
+    | CheckChallenge(endpoints: Endpoints, order_url: String, remaining: List[String], url: String,
+        proof: Proof)
+    | Finalize(endpoints: Endpoints, order_url: String, finalize: String)
+    | PollOrder(endpoints: Endpoints, order_url: String)
+    | Download(endpoints: Endpoints, certificate_url: String)
+    | Issued
+    | Dead
+
+/// Everything the next request and the reading of its reply depend on.
+pub opaque type Order: codec + send {
     account: Account,
-    names: List[String],
-    profile: Option[String],
-    challenge: Challenge,
+    subject: OrderSubject,
     csr: Bytes,
     replaces: Option[String],
-    step: Step,
     nonce: Option[String],
-    endpoints: Option[Endpoints],
-    url: Option[String],
-    authorizations: List[String],
-    cursor: u64,
-    answer: Option[Answer],
-    finalize: Option[String],
-    certificate: Option[String]
+    phase: Phase
 }
 
 /// The account key: a Secret with the sign(p256) use and its 65-byte uncompressed point.
@@ -123,7 +209,7 @@ pub type Failure: codec + send =
 
 /// What follows a reply: the next request with the reply's Retry-After, the issued chain
 /// as the CA sent it (PEM), or a failure.
-pub type Next = Send(Request, Option[u64]) | Issued(Bytes) | Failed(Failure)
+pub type Next = Send(Request, Option[u64]) | Issued(Bytes, Endpoints) | Failed(Failure)
 
 /// Which part of a reply could not be read.
 pub type Fault: key =
@@ -136,37 +222,98 @@ pub type Fault: key =
     | ChallengeObject
     | RenewalInfo
 
-pub type Error = Malformed(Fault) | Jws(std.jwt.Error) | BadKey | Finished | IpDns01 | IpProfile
+pub type Error = Malformed(Fault) | Jws(std.jwt.Error) | BadKey | Finished
 
-/// A new order for names under account, answered with challenge. csr is the DER
-/// certification request finalize sends (std.x509_build.csr_p256). replaces names the
-/// certificate this order renews (certificate_id). A profile must be offered by the
-/// directory. An IP identifier defaults to the shortlived profile and requires it.
-pub fn order(take account: Account, take names: List[String], challenge: Challenge, take csr: Bytes,
-    take replaces: Option[String], take profile: Option[String]) -> Order {
-    let selected = if profile == None && has_ip(names) {
-        Some(string.from("shortlived"))
-    } else {
-        take profile
-    }
-    Order(account: take account, names: take names, profile: take selected, challenge: challenge,
-        csr: take csr, replaces: take replaces, step: GetDirectory, nonce: None, endpoints: None,
-        url: None, authorizations: list.new(), cursor: 0, answer: None, finalize: None,
-        certificate: None)
+/// Start an order for a validated subject. The CSR is DER and replaces names the
+/// certificate this order renews (certificate_id).
+pub fn order(take account: Account, take subject: OrderSubject, take csr: Bytes,
+    take replaces: Option[String]) -> Order {
+    Order(account: take account, subject: take subject, csr: take csr, replaces: take replaces,
+        nonce: None, phase: GetDirectory)
 }
 
-fn has_ip(names: List[String]) -> bool {
-    for name in names {
-        if let Ok(_) = std.net.parse_ip(name) {
-            return true
-        }
+fn selected_profile(subject: OrderSubject) -> Option[String] {
+    match view subject {
+        DnsNames(profile: selected, ..) => clone(selected),
+        IpAddresses(..) => Some(string.from("shortlived")),
     }
-    false
+}
+
+pub fn challenge_for(subject: OrderSubject) -> Challenge {
+    match subject {
+        DnsNames(challenge: kind, ..) => kind,
+        IpAddresses(challenge: IpHttp01, ..) => Http01,
+        IpAddresses(challenge: IpTlsAlpn01, ..) => TlsAlpn01,
+    }
+}
+
+/// The same identifier set for the CSR's subjectAltName extension.
+pub fn sans(subject: OrderSubject) -> List[std.x509_build.San] {
+    let mut names: List[std.x509_build.San] = list.new()
+    match view subject {
+        DnsNames(names: dns, ..) => {
+            for name in dns {
+                list.push(mut names, Dns(string.from(name)))
+            }
+        },
+        IpAddresses(ips: ips, ..) => {
+            for ip in ips {
+                list.push(mut names, Address(restore_ip(ip)))
+            }
+        },
+    }
+    take names
+}
+
+pub fn account_location(o: Order) -> Option[View[String]] in o {
+    match view o.account.url {
+        Some(url) => Some(url),
+        None => None,
+    }
+}
+
+pub fn has_replaces(o: Order) -> bool noalloc {
+    o.replaces != None
+}
+
+/// The proof stays installed while the authorization or a doubtful submission is pending.
+pub fn pending_proof(o: Order) -> Option[View[Proof]] in o {
+    match view o.phase {
+        Authorize(authz: authz, ..) => match view authz.pending {
+            Some(Pending(proof: proof, ..)) => Some(proof),
+            Some(Marked(proof: proof, ..)) => Some(proof),
+            None => None,
+        },
+        CheckChallenge(proof: proof, ..) => Some(proof),
+        _ => None,
+    }
+}
+
+fn phase_step(phase: Phase) -> NextStep {
+    match view phase {
+        GetDirectory => GetDirectory,
+        EnsureAccount(lookup_only: lookup, ..) => if lookup {
+            FindAccount
+        } else {
+            NewAccount
+        },
+        CreateOrder(..) => NewOrder,
+        Authorize(authz: authz, ..) => match view authz.pending {
+            Some(Pending(..)) => MarkReady,
+            _ => ReadAuthorization,
+        },
+        CheckChallenge(..) => ReadChallenge,
+        Finalize(..) => Finalize,
+        PollOrder(..) => ReadOrder,
+        Download(..) => Download,
+        Issued => Issued,
+        Dead => Dead,
+    }
 }
 
 /// The request the order sends next.
-pub fn at(o: Order) -> Step {
-    match o.step {
+pub fn at(o: Order) -> NextStep {
+    match phase_step(o.phase) {
         GetDirectory => GetDirectory,
         Issued => Issued,
         Dead => Dead,
@@ -178,19 +325,41 @@ pub fn at(o: Order) -> Step {
     }
 }
 
-/// The same order with its doubtful step replaced by the lookup that resolves it (RFC 8555
-/// section 7.3.1 for the account) and its nonce dropped, since the lost request may have
-/// spent it. A step with no lookup stays and is sent again.
+/// Whether a retry of the order would submit a new order after fetching a nonce.
+pub fn ready_to_mark(o: Order) -> bool {
+    phase_step(o.phase) == MarkReady
+}
+
+pub fn creating_order(o: Order) -> bool {
+    phase_step(o.phase) == NewOrder
+}
+
+/// Drop the spent nonce and replace a doubtful write with the lookup that resolves it.
 pub fn doubt(take o: Order) -> Order {
+    let was = at(o)
     let mut out = take o
     out.nonce = None
-    out.step = match out.step {
-        NewAccount => FindAccount,
-        MarkReady => ReadChallenge,
-        Finalize => ReadOrder,
-        other => other,
+    if was != NewAccount && was != MarkReady && was != Finalize {
+        return take out
     }
-    out
+    let old_phase = replace(mut out.phase, Dead)
+    out.phase = match take old_phase {
+        EnsureAccount(endpoints: take e, ..) => EnsureAccount(endpoints: take e, lookup_only: true),
+        Authorize(endpoints: take e, order_url: take order_url, authz: take authz) => {
+            let AuthzState(remaining: take remaining, pending: take pending) = take authz
+            match take pending {
+                Some(Pending(url: take url, proof: take proof)) => CheckChallenge(endpoints: take e,
+                    order_url: take order_url, remaining: take remaining, url: take url,
+                    proof: take proof),
+                other => Authorize(endpoints: take e, order_url: take order_url,
+                    authz: AuthzState(remaining: take remaining, pending: take other)),
+            }
+        },
+        Finalize(endpoints: take e, order_url: take order_url, ..) => PollOrder(endpoints: take e,
+            order_url: take order_url),
+        other => take other,
+    }
+    take out
 }
 
 /// The same order without replaces, at NewOrder, for a CA that rejected the field.
@@ -250,8 +419,8 @@ fn prove(challenge: Challenge, name: String, token: String, print: String) -> Pr
     string.push(mut authorization, print)
     match challenge {
         Http01 => HttpToken(token: string.from(token), key_authorization: take authorization),
-        TlsAlpn01 => AlpnDigest(name: string.from(name), digest: digest(string.as_bytes(
-            authorization))),
+        TlsAlpn01 => AlpnDigest(name: string.from(name),
+            digest: digest(string.as_bytes(authorization))),
         Dns01 => {
             let mut record = string.from("_acme-challenge.")
             string.push(mut record, name)
@@ -341,32 +510,39 @@ fn account_payload(a: Account, find: bool) -> String {
     out
 }
 
+fn push_identifier(mut out: String, kind: String, value: String, mut first: bool) {
+    if !first {
+        string.push(mut out, ",")
+    }
+    first = false
+    string.push(mut out, "{\"type\":")
+    std.json.push_quoted(mut out, kind)
+    string.push(mut out, ",\"value\":")
+    std.json.push_quoted(mut out, value)
+    string.push(mut out, "}")
+}
+
 fn order_payload(o: Order) -> String {
     let mut out = string.from("{\"identifiers\":[")
     let mut first = true
-    for n in o.names {
-        if !first {
-            string.push(mut out, ",")
-        }
-        first = false
-        match std.net.parse_ip(n) {
-            Ok(ip) => {
+    match view o.subject {
+        DnsNames(names: names, ..) => {
+            for name in names {
+                push_identifier(mut out, "dns", name, mut first)
+            }
+        },
+        IpAddresses(ips: ips, ..) => {
+            for ip in ips {
                 let mut canonical = string.new()
-                std.net.push_ip(mut canonical, ip)
-                string.push(mut out, "{\"type\":\"ip\",\"value\":")
-                std.json.push_quoted(mut out, canonical)
-            },
-            Error(_) => {
-                string.push(mut out, "{\"type\":\"dns\",\"value\":")
-                std.json.push_quoted(mut out, n)
-            },
-        }
-        string.push(mut out, "}")
+                std.net.push_ip(mut canonical, restore_ip(ip))
+                push_identifier(mut out, "ip", canonical, mut first)
+            }
+        },
     }
     string.push(mut out, "]")
-    if let Some(profile) = view o.profile {
+    if let Some(selected) = selected_profile(o.subject) {
         string.push(mut out, ",\"profile\":")
-        std.json.push_quoted(mut out, profile)
+        std.json.push_quoted(mut out, selected)
     }
     if let Some(id) = view o.replaces {
         string.push(mut out, ",\"replaces\":")
@@ -376,66 +552,51 @@ fn order_payload(o: Order) -> String {
     out
 }
 
-// A signed request to a URL the order must hold by now.
-fn post_to(o: Order, k: Key, r: Random, target: Option[String], fault: Fault, payload: String) ->
-    Result[Request, Error] {
-    match view target {
-        Some(u) => post(o, k, r, u, payload, false),
-        None => Error(Malformed(fault)),
+fn directory_of(phase: Phase) -> Option[View[Endpoints]] in phase {
+    match view phase {
+        EnsureAccount(endpoints: e, ..) => Some(e),
+        CreateOrder(endpoints: e) => Some(e),
+        Authorize(endpoints: e, ..) => Some(e),
+        CheckChallenge(endpoints: e, ..) => Some(e),
+        Finalize(endpoints: e, ..) => Some(e),
+        PollOrder(endpoints: e, ..) => Some(e),
+        Download(endpoints: e, ..) => Some(e),
+        _ => None,
     }
 }
 
-/// The request of the order's next step (at), signed with k when the step is a Post. The
-/// order is unchanged, so the request of a step can be made again.
-/// Fails: Finished for an Issued or Dead order; BadKey for a public point that is not 65
-/// uncompressed bytes; Jws when the key refuses to sign.
+/// Build the next request, fetching a nonce first if the current phase needs one.
 pub fn request(o: Order, k: Key, r: Random) -> Result[Request, Error] {
-    let now = at(o)
-    if now == GetDirectory {
-        if has_ip(o.names) {
-            if o.challenge == Dns01 {
-                return Error(IpDns01)
-            }
-            if !is(o.profile, "shortlived") {
-                return Error(IpProfile)
-            }
+    if o.nonce == None {
+        if let Some(e) = directory_of(o.phase) {
+            return Ok(bare(Head, e.new_nonce))
         }
-        return Ok(bare(Get, o.account.directory))
     }
-    if now == Issued || now == Dead {
-        return Error(Finished)
-    }
-    let Some(e) = view o.endpoints else {
-        return Error(Malformed(Directory))
-    }
-    match now {
-        GetNonce => Ok(bare(Head, e.new_nonce)),
-        NewAccount => post(o, k, r, e.new_account, account_payload(o.account, false), true),
-        FindAccount => post(o, k, r, e.new_account, account_payload(o.account, true), true),
-        NewOrder => post(o, k, r, e.new_order, order_payload(o), false),
-        ReadAuthorization => {
-            if o.cursor >= list.len(o.authorizations) {
+    match view o.phase {
+        GetDirectory => Ok(bare(Get, o.account.directory)),
+        Issued => Error(Finished),
+        Dead => Error(Finished),
+        EnsureAccount(endpoints: e, lookup_only: lookup) => post(o, k, r, e.new_account,
+            account_payload(o.account, lookup), true),
+        CreateOrder(endpoints: e) => post(o, k, r, e.new_order, order_payload(o), false),
+        Authorize(authz: authz, ..) => {
+            if let Some(Pending(url: url, ..)) = view authz.pending {
+                return post(o, k, r, url, "{}", false)
+            }
+            if list.len(authz.remaining) == 0u64 {
                 return Error(Malformed(Authorization))
             }
-            post(o, k, r, o.authorizations[o.cursor], "", false)
+            post(o, k, r, authz.remaining[0u64], "", false)
         },
-        MarkReady => match view o.answer {
-            Some(a) => post(o, k, r, a.url, "{}", false),
-            None => Error(Malformed(ChallengeObject)),
-        },
-        ReadChallenge => match view o.answer {
-            Some(a) => post(o, k, r, a.url, "", false),
-            None => Error(Malformed(ChallengeObject)),
-        },
-        Finalize => {
+        CheckChallenge(url: url, ..) => post(o, k, r, url, "", false),
+        Finalize(finalize: url, ..) => {
             let mut payload = string.from("{\"csr\":\"")
             std.base64.encode_url(mut payload, o.csr, false)
             string.push(mut payload, "\"}")
-            post_to(o, k, r, o.finalize, OrderObject, payload)
+            post(o, k, r, url, payload, false)
         },
-        ReadOrder => post_to(o, k, r, o.url, Location, ""),
-        Download => post_to(o, k, r, o.certificate, OrderObject, ""),
-        _ => Error(Finished),
+        PollOrder(order_url: url, ..) => post(o, k, r, url, "", false),
+        Download(certificate_url: url, ..) => post(o, k, r, url, "", false),
     }
 }
 
@@ -619,9 +780,10 @@ type ChallengeSeen {
 }
 
 fn read_challenge(s: String, mut c: std.json.Cursor) -> Result[ChallengeSeen, std.json.Error] {
-    std.json.record_of(s, mut c, ChallengeSeen(kind: None, url: None, token: None, status: None,
-        error: None), fn(key: String, input: String, mut v: std.json.Cursor,
-        mut seen: ChallengeSeen) -> Result[(), std.json.Error] {
+    std.json.record_of(s, mut c,
+        ChallengeSeen(kind: None, url: None, token: None, status: None, error: None), fn(
+        key: String, input: String, mut v: std.json.Cursor, mut seen: ChallengeSeen) -> Result[(),
+        std.json.Error] {
         if key == "type" {
             seen.kind = Some(read_text(input, mut v)?)
         } else if key == "url" {
@@ -668,9 +830,10 @@ type AuthorizationSeen {
 
 fn read_authorization(s: String, mut c: std.json.Cursor) -> Result[AuthorizationSeen,
     std.json.Error] {
-    std.json.record_of(s, mut c, AuthorizationSeen(status: None, identifier: None, wildcard: false,
-        challenges: list.new()), fn(key: String, input: String, mut v: std.json.Cursor,
-        mut seen: AuthorizationSeen) -> Result[(), std.json.Error] {
+    std.json.record_of(s, mut c,
+        AuthorizationSeen(status: None, identifier: None, wildcard: false, challenges: list.new()),
+        fn(key: String, input: String, mut v: std.json.Cursor, mut seen: AuthorizationSeen) ->
+        Result[(), std.json.Error] {
         if key == "status" {
             seen.status = Some(read_text(input, mut v)?)
         } else if key == "identifier" {
@@ -694,45 +857,39 @@ fn is(m: Option[String], want: String) -> bool {
     }
 }
 
-type Moved = Go(Option[u64]) | Chain(Bytes) | Stop(Failure)
+type Moved = Go(Option[u64]) | Chain(Bytes, Endpoints) | Stop(Failure)
 
-// RFC 8555 section 7.1.6, the order's status: pending and processing are read again,
-// ready is finalized, valid is downloaded and invalid ends the order.
-fn order_moved(mut o: Order, take body: Bytes, status: u16, retry: Option[u64]) -> Result[Moved,
-    Error] {
+// RFC 8555 section 7.1.6. A pending new order starts authorization; a pending
+// order read during polling stays there.
+fn order_moved(mut o: Order, take e: Endpoints, take url: String, creating: bool, take body: Bytes,
+    status: u16, retry: Option[u64]) -> Result[Moved, Error] {
     let s = utf8(take body, OrderObject)?
     let seen = std.json.decode(s, read_order) ?=> |_| Malformed(OrderObject)
     let OrderSeen(status: state, authorizations: authorizations, finalize: finalize,
         certificate: certificate, error: error) = take seen
-    if o.step == NewOrder {
+    if creating && finalize == None {
+        return Error(Malformed(OrderObject))
+    }
+    if is(state, "pending") && creating {
+        if list.len(authorizations) == 0u64 {
+            return Error(Malformed(OrderObject))
+        }
+        o.phase = Authorize(endpoints: take e, order_url: take url,
+            authz: AuthzState(remaining: take authorizations, pending: None))
+    } else if is(state, "pending") || is(state, "processing") {
+        o.phase = PollOrder(endpoints: take e, order_url: take url)
+    } else if is(state, "ready") {
         let Some(take target) = take finalize else {
             return Error(Malformed(OrderObject))
         }
-        o.finalize = Some(take target)
-        o.authorizations = take authorizations
-        o.cursor = 0
-    }
-    if is(state, "pending") {
-        o.step = if o.step == NewOrder {
-            if list.len(o.authorizations) == 0 {
-                return Error(Malformed(OrderObject))
-            }
-            ReadAuthorization
-        } else {
-            ReadOrder
-        }
-    } else if is(state, "ready") {
-        o.step = Finalize
-    } else if is(state, "processing") {
-        o.step = ReadOrder
+        o.phase = Finalize(endpoints: take e, order_url: take url, finalize: take target)
     } else if is(state, "valid") {
         let Some(take chain_url) = take certificate else {
             return Error(Malformed(OrderObject))
         }
-        o.certificate = Some(take chain_url)
-        o.step = Download
+        o.phase = Download(endpoints: take e, certificate_url: take chain_url)
     } else if is(state, "invalid") {
-        o.step = Dead
+        o.phase = Dead
         return Ok(Stop(OrderInvalid(optional_problem(take error, status))))
     } else {
         return Error(Malformed(OrderObject))
@@ -740,56 +897,43 @@ fn order_moved(mut o: Order, take body: Bytes, status: u16, retry: Option[u64]) 
     Ok(Go(retry))
 }
 
-fn settle(mut o: Order) {
-    o.answer = None
-    o.cursor += 1
-    o.step = if o.cursor < list.len(o.authorizations) {
-        ReadAuthorization
-    } else {
-        ReadOrder
-    }
-}
-
-// RFC 8555 section 7.1.6, the authorization's status. A pending authorization whose
-// challenge has not been marked ready yields the proof and MarkReady.
 // A challenge must bind a typed identifier requested by this order (RFC 8555 section 7.5).
 // A wildcard authorization names the base domain and sets wildcard: true.
-fn authorization_name(o: Order, i: IdentifierSeen, wildcard: bool) -> Option[String] {
+fn authorization_name(subject: OrderSubject, i: IdentifierSeen, wildcard: bool) -> Option[String] {
     let Some(value) = view i.value else {
         return None
     }
-    if is(i.kind, "ip") && !wildcard {
-        let Ok(ip) = std.net.parse_ip(value) else {
-            return None
-        }
-        for name in o.names {
-            if std.net.parse_ip(name) == Ok(ip) {
+    match view subject {
+        IpAddresses(ips: ips, ..) if is(i.kind, "ip") && !wildcard => {
+            let Ok(ip) = std.net.parse_ip(value) else {
+                return None
+            }
+            if std.list.contains(ips, persist_ip(ip)) {
                 let mut canonical = string.new()
                 std.net.push_ip(mut canonical, ip)
                 return Some(take canonical)
             }
-        }
-    } else if is(i.kind, "dns") {
-        for name in o.names {
-            if let Ok(_) = std.net.parse_ip(name) {
-                continue
-            }
-            if wildcard {
-                if let Some(base) = std.string.strip_prefix(name, "*.") {
-                    if std.string.eq_ignore_case(base, value) {
-                        return Some(string.from(base))
+        },
+        DnsNames(names: names, ..) if is(i.kind, "dns") => {
+            for name in names {
+                if wildcard {
+                    if let Some(base) = std.string.strip_prefix(name, "*.") {
+                        if std.string.eq_ignore_case(base, value) {
+                            return Some(string.from(base))
+                        }
                     }
+                } else if std.string.eq_ignore_case(name, value) {
+                    return Some(string.from(name))
                 }
-            } else if std.string.eq_ignore_case(name, value) {
-                return Some(string.from(name))
             }
-        }
+        },
+        _ => (),
     }
     None
 }
 
-fn authorization_moved(mut o: Order, public: Bytes, take body: Bytes, status: u16, retry: Option[
-    u64]) -> Result[Moved, Error] {
+fn authorization_moved(subject: OrderSubject, mut authz: AuthzState, public: Bytes,
+    take body: Bytes, status: u16, retry: Option[u64]) -> Result[Moved, Error] {
     let s = utf8(take body, Authorization)?
     let seen = std.json.decode(s, read_authorization) ?=> |_| Malformed(Authorization)
     let AuthorizationSeen(status: state, identifier: identifier, wildcard: wildcard,
@@ -797,14 +941,16 @@ fn authorization_moved(mut o: Order, public: Bytes, take body: Bytes, status: u1
     let Some(identified) = view identifier else {
         return Error(Malformed(Authorization))
     }
-    let Some(name) = authorization_name(o, identified, wildcard) else {
+    let Some(name) = authorization_name(subject, identified, wildcard) else {
         return Error(Malformed(Authorization))
     }
     if is(state, "valid") {
-        settle(mut o)
+        let _ = list.remove(mut authz.remaining, 0u64)
+        authz.pending = None
         return Ok(Go(None))
     }
-    let want = challenge_name(o.challenge)
+    let kind = challenge_for(subject)
+    let want = challenge_name(kind)
     let mut chosen: Option[ChallengeSeen] = None
     let mut found = false
     for take c in take challenges {
@@ -815,8 +961,6 @@ fn authorization_moved(mut o: Order, public: Bytes, take body: Bytes, status: u1
     }
     if !is(state, "pending") {
         // invalid, deactivated, expired or revoked: nothing this order can still do.
-        o.answer = None
-        o.step = Dead
         let cause = match take chosen {
             Some(take c) => {
                 let ChallengeSeen(kind: _, url: _, token: _, status: _, error: error) = take c
@@ -826,15 +970,10 @@ fn authorization_moved(mut o: Order, public: Bytes, take body: Bytes, status: u1
         }
         return Ok(Stop(Validation(take cause)))
     }
-    if let Some(a) = view o.answer {
-        if a.marked {
-            o.step = ReadAuthorization
-            return Ok(Go(retry))
-        }
+    if let Some(Marked(..)) = view authz.pending {
+        return Ok(Go(retry))
     }
     let Some(take offered) = take chosen else {
-        o.answer = None
-        o.step = Dead
         return Ok(Stop(Unoffered))
     }
     let ChallengeSeen(kind: _, url: url, token: token, status: _, error: _) = take offered
@@ -847,39 +986,8 @@ fn authorization_moved(mut o: Order, public: Bytes, take body: Bytes, status: u1
     let Some(print) = thumbprint(public) else {
         return Error(BadKey)
     }
-    o.answer = Some(Answer(url: take challenge_url, proof: prove(o.challenge, name, challenge_token,
-        print), marked: false))
-    o.step = MarkReady
-    Ok(Go(None))
-}
-
-fn challenge_moved(mut o: Order, take body: Bytes) -> Result[Moved, Error] {
-    let s = utf8(take body, ChallengeObject)?
-    let seen = std.json.decode(s, read_challenge) ?=> |_| Malformed(ChallengeObject)
-    let received = !is(seen.status, "pending")
-    if seen.status == None {
-        return Error(Malformed(ChallengeObject))
-    }
-    match o.answer {
-        Some(mut a) => {
-            a.marked = received
-        },
-        None => return Error(Malformed(ChallengeObject)),
-    }
-    o.step = if received {
-        ReadAuthorization
-    } else {
-        MarkReady
-    }
-    Ok(Go(None))
-}
-
-fn account_moved(mut o: Order, take location: Option[String]) -> Result[Moved, Error] {
-    let Some(take account_url) = take location else {
-        return Error(Malformed(Location))
-    }
-    o.account.url = Some(take account_url)
-    o.step = NewOrder
+    authz.pending = Some(
+        Pending(url: take challenge_url, proof: prove(kind, name, challenge_token, print)))
     Ok(Go(None))
 }
 
@@ -897,64 +1005,97 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
             return Ok(Go(None))
         }
         if was == FindAccount && refusal.kind == "accountDoesNotExist" {
-            o.step = NewAccount
+            if let EnsureAccount(lookup_only: mut lookup, ..) = o.phase {
+                lookup = false
+            }
             return Ok(Go(None))
         }
         return Ok(Stop(Rejected(take refusal)))
     }
-    match was {
+    if was == GetNonce {
+        if o.nonce == None {
+            return Error(Malformed(Nonce))
+        }
+        return Ok(Go(None))
+    }
+    let old_phase = replace(mut o.phase, Dead)
+    match take old_phase {
         GetDirectory => {
             let directory = endpoints(Response(status: status, nonce: None, location: None,
                 retry_after_ms: None, body: take body))?
-            if let Some(profile) = view o.profile {
-                if !std.list.contains(directory.profiles, profile) {
-                    let refused = string.from(profile)
-                    o.step = Dead
-                    return Ok(Stop(ProfileUnavailable(take refused)))
+            if let Some(take selected) = selected_profile(o.subject) {
+                if !std.list.contains(directory.profiles, selected) {
+                    return Ok(Stop(ProfileUnavailable(take selected)))
                 }
             }
-            o.endpoints = Some(take directory)
-            o.step = if o.account.url == None {
-                NewAccount
+            o.phase = if o.account.url == None {
+                EnsureAccount(endpoints: take directory, lookup_only: false)
             } else {
-                NewOrder
+                CreateOrder(endpoints: take directory)
             }
             Ok(Go(None))
         },
-        GetNonce => {
-            if o.nonce == None {
-                return Error(Malformed(Nonce))
+        EnsureAccount(endpoints: take e, ..) => {
+            let Some(take account_url) = take location else {
+                return Error(Malformed(Location))
             }
+            o.account.url = Some(take account_url)
+            o.phase = CreateOrder(endpoints: take e)
             Ok(Go(None))
         },
-        NewAccount => account_moved(mut o, take location),
-        FindAccount => account_moved(mut o, take location),
-        NewOrder => {
+        CreateOrder(endpoints: take e) => {
             let Some(take order_url) = take location else {
                 return Error(Malformed(Location))
             }
-            o.url = Some(take order_url)
-            order_moved(mut o, take body, status, retry)
+            order_moved(mut o, take e, take order_url, true, take body, status, retry)
         },
-        ReadAuthorization => authorization_moved(mut o, public, take body, status, retry),
-        MarkReady => {
-            match o.answer {
-                Some(mut a) => {
-                    a.marked = true
-                },
-                None => return Error(Malformed(ChallengeObject)),
+        Authorize(endpoints: take e, order_url: take url, authz: take authz) => {
+            let mut current = take authz
+            let moved = if was == MarkReady {
+                let Some(Pending(url: take target, proof: take proof)) = replace(
+                    mut current.pending, None) else {
+                    return Error(Malformed(ChallengeObject))
+                }
+                current.pending = Some(Marked(url: take target, proof: take proof))
+                Go(retry)
+            } else {
+                authorization_moved(o.subject, mut current, public, take body, status, retry)?
             }
-            o.step = ReadAuthorization
-            Ok(Go(retry))
+            if let Go(_) = view moved {
+                o.phase = if list.len(current.remaining) == 0u64 {
+                    PollOrder(endpoints: take e, order_url: take url)
+                } else {
+                    Authorize(endpoints: take e, order_url: take url, authz: take current)
+                }
+            }
+            Ok(take moved)
         },
-        ReadChallenge => challenge_moved(mut o, take body),
-        Finalize => order_moved(mut o, take body, status, retry),
-        ReadOrder => order_moved(mut o, take body, status, retry),
-        Download => {
-            o.step = Issued
-            Ok(Chain(take body))
+        CheckChallenge(endpoints: take e, order_url: take order_url, remaining: take remaining,
+            url: take url, proof: take proof) => {
+            let s = utf8(take body, ChallengeObject)?
+            let seen = std.json.decode(s, read_challenge) ?=> |_| Malformed(ChallengeObject)
+            let Some(state) = view seen.status else {
+                return Error(Malformed(ChallengeObject))
+            }
+            let pending = if state == "pending" {
+                Pending(url: take url, proof: take proof)
+            } else {
+                Marked(url: take url, proof: take proof)
+            }
+            o.phase = Authorize(endpoints: take e, order_url: take order_url,
+                authz: AuthzState(remaining: take remaining, pending: Some(take pending)))
+            Ok(Go(None))
         },
-        _ => Error(Finished),
+        Finalize(endpoints: take e, order_url: take url, ..) => order_moved(mut o, take e, take url,
+            false, take body, status, retry),
+        PollOrder(endpoints: take e, order_url: take url) => order_moved(mut o, take e, take url,
+            false, take body, status, retry),
+        Download(endpoints: take e, ..) => {
+            o.phase = Issued
+            Ok(Chain(take body, take e))
+        },
+        Issued => Error(Finished),
+        Dead => Error(Finished),
     }
 }
 
@@ -975,7 +1116,7 @@ pub fn step(take o: Order, k: Key, r: Random, take reply: Response) -> Result[(O
             let wanted = request(next, k, r)?
             Ok((take next, Send(take wanted, after)))
         },
-        Chain(take chain) => Ok((take next, Issued(take chain))),
+        Chain(take chain, take e) => Ok((take next, Issued(take chain, take e))),
         Stop(take failure) => Ok((take next, Failed(take failure))),
     }
 }

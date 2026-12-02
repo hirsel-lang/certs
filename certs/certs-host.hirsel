@@ -53,8 +53,8 @@ fn kek_of(rights: List[runner.SecretRight]) -> List[certs.Kek] {
     let mut keks: List[certs.Kek] = list.new()
     for right in rights {
         if right.set == runner.EDGE_KEK_RIGHTS {
-            list.push(mut keks, certs.Kek(gen: int.truncate(right.number), key: secret.share(
-                right.secret)))
+            list.push(mut keks,
+                certs.Kek(gen: int.truncate(right.number), key: secret.share(right.secret)))
         }
     }
     take keks
@@ -80,15 +80,15 @@ fn grants_of(a: Args, rights: List[runner.SecretRight], carrier: Sender[certs.Dn
     let mut i = 0u64
     while i < args.len(a) {
         let name = option.unwrap(args.get(a, i))
-        let contact = "--certs-contact="
         let fields = if name == "--dns-cloudflare" {
             2u64
         } else if name == "--dns-route53" {
             3u64
         } else {
-            if std.string.starts_with(name, contact) {
-                config.contact = Some(string.from(string.slice(name, string.byte_len(contact),
-                    string.byte_len(name))))
+            if let Some(directory) = std.string.strip_prefix(name, "--certs-directory=") {
+                config.directory = string.from(directory)
+            } else if let Some(contact) = std.string.strip_prefix(name, "--certs-contact=") {
+                config.contact = Some(string.from(contact))
             } else if name == "--certs-terms-agreed" {
                 config.terms_agreed = true
             }
@@ -106,23 +106,21 @@ fn grants_of(a: Args, rights: List[runner.SecretRight], carrier: Sender[certs.Dn
             Some(take held) => {
                 if fields == 2u64 {
                     Some(Cloudflare(dns_cloudflare.Provider(zone_id: string.from(zone),
-                        address_zone: None, token: take held, ttl: TTL)))
+                        token: take held, ttl: TTL)))
                 } else {
                     let Some(key_id) = args.get(a, i + 3u64) else {
                         return Error(usage)
                     }
                     Some(Route53(dns_route53.Provider(hosted_zone: string.from(zone),
-                        address_zone: None, credentials: std.cred.Credentials(
-                        access_key_id: string.from(key_id), secret: take held,
-                        session_token: string.new(), expires_ns: 18446744073709551615u64), ttl: TTL,
-                        poll_ms: POLL_MS)))
+                        credentials: std.cred.Credentials(access_key_id: string.from(key_id),
+                        secret: take held, session_token: string.new(),
+                        expires_ns: 18446744073709551615u64), ttl: TTL, poll_ms: POLL_MS)))
                 }
             },
         }
         if let Some(take made) = take api {
-            list.push(mut grants, certs.DnsGrant(entry: string.from(entry),
-                provider: certs.DnsProvider(api: take made, carrier: channel.sender(carrier),
-                clock: c)))
+            list.push(mut grants,
+                certs.txt_grant(entry, certs.txt_provider(take made, channel.sender(carrier), c)))
         }
         number += 1u64
         i += fields + 1u64
@@ -131,9 +129,10 @@ fn grants_of(a: Args, rights: List[runner.SecretRight], carrier: Sender[certs.Dn
 }
 
 pub fn serve(n: Net, directory: Dir, c: Clock, random: Random, tasks: Tasks, a: Args,
-    process: Process, errors: Stderr, trace_sink: Telemetry, place: StaticFn[fn(mut runner.Registry[
-    certs.Grants, certs.Tables]) -> Result[(), runner.RegisterError]], schema: StaticFn[fn(
-    mut store.Declare) -> Result[certs.Tables, store.Error]]) -> Result[(), Exit] waits {
+    take config: certs.Config, process: Process, errors: Stderr, trace_sink: Telemetry,
+    place: StaticFn[fn(mut runner.Registry[certs.Grants, certs.Tables]) -> Result[(),
+    runner.RegisterError]], schema: StaticFn[fn(mut store.Declare) -> Result[certs.Tables,
+    store.Error]]) -> Result[(), Exit] waits {
     let (to_ca, from_ca): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(
         EXCHANGES)
     let (to_dns, from_dns): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
@@ -144,7 +143,7 @@ pub fn serve(n: Net, directory: Dir, c: Clock, random: Random, tasks: Tasks, a: 
         let mut made = setup(n, directory, c, random, tasks, a, errors, trace_sink)?
         made.place = place
         made.schema = schema
-        let configured = serving_config(take made, c, random, a, to_ca, to_dns)?
+        let configured = serving_config(take made, c, random, a, clone(config), to_ca, to_dns)?
         let Some(take held) = replace(mut ends, None) else {
             return Error(Usage(Exit(status: 70u8)))
         }
@@ -157,8 +156,8 @@ pub fn serve(n: Net, directory: Dir, c: Clock, random: Random, tasks: Tasks, a: 
             carry)
         let mut relaying = task.spawn(tasks, bytes 4096u64, Relay(from: take stop, to: take halt),
             relay)
-        let ended = runner.serve_installed(a, take configured, take halting, result.unwrap(
-            runner.status_root()), errors)
+        let ended = runner.serve_installed(a, take configured, take halting,
+            result.unwrap(runner.status_root()), errors)
         task.cancel(mut relaying)
         let _ = task.join(take relaying)
         task.cancel(mut carrying)
@@ -189,10 +188,11 @@ pub fn setup(n: Net, directory: Dir, c: Clock, random: Random, tasks: Tasks, a: 
 
 // The serving mints, over the carrier's exchanges and the launch's DNS credentials.
 fn serving_config(take made: runner.PlaceSetup[certs.Grants, certs.Tables, ()], c: Clock,
-    random: Random, a: Args, to_ca: Sender[certs.Exchange], to_dns: Sender[certs.DnsExchange]) ->
-    Result[runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()], runner.MainError] {
+    random: Random, a: Args, take base: certs.Config, to_ca: Sender[certs.Exchange], to_dns: Sender[
+    certs.DnsExchange]) -> Result[runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
+    runner.MainError] {
     let rights = runner.secret_rights()
-    let mut config = certs.defaults()
+    let mut config = take base
     let dns = grants_of(a, rights, to_dns, c, mut config) ?=> Usage
     let seed = certs.Seed(carrier: channel.sender(to_ca), dns: take dns, keks: kek_of(rights),
         random: random, clock: c, config: take config)

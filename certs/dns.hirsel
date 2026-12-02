@@ -1,4 +1,4 @@
-// The DNS-01 seam of certs@1 (CERT-4): the provider APIs, the TXT
+// The DNS-01 seam of certs@1 (docs/spec/certs.md, CERT-4): the provider APIs, the TXT
 // record exchanges the carrier performs, and present, clear and lookup over them.
 /// The HTTP API of one DNS provider, with the operator's credential for it.
 pub type DnsApi: send = Route53(dns_route53.Provider) | Cloudflare(dns_cloudflare.Provider)
@@ -10,10 +10,40 @@ pub type DnsExchange: send {
 }
 
 /// A granted DNS provider: its API and the carrier its requests leave by.
-pub type DnsProvider: send {
+pub opaque type DnsProvider: send {
     api: DnsApi,
     carrier: Sender[DnsExchange],
     clock: Clock
+}
+
+pub fn txt_provider(take api: DnsApi, take send_requests: Sender[DnsExchange], clock: Clock) ->
+    DnsProvider {
+    DnsProvider(api: take api, carrier: take send_requests, clock)
+}
+
+pub type AddressZone: send =
+    Route53Zone(dns_route53.AddressZone)
+    | CloudflareZone(dns_cloudflare.AddressZone)
+
+pub opaque type AddressDnsProvider: send {
+    provider: DnsProvider,
+    zone: AddressZone,
+}
+
+/// Bind an address writer to an independently validated zone of its provider.
+pub fn address_provider(take api: DnsApi, zone: String, take send_requests: Sender[DnsExchange],
+    clock: Clock) -> Result[AddressDnsProvider, DnsError] {
+    let scope: AddressZone = match api {
+        Route53(_) => Route53Zone(dns_route53.address_zone(zone) ?=> |take e| route53_error(e)),
+        Cloudflare(_) => CloudflareZone(
+            dns_cloudflare.address_zone(zone) ?=> |take e| cloudflare_error(e)),
+    }
+    Ok(AddressDnsProvider(provider: txt_provider(take api, take send_requests, clock),
+        zone: take scope))
+}
+
+pub fn address_clock(p: AddressDnsProvider) -> Clock {
+    p.provider.clock
 }
 
 /// A provider refused (its status and error code), its reply was not its documented
@@ -32,11 +62,24 @@ pub type DnsError: codec + send =
     | Ungranted
     | OutsideZone
     | UnsupportedSet
+    | InvalidHttps
 
 /// The provider entry the `dns` table names: an entry granted to the Place under `entry`.
-pub type DnsGrant: send {
+pub opaque type DnsGrant: send {
     entry: String,
-    provider: DnsProvider
+    provider: DnsProvider,
+    https_zone: Option[AddressZone]
+}
+
+/// An entry granted only for DNS-01.
+pub fn txt_grant(entry: String, take p: DnsProvider) -> DnsGrant {
+    DnsGrant(entry: string.from(entry), provider: take p, https_zone: None)
+}
+
+/// An entry that can serve DNS-01 and publish HTTPS service bindings.
+pub fn https_grant(entry: String, take p: AddressDnsProvider) -> DnsGrant {
+    let AddressDnsProvider(provider: take api, zone: take zone) = take p
+    DnsGrant(entry: string.from(entry), provider: take api, https_zone: Some(take zone))
 }
 
 fn share_provider(p: DnsProvider) -> DnsProvider {
@@ -71,6 +114,7 @@ fn route53_error(e: dns_route53.Error) -> DnsError {
         Unreadable => Garbled,
         Signing => Unsigned,
         OutsideZone => OutsideZone,
+        InvalidHttps => InvalidHttps,
         UnsupportedSet => UnsupportedSet,
     }
 }
@@ -81,6 +125,7 @@ fn cloudflare_error(e: dns_cloudflare.Error) -> DnsError {
         Unreadable => Garbled,
         Crowded => Crowded,
         OutsideZone => OutsideZone,
+        InvalidHttps => InvalidHttps,
     }
 }
 
@@ -109,13 +154,26 @@ fn carry_dns(p: DnsProvider, take request: std.http_client.Fetch, until: Until) 
 }
 
 // Drives one provider call to its end: whether the value is at the name afterwards.
-fn drive(p: DnsProvider, op: TxtOp, name: String, value: String, address: Option[Ip],
-    until: Until) -> Result[bool, DnsError] waits {
+type DnsRecord = Text(String) | Address(AddressZone, Ip) | Https(AddressZone)
+
+fn alpn() -> List[Bytes] {
+    let mut ids: List[Bytes] = list.new()
+    list.push(mut ids, b"h3")
+    list.push(mut ids, b"h2")
+    take ids
+}
+
+fn drive(p: DnsProvider, op: TxtOp, name: String, record: DnsRecord, until: Until) -> Result[bool,
+    DnsError] waits {
     match view p.api {
         Route53(r) => {
-            let mut c = match address {
-                Some(ip) => dns_route53.address(r, route53_op(op), name, ip),
-                None => dns_route53.call(r, route53_op(op), name, value),
+            let mut c = match view record {
+                Address(Route53Zone(zone), ip) => dns_route53.address(r, zone, route53_op(op), name,
+                    ip),
+                Https(Route53Zone(zone)) => dns_route53.https(r, zone, route53_op(op), name,
+                    dns_route53.https_record(1u16, ".", alpn()) ?=> |take e| route53_error(e)),
+                Text(value) => dns_route53.call(r, route53_op(op), name, value),
+                _ => return Error(OutsideZone),
             }
             loop {
                 match dns_route53.next(r, c, p.clock) {
@@ -140,9 +198,15 @@ fn drive(p: DnsProvider, op: TxtOp, name: String, value: String, address: Option
             }
         },
         Cloudflare(f) => {
-            let mut c = match address {
-                Some(ip) => dns_cloudflare.address(f, cloudflare_op(op), name, ip),
-                None => dns_cloudflare.call(f, cloudflare_op(op), name, value),
+            let mut c = match view record {
+                Address(CloudflareZone(zone), ip) => dns_cloudflare.address(f, zone,
+                    cloudflare_op(op), name, ip),
+                Https(CloudflareZone(zone)) => dns_cloudflare.https(f, zone, cloudflare_op(op),
+                    name,
+                    dns_cloudflare.https_record(1u16, ".", alpn()) ?=> |take e| cloudflare_error(
+                    e)),
+                Text(value) => dns_cloudflare.call(f, cloudflare_op(op), name, value),
+                _ => return Error(OutsideZone),
             }
             loop {
                 match dns_cloudflare.next(f, c) {
@@ -167,7 +231,7 @@ fn drive(p: DnsProvider, op: TxtOp, name: String, value: String, address: Option
 /// writes only what is missing, so the record is never written twice.
 pub fn present(p: DnsProvider, name: String, value: String, until: Until) -> Result[(),
     DnsError] waits {
-    if drive(p, Publish, name, value, None, until)? {
+    if drive(p, Publish, name, Text(string.from(value)), until)? {
         Ok(())
     } else {
         Error(Garbled)
@@ -177,7 +241,7 @@ pub fn present(p: DnsProvider, name: String, value: String, until: Until) -> Res
 /// Removes the TXT record `value` at `name` and keeps every other value there.
 pub fn clear(p: DnsProvider, name: String, value: String, until: Until) -> Result[(),
     DnsError] waits {
-    if drive(p, Withdraw, name, value, None, until)? {
+    if drive(p, Withdraw, name, Text(string.from(value)), until)? {
         Error(Garbled)
     } else {
         Ok(())
@@ -188,18 +252,18 @@ pub fn clear(p: DnsProvider, name: String, value: String, until: Until) -> Resul
 /// `present` or `clear` (CERT-2).
 pub fn lookup(p: DnsProvider, name: String, value: String, until: Until) -> Result[bool,
     DnsError] waits {
-    drive(p, Inspect, name, value, None, until)
+    drive(p, Inspect, name, Text(string.from(value)), until)
 }
 
 /// Converges one address in the provider's granted zone, through the same HTTPS
 /// carrier as TXT challenges. Other addresses at the name are preserved.
-pub fn set_address(p: DnsProvider, name: String, ip: Ip, publish: bool, until: Until) -> Result[(),
-    DnsError] waits {
-    let have = drive(p, if publish {
+pub fn set_address(p: AddressDnsProvider, name: String, ip: Ip, publish: bool, until: Until) ->
+    Result[(), DnsError] waits {
+    let have = drive(p.provider, if publish {
         Publish
     } else {
         Withdraw
-    }, name, "", Some(ip), until)?
+    }, name, Address(clone(p.zone), ip), until)?
     if have == publish {
         Ok(())
     } else {

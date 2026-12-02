@@ -1,0 +1,4 @@
+// expect: refuse LANG-11 at 3:26
+fn write(p: dns_route53.Provider, take record: dns_route53.HttpsRecord) -> dns_route53.Call {
+    dns_route53.https(p, p, Present, "edge.example.org", take record)
+}

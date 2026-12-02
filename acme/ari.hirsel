@@ -165,8 +165,8 @@ pub fn renewal_window(take reply: Response) -> Result[Window, Error] {
     }
     let seen = std.json.decode(s, read_info) ?=> |_| Malformed(RenewalInfo)
     match (instant_ms(seen.start), instant_ms(seen.end)) {
-        (Some(start), Some(end)) if start <= end => Ok(Window(start_ms: start, end_ms: end,
-            retry_after_ms: retry)),
+        (Some(start), Some(end)) if start <= end => Ok(
+            Window(start_ms: start, end_ms: end, retry_after_ms: retry)),
         _ => Error(Malformed(RenewalInfo)),
     }
 }

@@ -1,4 +1,4 @@
-// Cloudflare as a DNS-01 provider of certs@1 (CERT-4): one TXT
+// Cloudflare as a DNS-01 provider of certs@1 (docs/spec/certs.md, CERT-4): one TXT
 // record per value through the v4 DNS records API, with an API token. Like `acme`, this
 // is a pure step function over a call value: it sends nothing and holds no state, and
 // the caller carries each request. README.md states the contract.
@@ -6,26 +6,165 @@
 /// deletes every TXT record of the value at the name. Lookup only reads.
 pub type Op: codec + key + send = Present | Clear | Lookup
 
-type Kind: codec + key + send = Txt | A | Aaaa
+/// A service-mode RFC 9460 HTTPS record with an optional ALPN SvcParam.
+pub opaque type HttpsRecord: send {
+    priority: u16,
+    target: std.dns.Name,
+    alpn: List[Bytes]
+}
 
-fn kind_text(kind: Kind) -> String {
-    match kind {
-        Txt => "TXT",
-        A => "A",
-        Aaaa => "AAAA",
+pub fn https_record(priority: u16, target: String, take alpn: List[Bytes]) -> Result[HttpsRecord,
+    Error] {
+    let parsed = std.dns.name(target) ?=> |_| InvalidHttps
+    if priority == 0u16 {
+        return Error(InvalidHttps)
+    }
+    let mut len = 0u64
+    for id in alpn {
+        let n = list.len(id)
+        if n == 0u64 || n > 255u64 {
+            return Error(InvalidHttps)
+        }
+        len += n + 1u64
+        if len + list.len(parsed.wire) + 6u64 > 65535u64 {
+            return Error(InvalidHttps)
+        }
+    }
+    Ok(HttpsRecord(priority: priority, target: take parsed, alpn: take alpn))
+}
+
+fn alpn_wire(record: HttpsRecord) -> Bytes {
+    let mut out: Bytes = list.new()
+    for id in record.alpn {
+        list.push(mut out, int.truncate(list.len(id)))
+        list.append(mut out, id)
+    }
+    take out
+}
+
+/// RFC 9460 sections 2.2 and 7.1.1. TargetName is uncompressed.
+pub fn https_wire(record: HttpsRecord) -> Bytes {
+    let mut out: Bytes = list.new()
+    list.put_word_be(mut out, record.priority)
+    list.append(mut out, record.target.wire)
+    if list.len(record.alpn) != 0u64 {
+        let encoded = alpn_wire(record)
+        list.put_word_be(mut out, 1u16)
+        let n: u16 = int.narrow(list.len(encoded))
+        list.put_word_be(mut out, n)
+        list.append(mut out, encoded)
+    }
+    take out
+}
+
+fn svcparams(record: HttpsRecord) -> String {
+    if list.len(record.alpn) == 0u64 {
+        return ""
+    }
+    let mut out = string.from("alpn=\"")
+    let mut first = true
+    for id in record.alpn {
+        if !first {
+            string.push(mut out, ",")
+        }
+        first = false
+        for b in id {
+            if b == b',' || b == b'\\' {
+                string.push(mut out, "\\\\")
+            }
+            if b < 33u8 || b > 126u8 || b == b'"' || b == b'\\' {
+                string.push(mut out, "\\")
+                let n: u64 = int.widen(b)
+                string.push_u64(mut out, n / 100u64)
+                string.push_u64(mut out, n / 10u64 % 10u64)
+                string.push_u64(mut out, n % 10u64)
+            } else {
+                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
+            }
+        }
+    }
+    string.push(mut out, "\"")
+    take out
+}
+
+fn https_params_match(record: HttpsRecord, value: String) -> bool {
+    let want = svcparams(record)
+    if value == want {
+        return true
+    }
+    let Some(quoted) = std.string.strip_prefix(want, "alpn=\"") else {
+        return false
+    }
+    let Some(ids) = std.string.strip_suffix(quoted, "\"") else {
+        return false
+    }
+    let Some(actual) = std.string.strip_prefix(value, "alpn=") else {
+        return false
+    }
+    actual == ids
+}
+
+fn https_matches(record: HttpsRecord, priority: u64, target: String, params: String) -> bool {
+    if priority != int.widen(record.priority) {
+        return false
+    }
+    match std.dns.name(target) {
+        Ok(actual) => actual.wire == record.target.wire && https_params_match(record, params),
+        Error(_) => false,
+    }
+}
+
+fn https_text_matches(record: HttpsRecord, text: String) -> bool {
+    let Some((number, tail)) = std.string.split_once(std.string.trim_ascii(text), " ") else {
+        return false
+    }
+    let Ok(priority) = int.parse_uint(number, 10u32) else {
+        return false
+    }
+    let rest = std.string.trim_ascii(tail)
+    if let Some((target, params)) = std.string.split_once(rest, " ") {
+        return https_matches(record, priority, target, std.string.trim_ascii(params))
+    }
+    https_matches(record, priority, rest, "")
+}
+
+type Record: send = Txt(String) | Addr(Ip) | Https(HttpsRecord)
+
+fn kind_text(record: Record) -> String {
+    match record {
+        Txt(_) => "TXT",
+        Addr(V4(..)) => "A",
+        Addr(V6(..)) => "AAAA",
+        Https(_) => "HTTPS",
+    }
+}
+
+fn value_text(record: Record) -> String {
+    match record {
+        Txt(text) => string.from(text),
+        Https(binding) => svcparams(binding),
+        Addr(ip) => {
+            let mut out = string.new()
+            std.net.push_ip(mut out, ip)
+            take out
+        },
     }
 }
 
 /// A Cloudflare refusal: the HTTP status and the first error's code, or "" when the body
 /// has none. Unreadable is a reply that is not the documented envelope. Crowded is a
 /// name whose TXT records span more than one page of the list.
-pub type Error: codec + send = Refused(u16, String) | Unreadable | Crowded | OutsideZone
+pub type Error: codec + send =
+    Refused(u16, String)
+    | Unreadable
+    | Crowded
+    | OutsideZone
+    | InvalidHttps
 
 /// The granted provider entry: the zone's identifier and an API token with DNS edit
 /// permission on it, as the operator's Secret grant.
 pub type Provider: send {
     zone_id: String,
-    address_zone: Option[String],
     token: Secret,
     ttl: u32
 }
@@ -36,18 +175,16 @@ const BASE: String = "https://api.cloudflare.com/client/v4"
 const PAGE: u64 = 5000000u64
 
 pub fn share(p: Provider) -> Provider {
-    Provider(zone_id: clone(p.zone_id), address_zone: clone(p.address_zone), token: secret.share(
-        p.token), ttl: p.ttl)
+    Provider(zone_id: clone(p.zone_id), token: secret.share(p.token), ttl: p.ttl)
 }
 
 type Phase: codec + send = Read | Create | Remove(String) | Finished(bool) | Broken(Error)
 
 /// One call in progress. `name` is the record's name without a final dot.
-pub opaque type Call: codec + send {
+pub opaque type Call: send {
     op: Op,
-    kind: Kind,
     name: String,
-    value: String,
+    record: Record,
     ttl: u32,
     phase: Phase
 }
@@ -61,36 +198,67 @@ pub fn call(p: Provider, op: Op, name: String, value: String) -> Call {
         Some(trimmed) => string.from(trimmed),
         None => string.from(name),
     }
-    Call(op: op, kind: Txt, name: take bare, value: string.from(value), ttl: p.ttl, phase: Read)
+    Call(op: op, name: take bare, record: Txt(string.from(value)), ttl: p.ttl, phase: Read)
 }
 
-// A provider's address grant covers the zone apex and its descendants.
-fn in_address_zone(p: Provider, name: String) -> bool {
-    let Some(zone) = view p.address_zone else {
-        return false
-    }
-    let (Ok(parsed), Ok(scope)) = (std.dns.name(name), std.dns.name(zone)) else {
-        return false
-    }
-    let mut actual = string.new()
-    let mut suffix = string.from(".")
-    let _ = std.dns.name_text(parsed, mut actual)
-    let _ = std.dns.name_text(scope, mut suffix)
-    suffix != ".." && (actual == string.slice(suffix, 1u64, string.byte_len(suffix)) ||
-        std.string.ends_with(actual, suffix))
+/// A validated, non-root zone whose apex and descendants can carry addresses.
+pub opaque type AddressZone: send {
+    zone: std.dns.Name
 }
 
-/// Add, remove or look up one address in the provider's granted DNS zone. The address
-/// determines the record type. Clear keeps every other address at the name.
-pub fn address(p: Provider, op: Op, name: String, ip: Ip) -> Call {
-    let mut record = call(p, op, name, "")
-    record.kind = match ip {
-        V4(..) => A,
-        V6(..) => Aaaa,
+pub fn address_zone(text: String) -> Result[AddressZone, Error] {
+    let Ok(take zone) = std.dns.name(text) else {
+        return Error(OutsideZone)
     }
-    record.value = string.new()
-    std.net.push_ip(mut record.value, ip)
-    record
+    if list.len(zone.wire) <= 1u64 {
+        return Error(OutsideZone)
+    }
+    Ok(AddressZone(zone: take zone))
+}
+
+pub fn contains_address_name(scope: AddressZone, text: String) -> bool {
+    let Ok(owner) = std.dns.name(text) else {
+        return false
+    }
+    let end = list.len(owner.wire)
+    let mut at = 0u64
+    while at < end {
+        if list.slice(owner.wire, at, end) == scope.zone.wire {
+            return true
+        }
+        at += 1u64 + int.widen(owner.wire[at])
+    }
+    false
+}
+
+/// Add, remove or look up one address in the validated zone. The address supplies
+/// the record type. Clear keeps every other address at the name.
+pub fn address(p: Provider, zone: AddressZone, op: Op, name: String, ip: Ip) -> Call {
+    let mut made = call(p, op, name, "")
+    if !contains_address_name(zone, name) {
+        made.phase = Broken(OutsideZone)
+    }
+    made.record = Addr(ip)
+    take made
+}
+
+/// HTTPS service bindings also permit a validated leftmost wildcard owner.
+pub fn contains_https_name(scope: AddressZone, text: String) -> bool {
+    if let Some(base) = std.string.strip_prefix(text, "*.") {
+        return string.byte_len(base) <= 252u64 && contains_address_name(scope, base)
+    }
+    contains_address_name(scope, text)
+}
+
+/// Add, remove or look up a service binding in the validated zone.
+pub fn https(p: Provider, zone: AddressZone, op: Op, name: String, take record: HttpsRecord) ->
+    Call {
+    let mut made = call(p, op, name, "")
+    if !contains_https_name(zone, name) {
+        made.phase = Broken(OutsideZone)
+    }
+    made.record = Https(take record)
+    take made
 }
 
 fn id_token(text: String) -> bool {
@@ -117,12 +285,12 @@ fn records(p: Provider) -> String {
 
 fn fetch(p: Provider, method: String, url: String, body: String) -> std.http_client.Fetch {
     let mut headers: List[std.http_client.Header] = list.new()
-    list.push(mut headers, std.http_client.Header(name: "authorization", value: Protected(
-        string.into_bytes(string.from("Bearer ")), secret.share(p.token))))
+    list.push(mut headers, std.http_client.Header(name: "authorization",
+        value: Protected(string.into_bytes(string.from("Bearer ")), secret.share(p.token))))
     let mut segments: List[std.http_client.Segment] = list.new()
     if body != "" {
-        list.push(mut headers, std.http_client.Header(name: "content-type", value: Public(
-            string.into_bytes(string.from("application/json")))))
+        list.push(mut headers, std.http_client.Header(name: "content-type",
+            value: Public(string.into_bytes(string.from("application/json")))))
         list.push(mut segments, Plain(string.into_bytes(string.from(body))))
     }
     std.http_client.Fetch(method: string.from(method), url: string.from(url), headers: take headers,
@@ -132,7 +300,7 @@ fn fetch(p: Provider, method: String, url: String, body: String) -> std.http_cli
 /// The request the call needs sent now, or where it ended. A fresh call first lists the
 /// name's TXT records; a create or a delete follows only from that list.
 pub fn next(p: Provider, c: Call) -> Next {
-    if !id_token(p.zone_id) || (c.kind != Txt && !in_address_zone(p, c.name)) {
+    if !id_token(p.zone_id) {
         return Failed(OutsideZone)
     }
     match view c.phase {
@@ -141,7 +309,7 @@ pub fn next(p: Provider, c: Call) -> Next {
         Read => {
             let mut url = records(p)
             string.push(mut url, "?type=")
-            string.push(mut url, kind_text(c.kind))
+            string.push(mut url, kind_text(c.record))
             string.push(mut url, "&name=")
             std.uri.encode(mut url, string.as_bytes(c.name), QueryPart)
             string.push(mut url, "&per_page=")
@@ -150,11 +318,26 @@ pub fn next(p: Provider, c: Call) -> Next {
         },
         Create => {
             let mut body = string.from("{\"type\":")
-            std.json.push_quoted(mut body, kind_text(c.kind))
+            std.json.push_quoted(mut body, kind_text(c.record))
             string.push(mut body, ",\"name\":")
             std.json.push_quoted(mut body, c.name)
-            string.push(mut body, ",\"content\":")
-            std.json.push_quoted(mut body, c.value)
+            if let Https(record) = view c.record {
+                string.push(mut body, ",\"data\":{\"priority\":")
+                string.push_u64(mut body, int.widen(record.priority))
+                string.push(mut body, ",\"target\":")
+                let mut target = string.new()
+                let _ = std.dns.name_text(record.target, mut target)
+                if list.len(record.target.wire) > 1u64 {
+                    string.push(mut target, ".")
+                }
+                std.json.push_quoted(mut body, target)
+                string.push(mut body, ",\"value\":")
+                std.json.push_quoted(mut body, svcparams(record))
+                string.push(mut body, "}")
+            } else {
+                string.push(mut body, ",\"content\":")
+                std.json.push_quoted(mut body, value_text(c.record))
+            }
             string.push(mut body, ",\"ttl\":")
             string.push_u64(mut body, int.widen(c.ttl))
             string.push(mut body, "}")
@@ -170,11 +353,18 @@ pub fn next(p: Provider, c: Call) -> Next {
 }
 
 // ---- replies ----
-type Record {
+type ListedRecord {
     id: String,
     kind: String,
     name: String,
-    content: String
+    content: String,
+    https: Option[HttpsData]
+}
+
+type HttpsData {
+    priority: u64,
+    target: String,
+    params: String
 }
 
 fn read_text(s: String, mut c: std.json.Cursor) -> Result[String, std.json.Error] {
@@ -183,18 +373,36 @@ fn read_text(s: String, mut c: std.json.Cursor) -> Result[String, std.json.Error
     Ok(take out)
 }
 
-fn read_record(s: String, mut c: std.json.Cursor) -> Result[Record, std.json.Error] {
-    std.json.record_of(s, mut c, Record(id: string.new(), kind: string.new(), name: string.new(),
-        content: string.new()), fn(key: String, input: String, mut v: std.json.Cursor,
-        mut r: Record) -> Result[(), std.json.Error] {
+fn read_https(s: String, mut c: std.json.Cursor) -> Result[HttpsData, std.json.Error] {
+    std.json.record_of(s, mut c, HttpsData(priority: 0u64, target: "", params: ""), fn(key: String,
+        input: String, mut v: std.json.Cursor, mut r: HttpsData) -> Result[(), std.json.Error] {
+        if key == "priority" && std.json.peek(input, v)? == JsonNumber {
+            r.priority = std.json.read_u64(input, mut v)?
+        } else if key == "target" && std.json.peek(input, v)? == JsonString {
+            r.target = read_text(input, mut v)?
+        } else if key == "value" && std.json.peek(input, v)? == JsonString {
+            r.params = read_text(input, mut v)?
+        } else {
+            std.json.skip_value(input, mut v)?
+        }
+        Ok(())
+    })
+}
+
+fn read_record(s: String, mut c: std.json.Cursor) -> Result[ListedRecord, std.json.Error] {
+    std.json.record_of(s, mut c, ListedRecord(id: string.new(), kind: string.new(),
+        name: string.new(), content: string.new(), https: None), fn(key: String, input: String,
+        mut v: std.json.Cursor, mut r: ListedRecord) -> Result[(), std.json.Error] {
         if key == "id" {
             r.id = read_text(input, mut v)?
         } else if key == "type" {
             r.kind = read_text(input, mut v)?
         } else if key == "name" {
             r.name = read_text(input, mut v)?
-        } else if key == "content" {
+        } else if key == "content" && std.json.peek(input, v)? == JsonString {
             r.content = read_text(input, mut v)?
+        } else if key == "data" && std.json.peek(input, v)? == JsonObject {
+            r.https = Some(read_https(input, mut v)?)
         } else {
             std.json.skip_value(input, mut v)?
         }
@@ -239,15 +447,16 @@ fn read_pages(s: String, mut c: std.json.Cursor) -> Result[Pages, std.json.Error
 type Envelope {
     success: bool,
     errors: List[Problem],
-    found: List[Record],
+    found: List[ListedRecord],
     has_list: bool,
     pages: u64
 }
 
 fn read_envelope(s: String, mut c: std.json.Cursor) -> Result[Envelope, std.json.Error] {
-    std.json.record_of(s, mut c, Envelope(success: true, errors: list.new(), found: list.new(),
-        has_list: false, pages: 1u64), fn(key: String, input: String, mut v: std.json.Cursor,
-        mut e: Envelope) -> Result[(), std.json.Error] {
+    std.json.record_of(s, mut c,
+        Envelope(success: true, errors: list.new(), found: list.new(), has_list: false,
+        pages: 1u64), fn(key: String, input: String, mut v: std.json.Cursor, mut e: Envelope) ->
+        Result[(), std.json.Error] {
         if key == "success" {
             e.success = std.json.read_bool(input, mut v)?
         } else if key == "errors" {
@@ -266,23 +475,27 @@ fn read_envelope(s: String, mut c: std.json.Cursor) -> Result[Envelope, std.json
 
 // A TXT record's content as Cloudflare returns it, with or without the quotes of a
 // character-string.
-fn holds(r: Record, c: Call) -> bool {
-    if r.kind != kind_text(c.kind) || !std.string.eq_ignore_case(r.name, c.name) {
+fn holds(r: ListedRecord, c: Call) -> bool {
+    if r.kind != kind_text(c.record) || !std.string.eq_ignore_case(r.name, c.name) {
         return false
     }
-    if r.content == c.value {
-        return true
+    match c.record {
+        Addr(ip) => std.net.parse_ip(r.content) == Ok(ip),
+        Https(record) => match view r.https {
+            Some(data) if data.priority != 0u64 && data.target != "" => https_matches(record,
+                data.priority, data.target, data.params),
+            _ => https_text_matches(record, r.content),
+        },
+        Txt(value) => {
+            if r.content == value {
+                return true
+            }
+            let mut quoted = string.from("\"")
+            string.push(mut quoted, value)
+            string.push(mut quoted, "\"")
+            r.content == quoted
+        },
     }
-    if c.kind != Txt {
-        let Ok(ip) = std.net.parse_ip(c.value) else {
-            return false
-        }
-        return std.net.parse_ip(r.content) == Ok(ip)
-    }
-    let mut quoted = string.from("\"")
-    string.push(mut quoted, c.value)
-    string.push(mut quoted, "\"")
-    r.content == quoted
 }
 
 /// Reads Cloudflare's reply to the request `next` returned and returns the call's next

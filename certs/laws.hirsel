@@ -577,8 +577,8 @@ fn dns_serve(mut d: Dns, x: certs.DnsExchange) -> certs.Reply {
             if r.id == id {
                 gone = true
             } else {
-                list.push(mut kept, Txt(id: clone(r.id), name: clone(r.name), content: clone(
-                    r.content)))
+                list.push(mut kept,
+                    Txt(id: clone(r.id), name: clone(r.name), content: clone(r.content)))
             }
         }
         if !gone {
@@ -626,6 +626,14 @@ fn settings_over(take backing: runner.Backing, sizes: store.Settings, c: Clock, 
     tasks: Tasks, n: Net, carrier: Sender[certs.Exchange], dns: Sender[certs.DnsExchange],
     config: certs.Config, stream: u64, trace_sink: Telemetry) -> runner.PlaceConfig[certs.Grants,
     certs.Tables, certs.Seed, ()] {
+    settings_with_dns(take backing, sizes, c, r, tasks, n, carrier, dns, config, stream, trace_sink,
+        false)
+}
+
+fn settings_with_dns(take backing: runner.Backing, sizes: store.Settings, c: Clock, r: Random,
+    tasks: Tasks, n: Net, carrier: Sender[certs.Exchange], dns: Sender[certs.DnsExchange],
+    config: certs.Config, stream: u64, trace_sink: Telemetry, advertise: bool) ->
+    runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
     let kek = match secret.seal(string.into_bytes("0123456789abcdef0123456789abcdef"), "wrap") {
         Ok(take sealed) => take sealed,
         Error(_) => fail("certs law: no KEK"),
@@ -637,9 +645,15 @@ fn settings_over(take backing: runner.Backing, sizes: store.Settings, c: Clock, 
     // an entry grant and wraps keys drawn from the host.
     let token = result.unwrap(secret.seal(string.into_bytes("certs-law-token"), "redact(64)"))
     let mut grants: List[certs.DnsGrant] = list.new()
-    list.push(mut grants, certs.DnsGrant(entry: "cf", provider: certs.DnsProvider(api: Cloudflare(
-        dns_cloudflare.Provider(zone_id: ZONE_ID, address_zone: None, token: take token,
-        ttl: 60u32)), carrier: channel.sender(dns), clock: c)))
+    let api: certs.DnsApi = Cloudflare(
+        dns_cloudflare.Provider(zone_id: ZONE_ID, token: take token, ttl: 60u32))
+    let entry = if advertise {
+        certs.https_grant("cf",
+            result.unwrap(certs.address_provider(take api, "example.org", channel.sender(dns), c)))
+    } else {
+        certs.txt_grant("cf", certs.txt_provider(take api, channel.sender(dns), c))
+    }
+    list.push(mut grants, take entry)
     let seed = certs.Seed(carrier: channel.sender(carrier), dns: take grants, keks: take keks,
         random: provide.random(stream), clock: c, config: clone(config))
     let mut settings = match certs.place_config(take backing, sizes, take seed, c, r, tasks, n,
@@ -741,8 +755,9 @@ fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> ()
     list.push(mut names, certs.Named(name: string.from(name), challenge: Some(challenge)))
     let arg = certs.SetNames(group: "front", names: take names)
     let zone = certs.SetDns(zone: "example.org", entry: Some("cf"))
-    let made = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg), store.copy_env(
-        zone)), fn(mut tx, call_env) -> Result[(), certs.NameError] {
+    let made = store.run(mut db, None,
+        (store.copy_env(h), store.copy_env(arg), store.copy_env(zone)), fn(mut tx, call_env) ->
+        Result[(), certs.NameError] {
         if let Error(_) = certs.write_dns(mut tx, call_env.0, call_env.2) {
             return Error(NoDnsProvider("example.org"))
         }
@@ -864,8 +879,8 @@ fn carried_by(take line: certs.Line, tasks: Tasks, take x: certs.Exchange) -> ce
     let (to, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
         1u64)
-    let running = task.spawn(tasks, bytes 33554432u64, Carrying(line: take line, tasks: tasks,
-        inbox: take inbox, dns: take dns_inbox), carrying)
+    let running = task.spawn(tasks, bytes 33554432u64,
+        Carrying(line: take line, tasks: tasks, inbox: take inbox, dns: take dns_inbox), carrying)
     let (reply, back): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(1u64)
     let mut sent = take x
     sent.reply = take reply
@@ -927,8 +942,8 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
     let mut model = ca(r, true, None)
     model.dns01 = challenge == Dns01
     let mut zone = Dns(made: 0u64, records: list.new(), violation: None)
-    let mut place = start_place(tasks, settings_for(dir, c, r, tasks, n, carrier, dns, config,
-        trace_sink))
+    let mut place = start_place(tasks,
+        settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink))
     let mut pending = take cut
     let mut unsent: Option[Again] = None
     let mut seen = 0u64
@@ -961,8 +976,8 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
                 let rebuilt = certs.Exchange(step: take step, id: take id, lookup: lookup,
                     verb: verb, url: take url, body: take body, reply: take unused)
                 let line = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
-                let carried = carried_by(take line, tasks, to_loopback(take rebuilt, refused_port(
-                    n)))
+                let carried = carried_by(take line, tasks,
+                    to_loopback(take rebuilt, refused_port(n)))
                 let Unsent = carried else {
                     fail("certs law: a refused connect was not Unsent")
                 }
@@ -982,8 +997,8 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
             }
             stop_place(take place)
             let _ = take arrived
-            let again = start_place(tasks, settings_for(dir, c, r, tasks, n, carrier, dns, config,
-                trace_sink))
+            let again = start_place(tasks,
+                settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink))
             place = take again
             within = 20000u64
             continue
@@ -1113,7 +1128,7 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
 fn shortlived_ip_renewal(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
     trace_sink: Telemetry) -> Result[(), ()] waits {
     refuse_ip_dns(d, c, r, tasks)
-    for ari in[false, true] {
+    for ari in [false, true] {
         let dir = fresh_dir(d)
         name_in(result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())), IP_NAME,
             Http01)
@@ -1123,8 +1138,8 @@ fn shortlived_ip_renewal(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
         let start = host.wall_ms(c) / 1000u64 * 1000u64
         model.short_start = Some(start)
         model.ari = ari
-        let place = start_place(tasks, settings_for(dir, c, r, tasks, n, carrier, dns, law_config(),
-            trace_sink))
+        let place = start_place(tasks,
+            settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink))
         let mut received_chain = false
         let mut received_ari = false
         while !received_chain || (ari && !received_ari) {
@@ -1212,8 +1227,9 @@ fn bucket(n: Net, r: Random, endpoint: String, key: Secret) -> runner.Backing {
 fn open_bucket(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key: Secret) ->
     store.Db waits {
     let due = std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)
-    let client = result.unwrap(s3.start(n, tasks, spot(endpoint), std.cred.from_secret(
-        "AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(), due))
+    let client = result.unwrap(s3.start(n, tasks, spot(endpoint),
+        std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(),
+        due))
     let authority = store.object_authority(take client, "bucket", 15000u64)
     let mut opening = store.writer_opening(Bucket(lanes()), 134217728u64, bucket_sizes())
     opening.settings.create = Some(false)
@@ -1253,13 +1269,13 @@ type Move: key = Unsent | Delivered
 fn moved(c: Clock, r: Random, tasks: Tasks, n: Net, at: u64, how: Move, trace_sink: Telemetry) ->
     bool waits {
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 64u16))
-    let key = result.unwrap(secret.seal(string.into_bytes(string.from(
-        "certs-law-bucket-secret-key-00000")), "kdf"))
+    let key = result.unwrap(
+        secret.seal(string.into_bytes(string.from("certs-law-bucket-secret-key-00000")), "kdf"))
     let service = s3.sim.Loopback(bucket: "certs-law", access_key: "AKIACERTSLAW",
         aws_region: "us-east-1", root: secret.share(key), exists_status: 412u16,
         max_body: 16777216u64)
-    let s3 = task.spawn(tasks, bytes 16777216u64, S3(listener: take listener, service: take service,
-        clock: c), serve_s3)
+    let s3 = task.spawn(tasks, bytes 16777216u64,
+        S3(listener: take listener, service: take service, clock: c), serve_s3)
     let mut endpoint = string.from("http://127.0.0.1:")
     string.push_u64(mut endpoint, int.widen(addr.port))
     let (unused, closed): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
@@ -1441,8 +1457,8 @@ fn one_key(scalar: Bytes, public: Bytes) -> bool {
 
 fn bucket_objects(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key: Secret) -> List[
     Bytes] waits {
-    let mut client = result.unwrap(s3.start(n, tasks, spot(endpoint), std.cred.from_secret(
-        "AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(),
+    let mut client = result.unwrap(s3.start(n, tasks, spot(endpoint),
+        std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(),
         std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)))
     let mut names: List[String] = list.new()
     let mut after = string.new()
@@ -1506,13 +1522,13 @@ fn key_never_clear_at_rest(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
         fail("certs law: the known bytes are not the scalars of the keys the stream draws")
     }
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 64u16))
-    let key = result.unwrap(secret.seal(string.into_bytes(string.from(
-        "certs-law-bucket-secret-key-00000")), "kdf"))
+    let key = result.unwrap(
+        secret.seal(string.into_bytes(string.from("certs-law-bucket-secret-key-00000")), "kdf"))
     let service = s3.sim.Loopback(bucket: "certs-law", access_key: "AKIACERTSLAW",
         aws_region: "us-east-1", root: secret.share(key), exists_status: 412u16,
         max_body: 16777216u64)
-    let s3 = task.spawn(tasks, bytes 16777216u64, S3(listener: take listener, service: take service,
-        clock: c), serve_s3)
+    let s3 = task.spawn(tasks, bytes 16777216u64,
+        S3(listener: take listener, service: take service, clock: c), serve_s3)
     let mut endpoint = string.from("http://127.0.0.1:")
     string.push_u64(mut endpoint, int.widen(addr.port))
     let (unused, closed): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
@@ -1601,8 +1617,8 @@ fn renew_budget(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: T
     config.failures = certs.Limit(count: 1000u64, window_ms: 3600000u64)
     let mut model = ca(r, false, Some(RETRY_AFTER_MS))
     let started = host.mono_ns(c)
-    let place = start_place(tasks, settings_for(dir, c, r, tasks, n, carrier, dns, config,
-        trace_sink))
+    let place = start_place(tasks,
+        settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink))
     while list.len(model.order_times) < ORDERS {
         let Some(take x) = receive_within(inbox, c, 20000u64) else {
             fail("certs law: the Place stopped ordering")
@@ -1642,8 +1658,9 @@ fn identity() -> Identity {
     let issuer = std.x509_build.Issuer(key: take ca_key, public: take ca_public,
         common_name: string.from("certs carrier law CA"))
     let mut authority: Bytes = list.new()
-    result.unwrap(std.x509_build.ca_p256(mut authority, issuer, v, 1, option.unwrap(
-        std.time.from_unix_ms(0)), option.unwrap(std.time.from_unix_ms(4102444800000))))
+    result.unwrap(std.x509_build.ca_p256(mut authority, issuer, v, 1,
+        option.unwrap(std.time.from_unix_ms(0)),
+        option.unwrap(std.time.from_unix_ms(4102444800000))))
     let mut roots: Bytes = list.new()
     result.unwrap(std.pem.write(mut roots, Certificate, authority, 65536))
     let mut public: Bytes = list.with_capacity(65)
@@ -1652,8 +1669,8 @@ fn identity() -> Identity {
     list.push(mut sans, Address(std.net.LOCALHOST_V4))
     let mut leaf: Bytes = list.new()
     result.unwrap(std.x509_build.leaf_p256(mut leaf, issuer, v, public, 2, string.from("127.0.0.1"),
-        sans, option.unwrap(std.time.from_unix_ms(0)), option.unwrap(std.time.from_unix_ms(
-        4102444800000))))
+        sans, option.unwrap(std.time.from_unix_ms(0)),
+        option.unwrap(std.time.from_unix_ms(4102444800000))))
     let mut chain: List[Bytes] = list.new()
     list.push(mut chain, take leaf)
     Identity(roots: take roots, chain: take chain, key: take key)
@@ -1704,8 +1721,8 @@ fn against_peer(n: Net, tasks: Tasks, take line: certs.Line, verb: certs.Verb, a
     string.push(mut url, at)
     let mut trusted = take line
     trusted.trust = Roots(clone(me.roots))
-    let client = task.spawn(tasks, bytes 67108864u64, Asking(line: take trusted, tasks: tasks,
-        x: exchange_to(verb, url, body)), asking)
+    let client = task.spawn(tasks, bytes 67108864u64,
+        Asking(line: take trusted, tasks: tasks, x: exchange_to(verb, url, body)), asking)
     let (socket, _) = result.unwrap(host.accept(mut listener, Never))
     let hello = result.unwrap(tls.hello(take socket, Never))
     let mut alpn: List[String] = list.new()
@@ -1786,8 +1803,8 @@ fn certs_carrier_submit_is_jose_post(c: Clock, tasks: Tasks, n: Net) -> Result[(
     let body = string.into_bytes(string.from(
         "{\"protected\":\"eyJhbGciOiJFUzI1NiJ9\",\"payload\":\"\",\"signature\":\"c2ln\"}"))
     let line = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
-    let (request, carried) = against_peer(n, tasks, take line, Submit, "/new-order", body, Some(
-        string.into_bytes(string.from("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"))))
+    let (request, carried) = against_peer(n, tasks, take line, Submit, "/new-order", body,
+        Some(string.into_bytes(string.from("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"))))
     let Replied(reply) = carried else {
         fail("certs law: an answered Submit was not a Reply")
     }
@@ -1804,5 +1821,201 @@ fn certs_carrier_submit_is_jose_post(c: Clock, tasks: Tasks, n: Net) -> Result[(
         request, end, list.len(request)) != body {
         fail("certs law: a Submit did not arrive as a JOSE POST of its body")
     }
+    Ok(())
+}
+
+fn https_settings(dir: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, carrier: Sender[
+    certs.Exchange], dns: Sender[certs.DnsExchange], trace_sink: Telemetry) -> runner.PlaceConfig[
+    certs.Grants, certs.Tables, certs.Seed, ()] {
+    settings_with_dns(runner.disk_backing(dir), runner.triggers.law_options().settings, c, r, tasks,
+        n, carrier, dns, certs.defaults(), 7u64, trace_sink, true)
+}
+
+fn assert_https_request(request: std.http_client.Fetch, method: String, uri: String) {
+    if request.method != method || !std.string.ends_with(request.url, uri) {
+        let mut message = string.from("expected DNS ")
+        string.push(mut message, method)
+        string.push(mut message, " ")
+        string.push(mut message, uri)
+        string.push(mut message, ", got ")
+        string.push(mut message, request.method)
+        string.push(mut message, " ")
+        string.push(mut message, request.url)
+        fail(take message)
+    }
+}
+
+fn next_https_exchange(inbox: Receiver[certs.DnsExchange], until: Until) ->
+    certs.DnsExchange waits {
+    let Ok(take x) = channel.receive_until(inbox, until) else {
+        fail("the certs Place never converged the served name's HTTPS record")
+    }
+    take x
+}
+
+fn https_exchange(inbox: Receiver[certs.DnsExchange], c: Clock, method: String, uri: String,
+    body: Bytes, response: String) waits {
+    let stop = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
+    let x = next_https_exchange(inbox, At(c, stop))
+    assert_https_request(x.request, method, uri)
+    if list.len(body) != 0u64 {
+        let Plain(sent) = view x.request.body[0u64] else {
+            fail("missing HTTPS record body")
+        }
+        if sent != body {
+            fail("certs did not advertise h3,h2 at the served name")
+        }
+    }
+    result.unwrap(channel.send(x.reply, Replied(dns_reply(200u16, response))))
+}
+
+// The previous process may have stopped before its Publish result committed.
+// Reconciliation can read that record again. The only possible write is withdrawal.
+fn withdraw_https(inbox: Receiver[certs.DnsExchange], c: Clock, query: String, live: String) waits {
+    let stop = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
+    let mut read = false
+    loop {
+        let x = next_https_exchange(inbox, At(c, stop))
+        if x.request.method == "GET" {
+            assert_https_request(x.request, "GET", query)
+            result.unwrap(channel.send(x.reply, Replied(dns_reply(200u16, live))))
+            read = true
+            continue
+        }
+        assert_https_request(x.request, "DELETE", "/dns_records/owned")
+        if !read {
+            fail("certs deleted an HTTPS record before listing it")
+        }
+        result.unwrap(
+            channel.send(x.reply, Replied(dns_reply(200u16, "{\"result\":{\"id\":\"owned\"}}"))))
+        break
+    }
+}
+
+/// The catalog's desired name drives the granted carrier; removing it withdraws only
+/// the published binding, including when a new Place process handles the removal.
+@test
+fn catalog_converges_https(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
+    trace_sink: Telemetry) -> Result[(), ()] waits {
+    let dir = fresh_dir(d)
+    let (ca_carrier, _unused): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(
+        1u64)
+    let (dns, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(4u64)
+    found(tasks, https_settings(dir, c, r, tasks, n, ca_carrier, dns, trace_sink))
+    name_it(dir, c, r, tasks, Http01)
+    let running = start_place(tasks,
+        https_settings(dir, c, r, tasks, n, ca_carrier, dns, trace_sink))
+    let query = "/dns_records?type=HTTPS&name=www.example.org&per_page=5000000"
+    let absent = "{\"success\":true,\"result\":[]}"
+    let live =
+        "{\"success\":true,\"result\":[{\"id\":\"owned\",\"name\":\"www.example.org\",\"type\":\"HTTPS\",\"data\":{\"target\":\".\",\"priority\":1,\"value\":\"alpn=h3,h2\"}}]}"
+    https_exchange(inbox, c, "GET", query, b"", absent)
+    https_exchange(inbox, c, "POST", "/dns_records",
+        b"{\"type\":\"HTTPS\",\"name\":\"www.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=\\\"h3,h2\\\"\"},\"ttl\":60}",
+        "{\"success\":true,\"result\":{}}")
+    stop_place(take running)
+    let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
+    let removed = store.run(mut db, None, store.copy_env(h), fn(mut tx, e) -> Result[(),
+        certs.NameError] {
+        certs.write_names(mut tx, e, certs.SetNames(group: "front", names: list.new()))
+    })
+    commit(mut db, take removed)
+    result.unwrap(store.close(take db))
+    let (to_dns, from_dns): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
+        4u64)
+    let resumed = start_place(tasks,
+        https_settings(dir, c, r, tasks, n, ca_carrier, to_dns, trace_sink))
+    withdraw_https(from_dns, c, query, live)
+    https_exchange(from_dns, c, "GET", query, b"", absent)
+    stop_place(take resumed)
+    Ok(())
+}
+
+fn identity_row(peer: Ca, r: Random, kek: certs.Kek, serial: u64) -> certs.CertRow {
+    let mut wrapped: Bytes = list.with_capacity(512u64)
+    result.unwrap(secret.wrap(kek.key, peer.key, mut wrapped))
+    certs.CertRow(chain: issue(peer, r, serial), key_wrap: take wrapped, kek_gen: kek.gen,
+        not_before: 1767225600000u64, not_after: 2082758400000u64, renew_at: 1850000000000u64,
+        ari: None)
+}
+
+fn tls_identity_peer(r: Random) -> Ca {
+    let mut peer = ca(r, true, None)
+    let mut public: Bytes = list.with_capacity(65u64)
+    peer.key = result.unwrap(secret.sign_key(P256, r, "tls_serve sign(p256)", mut public))
+    peer.public = take public
+    take peer
+}
+
+fn quic_endpoint(r: Random) -> quic.Endpoint {
+    let reset = result.unwrap(secret.seal(b"identity law reset", "mac"))
+    let token = result.unwrap(secret.seal(b"identity law token", "kdf"))
+    let config = quic.EndpointConfig(member: 0, members: 1, cid: quic.cid_defaults(), max_mtu: 1200,
+        retry: quic.retry_defaults(Never), ack: quic.ack_defaults(), path: quic.path_defaults(),
+        reset_key: take reset, token_key: take token,
+        limits: quic.EndpointLimits(connections: 4, unvalidated: 4, datagram_bytes: 0))
+    let profiles: List[quic.ListenerProfile] = [quic.ListenerProfile(identity: None,
+        transport: quic.TransportConfig(max_idle_ms: 5000, initial_max_data: 0,
+        initial_max_stream_data: 0, max_streams_bidi: 0, max_streams_uni: 0, max_datagram_frame: 0,
+        send_bytes: 16384, flow: quic.flow_defaults(), alpn: ["h3"], client_pins: None))]
+    result.unwrap(quic.endpoint(r, take config, take profiles))
+}
+
+fn verify_quic_identity(mut endpoint: quic.Endpoint, feed: Latest[Option[certs.IdentityMaterial]],
+    keks: List[certs.Kek], peer: Ca, r: Random) {
+    let Some(take current_id) = result.unwrap(certs.quic_identity(feed, keks,
+        1800000000000u64)) else {
+        fail("the current certificate had no QUIC identity")
+    }
+    {
+        let Identity(chain: chain, key: key, alg: P256) = view current_id else {
+            fail("the QUIC identity used the wrong signing algorithm")
+        }
+        let P256(point) = std.x509_key.read(chain[0u64]) else {
+            fail("no leaf public key")
+        }
+        if point != peer.public {
+            fail("the QUIC leaf came from a different certificate")
+        }
+        let digest = b"0123456789abcdef0123456789abcdef"
+        let mut message: Bytes = list.with_capacity(160u64)
+        for _ in 0u64 .. 64u64 {
+            list.push(mut message, 0x20u8)
+        }
+        list.append(mut message, b"TLS 1.3, server CertificateVerify\x00")
+        list.append(mut message, digest)
+        let mut sig: Bytes = list.with_capacity(64u64)
+        result.unwrap(secret.sign_tls_server_verify(key, P256, r, digest, mut sig))
+        if !p256.verify(peer.public, message, sig) {
+            fail("the QUIC host's key did not sign for the published leaf")
+        }
+    }
+    result.unwrap(quic.set_identity(mut endpoint, "h3", Some(take current_id)))
+}
+
+/// RFC 8446 §4.4.3. Renewal replaces the leaf and its TLS CertificateVerify signer
+/// together for new reads. The previous material remains usable by existing readers.
+@test
+fn latest_quic_identity_rotates() -> Result[(), ()] {
+    let r = provide.random(711u64)
+    let kek = certs.Kek(gen: 9u32,
+        key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")))
+    let mut keks: List[certs.Kek] = list.new()
+    list.push(mut keks, certs.Kek(gen: kek.gen, key: secret.share(kek.key)))
+    let older = tls_identity_peer(r)
+    let newer = tls_identity_peer(r)
+    let first = identity_row(older, r, kek, 1u64)
+    let next = identity_row(newer, r, kek, 2u64)
+    let previous: Option[certs.IdentityMaterial] = Some(
+        result.unwrap(certs.identity_material(first)))
+    let published: Option[certs.IdentityMaterial] = clone(previous)
+    let feed = latest.new(arc.new(take published))
+    let mut endpoint = quic_endpoint(r)
+    verify_quic_identity(mut endpoint, feed, keks, older, r)
+    latest.publish(feed, arc.new(Some(result.unwrap(certs.identity_material(next)))))
+    verify_quic_identity(mut endpoint, feed, keks, newer, r)
+    let mut held = quic_endpoint(r)
+    verify_quic_identity(mut held, latest.new(arc.new(take previous)), keks, older, r)
     Ok(())
 }

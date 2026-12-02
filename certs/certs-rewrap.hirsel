@@ -29,8 +29,8 @@ pub fn write_rewrap(mut tx: store.Tx, h: Tables, gen: u32) -> Result[(), Fault] 
         None => Rotation(gen: None, asked: None, refused: None, seq: 0u64),
     }
     let seq = row.seq + 1u64
-    stored(store.put(mut tx, h.kek, EDGE, Rotation(gen: row.gen, asked: Some(gen), refused: None,
-        seq: seq)))?
+    stored(store.put(mut tx, h.kek, EDGE,
+        Rotation(gen: row.gen, asked: Some(gen), refused: None, seq: seq)))?
     turn_again(mut tx, h, Rewrap(gen: gen, seq: seq))
 }
 
@@ -76,21 +76,22 @@ fn take_up(mut tx: store.Tx, h: Tables, a: TakeUp) -> Result[Option[Rewrapped], 
         return Ok(Some(Replaced))
     }
     if !a.held {
-        stored(store.put(mut tx, h.kek, EDGE, Rotation(gen: row.gen, asked: None, refused: Some(
-            a.run.gen), seq: row.seq)))?
+        stored(store.put(mut tx, h.kek, EDGE,
+            Rotation(gen: row.gen, asked: None, refused: Some(a.run.gen), seq: row.seq)))?
         return Ok(Some(Missing))
     }
-    stored(store.put(mut tx, h.kek, EDGE, Rotation(gen: Some(a.run.gen), asked: row.asked,
-        refused: None, seq: row.seq)))?
+    stored(store.put(mut tx, h.kek, EDGE,
+        Rotation(gen: Some(a.run.gen), asked: row.asked, refused: None, seq: row.seq)))?
     Ok(None)
 }
 
-type Spot: codec + key + send = AccountKey | ServedKey | OrderKey | OrderSigner
+type Spot: codec + key + send = AccountKey | ServedKey | OrderKey | OrderSigner | Ticket
 
 // One blob that another generation wraps: where it is, and what it was when read.
 type Sealed: codec + send {
     spot: Spot,
     key: String,
+    issued_at: u64,
     blob: Bytes,
     from: u32
 }
@@ -104,8 +105,8 @@ fn stale_blob(tx: store.Tx, h: Tables, gen: u32) -> Result[Option[Sealed], Fault
             break
         }
         if row.kek_gen != gen {
-            return Ok(Some(Sealed(spot: AccountKey, key: take key, blob: clone(row.key_wrap),
-                from: row.kek_gen)))
+            return Ok(Some(Sealed(spot: AccountKey, key: take key, issued_at: 0u64,
+                blob: clone(row.key_wrap), from: row.kek_gen)))
         }
     }
     let mut served = store.range(tx, h.certs, Unbounded, Unbounded) ?=> |_| Store
@@ -114,8 +115,8 @@ fn stale_blob(tx: store.Tx, h: Tables, gen: u32) -> Result[Option[Sealed], Fault
             break
         }
         if row.kek_gen != gen {
-            return Ok(Some(Sealed(spot: ServedKey, key: take key, blob: clone(row.key_wrap),
-                from: row.kek_gen)))
+            return Ok(Some(Sealed(spot: ServedKey, key: take key, issued_at: 0u64,
+                blob: clone(row.key_wrap), from: row.kek_gen)))
         }
     }
     let mut ordered = store.range(tx, h.orders, Unbounded, Unbounded) ?=> |_| Store
@@ -127,12 +128,18 @@ fn stale_blob(tx: store.Tx, h: Tables, gen: u32) -> Result[Option[Sealed], Fault
             continue
         }
         if live.kek_gen != gen {
-            return Ok(Some(Sealed(spot: OrderKey, key: take key, blob: clone(live.key_wrap),
-                from: live.kek_gen)))
+            return Ok(Some(Sealed(spot: OrderKey, key: take key, issued_at: 0u64,
+                blob: clone(live.key_wrap), from: live.kek_gen)))
         }
         if live.account_gen != gen {
-            return Ok(Some(Sealed(spot: OrderSigner, key: take key, blob: clone(live.account_wrap),
-                from: live.account_gen)))
+            return Ok(Some(Sealed(spot: OrderSigner, key: take key, issued_at: 0u64,
+                blob: clone(live.account_wrap), from: live.account_gen)))
+        }
+    }
+    for row in stored(ticket_rows(tx, h))? {
+        if row.wrapped.kek_gen != gen {
+            return Ok(Some(Sealed(spot: Ticket, key: "", issued_at: row.issued_at,
+                blob: clone(row.wrapped.blob), from: row.wrapped.kek_gen)))
         }
     }
     Ok(None)
@@ -146,8 +153,8 @@ fn next_blob(mut tx: store.Tx, h: Tables, a: Rewrap) -> Result[Found, Fault] {
     if let Some(take found) = stale_blob(tx, h, a.gen)? {
         return Ok(Next(take found))
     }
-    stored(store.put(mut tx, h.kek, EDGE, Rotation(gen: row.gen, asked: None, refused: None,
-        seq: row.seq)))?
+    stored(store.put(mut tx, h.kek, EDGE,
+        Rotation(gen: row.gen, asked: None, refused: None, seq: row.seq)))?
     Ok(Clean)
 }
 
@@ -170,6 +177,7 @@ fn reseal(p: Seed, take a: Reseal) -> Result[Bytes, Fault] {
         OrderKey => "tls_serve sign(p256)",
         AccountKey => "sign(p256)",
         OrderSigner => "sign(p256)",
+        Ticket => TICKET_USE,
     }
     let key = secret.unwrap(p.keks[old].key, a.sealed.blob, uses) ?=> |_| Kek
     let mut out: Bytes = list.with_capacity(WRAP_BYTES)
@@ -205,6 +213,17 @@ fn swap(mut tx: store.Tx, h: Tables, a: Swap) -> Result[(), Fault] {
                     row.key_wrap = clone(a.blob)
                     row.kek_gen = a.gen
                     stored(store.put(mut tx, h.certs, was.key, row))?
+                }
+            }
+        },
+        Ticket => {
+            let mut rows = stored(ticket_rows(tx, h))?
+            for i in 0u64 .. list.len(rows) {
+                if rows[i].issued_at == was.issued_at && rows[i].wrapped.kek_gen == was.from &&
+                    rows[i].wrapped.blob == was.blob {
+                    rows[i].wrapped = WrappedTicket(blob: clone(a.blob), kek_gen: a.gen)
+                    stored(store.put(mut tx, h.ticket_keys, EDGE, take rows))?
+                    return Ok(())
                 }
             }
         },
@@ -253,8 +272,8 @@ fn refuse(mut tx: store.Tx, h: Tables, a: Rewrap) -> Result[Rewrapped, Fault] {
     let Some(row) = request_of(tx, h, a)? else {
         return Ok(Replaced)
     }
-    stored(store.put(mut tx, h.kek, EDGE, Rotation(gen: row.gen, asked: None, refused: Some(a.gen),
-        seq: row.seq)))?
+    stored(store.put(mut tx, h.kek, EDGE,
+        Rotation(gen: row.gen, asked: None, refused: Some(a.gen), seq: row.seq)))?
     Ok(Missing)
 }
 
@@ -268,8 +287,8 @@ fn turn(mut ctx: runner.steps.Ctx[Seed], take run: Rewrap) -> Result[Rewrapped,
             code.describe(holds))?,
         Error(take other) => return Error(take other),
     }
-    let ended: Option[Rewrapped] = runner.steps.transaction(mut ctx, TakeUp(run: Rewrap(
-        gen: run.gen, seq: run.seq), held: held), code.describe(take_up))?
+    let ended: Option[Rewrapped] = runner.steps.transaction(mut ctx,
+        TakeUp(run: Rewrap(gen: run.gen, seq: run.seq), held: held), code.describe(take_up))?
     if let Some(take outcome) = take ended {
         return Ok(take outcome)
     }
@@ -294,12 +313,12 @@ fn turn(mut ctx: runner.steps.Ctx[Seed], take run: Rewrap) -> Result[Rewrapped,
             // Resealing reaches nothing outside this host: a doubtful one is done again.
             Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, take ask,
                 code.describe(reseal))?,
-            Error(Callback(_)) => return runner.steps.transaction(mut ctx, Rewrap(gen: run.gen,
-                seq: run.seq), code.describe(refuse)),
+            Error(Callback(_)) => return runner.steps.transaction(mut ctx,
+                Rewrap(gen: run.gen, seq: run.seq), code.describe(refuse)),
             Error(take other) => return Error(take other),
         }
-        let _: () = runner.steps.transaction(mut ctx, Swap(sealed: take sealed, blob: take blob,
-            gen: run.gen), code.describe(swap))?
+        let _: () = runner.steps.transaction(mut ctx,
+            Swap(sealed: take sealed, blob: take blob, gen: run.gen), code.describe(swap))?
     }
 }
 

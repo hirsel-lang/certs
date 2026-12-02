@@ -22,15 +22,16 @@ pub fn step(take o: Order, k: Key, r: Random, take reply: Response) -> Result[(O
   value with one of:
   - `Send(request, wait_ms)`: send this next, after `wait_ms` when the CA gave a
     `Retry-After`;
-  - `Issued(chain)`: the PEM chain; the order is at `Issued`;
+  - `Issued(chain, endpoints)`: the PEM chain and the directory endpoints for ARI. The
+    order is at `Issued`.
   - `Failed(failure)`: the order could not proceed. `Rejected` leaves the order at the
     refused step so the caller may retry it. `Validation`, `OrderInvalid`, `Unoffered`
     and `ProfileUnavailable` leave it `Dead`.
 
-An order can select a profile advertised in the directory's `meta.profiles`.
-A literal IP is sent as an `ip` identifier and requires the `shortlived` profile.
-An unadvertised profile ends the order with `ProfileUnavailable`. An IP order
-using DNS-01 returns `IpDns01` before contacting the CA.
+Construct an order subject with `dns_names`, `ip_addresses`, or the single-name
+`parse_subject` parser. DNS subjects can select a profile. IP subjects always use
+`shortlived` and take an `IpChallenge` of either HTTP-01 or TLS-ALPN-01. An
+unadvertised profile ends the order with `ProfileUnavailable`.
 
 A `Response` is the status, the `Replay-Nonce`, `Location` and `Retry-After` headers and
 the body. `Key` is the account key as a std key handle with its public point: every
@@ -40,7 +41,7 @@ requests are signed with `jwk`, every later request with the account URL as `kid
 `step` handles a `badNonce` refusal itself: it returns the same step signed again with
 the nonce from the refusal. `at(o)` names the step an order is at.
 
-Before the CA is told a challenge is ready, the order's `answer` holds the `Proof` to
+Before the CA is told a challenge is ready, `pending_proof(o)` supplies the `Proof` to
 publish: `HttpToken` for HTTP-01, `DnsRecord` for DNS-01, or `AlpnDigest` for TLS-ALPN-01,
 whose digest goes to `std.x509_build.acme_tls_alpn_p256`. The caller publishes it while the
 order is at `MarkReady`, before sending that request.
@@ -72,7 +73,7 @@ simply the next attempt.
 - `certificate_id(der)` is the identifier of a certificate.
 - `renewal_request(endpoints, id)` and `renewal_window(reply)` read the CA's suggested
   renewal window and its `Retry-After`.
-- `order(account, names, challenge, csr, Some(id))` places the order as a replacement.
+- `order(account, subject, csr, Some(id))` places the order as a replacement.
   When the CA refuses the field, `without_replaces(o)` is the same order without it.
 
 ## Laws

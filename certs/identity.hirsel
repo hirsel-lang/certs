@@ -1,0 +1,61 @@
+/// A leaf-first chain and the wrapped key from the same certificate revision.
+pub opaque type IdentityMaterial: shareable + send {
+    chain: List[Bytes],
+    key_wrap: Bytes,
+    kek_gen: u32,
+    not_before: u64,
+    not_after: u64
+}
+
+/// Prepare one certificate for a Latest publication. A malformed chain leaves the
+/// prior publication intact.
+pub fn identity_material(row: CertRow) -> Result[IdentityMaterial, Fault] {
+    let mut chain: List[Bytes] = list.new()
+    let mut reader = std.pem.reader(clone(row.chain))
+    loop {
+        match std.pem.next(mut reader, 65536u64) {
+            Ok(Some(take block)) => {
+                let std.pem.Block(label: label, der: take der) = take block
+                if label != Certificate {
+                    return Error(Csr)
+                }
+                list.push(mut chain, take der)
+            },
+            Ok(None) => break,
+            Error(_) => return Error(Csr),
+        }
+    }
+    if list.len(chain) == 0u64 {
+        return Error(Csr)
+    }
+    Ok(IdentityMaterial(chain: take chain, key_wrap: clone(row.key_wrap), kek_gen: row.kek_gen,
+        not_before: row.not_before, not_after: row.not_after))
+}
+
+fn read_identity(row: Option[IdentityMaterial]) -> Option[View[IdentityMaterial]] in row {
+    match view row {
+        Some(value) => Some(value),
+        None => None,
+    }
+}
+
+/// Read the current identity for new QUIC handshakes. Its key is opened only for TLS serving.
+pub fn quic_identity(feed: Latest[Option[IdentityMaterial]], keks: List[Kek], now: u64) -> Result[
+    Option[quic.handshake.Identity], Fault] {
+    let current = latest.read(feed)
+    let Some(row) = read_identity(current) else {
+        return Ok(None)
+    }
+    if now < row.not_before || now >= row.not_after {
+        return Ok(None)
+    }
+    for kek in keks {
+        if kek.gen == row.kek_gen {
+            let key = secret.unwrap(kek.key, row.key_wrap, "tls_serve") ?=> |_| Kek
+            let id: quic.handshake.Identity = Identity(chain: clone(row.chain), key: take key,
+                alg: P256)
+            return Ok(Some(take id))
+        }
+    }
+    Error(Kek)
+}

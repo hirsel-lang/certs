@@ -1,0 +1,76 @@
+// The Store's simulated wall crosses the write and read boundaries for five generations.
+// A known test-only Secret stays wrapped in the recorded snapshot, and its non-ticket
+// policy cannot be opened for the TLS host.
+@test
+fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks) -> Result[(),
+    ()] waits {
+    let epoch = 1767225600000u64
+    let (c, take wall) = provide.clock(0u64, epoch)
+    let mut hand = take wall
+    let mut name = string.with_capacity(64u64)
+    string.push(mut name, "ticket-laws-")
+    let dir = result.unwrap(host.mkdtemp(d, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, schema))
+    let mut raw_keys: List[Bytes] = list.with_capacity(5u64)
+    for generation in 0u8 .. 5u8 {
+        let mut raw: Bytes = list.with_capacity(32u64)
+        list.append(mut raw, b"ticket-custody-fixture-01234567")
+        list.push(mut raw, generation)
+        list.push(mut raw_keys, take raw)
+    }
+    let kek = Kek(gen: 1u32,
+        key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")))
+    let codec: std.codec.Codec[TicketSnapshot] = std.codec.of()
+    let hour = 3600000u64
+    for i in 0u64 .. 49u64 {
+        for offset in [0u64, 1u64, hour - 1u64] {
+            if i == 48u64 && offset != 0u64 {
+                break
+            }
+            let now = epoch + i * hour + offset
+            clock.set_wall(mut hand, now)
+            let candidate_key = result.unwrap(secret.seal(clone(raw_keys[i / 12u64]), "kdf"))
+            let candidate = wrap_ticket(kek, candidate_key) ?=> |_| ()
+            let attempted = store.run(mut db, None, (store.copy_env(h), store.copy_env(candidate)),
+                fn(mut tx, e) -> Result[TicketSnapshot, Fault] {
+                rotate_tickets(mut tx, e.0, Some(clone(e.1)))
+            })
+            let Ok(Committed(store.Done(value: take feed, ticket: durable, ..))) =
+                take attempted else {
+                fail("ticket rotation did not commit")
+            }
+            result.unwrap(store.durable(mut db, durable))
+            let latest_issued = epoch + i / 12u64 * 12u64 * hour
+            if feed.encrypt_at != Some(latest_issued) || next_ticket_at(feed) != Some(
+                latest_issued + 12u64 * hour) {
+                fail("the encryption key did not change at its 12-hour boundary")
+            }
+            if list.len(feed.rows) != (if i < 12u64 {
+                1u64
+            } else {
+                2u64
+            }) || feed.rows[list.len(feed.rows) - 1u64].issued_at != latest_issued || (i >= 12u64 &&
+                feed.rows[0u64].issued_at != latest_issued - 12u64 * hour) {
+                fail("the decrypt set retained an expired key or lost the preceding key")
+            }
+            let mut wire: Bytes = list.new()
+            result.unwrap(std.codec.encode(codec, mut wire, feed))
+            for raw in raw_keys {
+                let n = list.len(raw)
+                for at in 0u64 .. list.len(wire) - n + 1u64 {
+                    if list.slice(wire, at, at + n) == raw {
+                        fail("a ticket key escaped custody into the serialized feed")
+                    }
+                }
+            }
+            let mut keks: List[Kek] = list.new()
+            list.push(mut keks, Kek(gen: kek.gen, key: secret.share(kek.key)))
+            if let Ok(_) = open_tickets(feed, keks) {
+                fail("a non-ticket secret was delivered as a TLS ticket key")
+            }
+        }
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}

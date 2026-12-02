@@ -124,7 +124,7 @@ fn play(tasks: Tasks, c: Clock, take api: certs.DnsApi, what: Act, take script: 
     case: String) -> Outcome waits {
     let (carrier, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
         1u64)
-    let provider = certs.DnsProvider(api: take api, carrier: take carrier, clock: c)
+    let provider = certs.txt_provider(take api, take carrier, c)
     let running = task.spawn(tasks, bytes 1048576, Job(provider: take provider, act: what), act)
     for want in script {
         let Ok(take x) = channel.receive(inbox) else {
@@ -278,11 +278,11 @@ fn list_route53(held: bool) -> Exchange {
 }
 
 fn route53(c: Clock) -> certs.DnsApi {
-    let root = result.unwrap(secret.seal(string.into_bytes(
-        "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
-    Route53(dns_route53.Provider(hosted_zone: "Z1D633PJN98FT9", address_zone: None,
-        credentials: std.cred.Credentials(access_key_id: "AKIDEXAMPLE", secret: take root,
-        session_token: "", expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: 0u64))
+    let root = result.unwrap(
+        secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
+    Route53(dns_route53.Provider(hosted_zone: "Z1D633PJN98FT9", credentials: std.cred.Credentials(
+        access_key_id: "AKIDEXAMPLE", secret: take root, session_token: "",
+        expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: 0u64))
 }
 
 // ---- Cloudflare ----
@@ -358,7 +358,7 @@ fn create_body() -> String {
 fn cloudflare() -> certs.DnsApi {
     let token = result.unwrap(secret.seal(string.into_bytes("cloudflare-law-token"), "redact(64)"))
     Cloudflare(dns_cloudflare.Provider(zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
-        address_zone: None, token: take token, ttl: 60u32))
+        token: take token, ttl: 60u32))
 }
 
 // CERT-4 on the wire: present then lookup finds the record, clear then lookup finds none,
@@ -372,10 +372,10 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     list.push(mut present, list_route53(false))
     list.push(mut present, exchange("POST", ZONE_POST, signed(UPSERT_SIG, true), change("UPSERT"),
         200u16, change_info("PENDING")))
-    list.push(mut present, exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16,
-        get_change("PENDING")))
-    list.push(mut present, exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16,
-        get_change("INSYNC")))
+    list.push(mut present,
+        exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16, get_change("PENDING")))
+    list.push(mut present,
+        exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16, get_change("INSYNC")))
     expect(play(tasks, fixed, route53(fixed), Present, take present, "route53 present"), Done(true),
         "route53 present")
     let mut found: List[Exchange] = list.new()
@@ -397,15 +397,15 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     list.push(mut refused, exchange("POST", ZONE_POST, signed(UPSERT_SIG, true), change("UPSERT"),
         400u16,
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><Error><Type>Sender</Type><Code>InvalidChangeBatch</Code><Message>model</Message></Error><RequestId>b25f48e8-84fd-11e6-80d9-574e0c4664cb</RequestId></ErrorResponse>"))
-    expect(play(tasks, fixed, route53(fixed), Present, take refused, "route53 refused"), Failed(
-        Declined(400u16, "InvalidChangeBatch")), "route53 refused present")
+    expect(play(tasks, fixed, route53(fixed), Present, take refused, "route53 refused"),
+        Failed(Declined(400u16, "InvalidChangeBatch")), "route53 refused present")
     let mut after: List[Exchange] = list.new()
     list.push(mut after, list_route53(false))
     expect(play(tasks, fixed, route53(fixed), Lookup, take after, "route53 lookup"), Done(false),
         "route53 lookup after a refusal")
     let mut shared: List[Exchange] = list.new()
-    list.push(mut shared, exchange("GET", LIST_URL, signed(LIST_SIG, false), "", 200u16, listing_of(
-        OTHER)))
+    list.push(mut shared,
+        exchange("GET", LIST_URL, signed(LIST_SIG, false), "", 200u16, listing_of(OTHER)))
     expect(play(tasks, fixed, route53(fixed), Lookup, take shared, "route53 lookup"), Done(false),
         "route53 lookup of a name holding another value")
     // Cloudflare: present lists, creates; clear lists, deletes by the listed id, lists again.
@@ -441,8 +441,8 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     list.push(mut denied, list_cloudflare(false))
     list.push(mut denied, exchange("POST", RECORDS, bearer(true), create_body(), 403u16,
         "{\"result\":null,\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"messages\":[]}"))
-    expect(play(tasks, c, cloudflare(), Present, take denied, "cloudflare refused"), Failed(
-        Declined(403u16, "10000")), "cloudflare refused present")
+    expect(play(tasks, c, cloudflare(), Present, take denied, "cloudflare refused"),
+        Failed(Declined(403u16, "10000")), "cloudflare refused present")
     let mut none: List[Exchange] = list.new()
     list.push(mut none, list_cloudflare(false))
     expect(play(tasks, c, cloudflare(), Lookup, take none, "cloudflare lookup"), Done(false),
