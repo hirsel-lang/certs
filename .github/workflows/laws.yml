@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/hirsel
-          ref: 54a189183c5f20a4092d70c3786a2df7c24b9b4f
+          ref: 0f4940be073cf604a806107db126b169f733bb9a
           path: toolchain-source
           persist-credentials: false
       - name: Build the pinned toolchain
@@ -56,6 +56,8 @@ jobs:
       - name: Run ACME, certificate Place, and DNS provider laws
         run: |
           hirsel test acme --locked --backend cranelift,llvm --test-timeout 300 -j 2
+          hirsel test dns_cloudflare --locked --backend cranelift,llvm --test-timeout 300 -j 2
+          hirsel test dns_route53 --locked --backend cranelift,llvm --test-timeout 300 -j 2
           hirsel test certs --locked --backend cranelift,llvm --test-timeout 300 -j 2
       - name: Pack each member
         run: |
