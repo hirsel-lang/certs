@@ -751,17 +751,26 @@ fn name_it(dir: Dir, c: Clock, r: Random, tasks: Tasks, challenge: acme.Challeng
 fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> () waits {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
-    let mut names: List[certs.Named] = list.new()
-    list.push(mut names, certs.Named(name: string.from(name), challenge: Some(challenge)))
-    let arg = certs.SetNames(group: "front", names: take names)
+    let mut names: List[runner.EdgeFeedName] = list.new()
+    let method: runner.EdgeChallenge = match challenge {
+        Http01 => Http01,
+        TlsAlpn01 => TlsAlpn01,
+        Dns01 => Dns01,
+    }
+    list.push(mut names, runner.EdgeFeedName(name: string.from(name), challenge: method))
+    let mut groups: List[runner.EdgeNameGroup] = list.new()
+    list.push(mut groups,
+        runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
+    let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
+        groups: take groups)
     let zone = certs.SetDns(zone: "example.org", entry: Some("cf"))
     let made = store.run(mut db, None,
         (store.copy_env(h), store.copy_env(arg), store.copy_env(zone)), fn(mut tx, call_env) ->
-        Result[(), certs.NameError] {
+        Result[(), runner.EdgeNamesError] {
         if let Error(_) = certs.write_dns(mut tx, call_env.0, call_env.2) {
-            return Error(NoDnsProvider("example.org"))
+            return Error(StoreRefused)
         }
-        certs.write_names(mut tx, call_env.0, call_env.1)
+        certs.write_edge_names(mut tx, call_env.0, call_env.1)
     })
     commit(mut db, take made)
     result.unwrap(store.close(take db))
@@ -1106,12 +1115,16 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
     let dir = fresh_dir(d)
     let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
-    let mut names: List[certs.Named] = list.new()
-    list.push(mut names, certs.Named(name: IP_NAME, challenge: Some(Dns01)))
-    let arg = certs.SetNames(group: "front", names: take names)
+    let mut names: List[runner.EdgeFeedName] = list.new()
+    list.push(mut names, runner.EdgeFeedName(name: string.from(IP_NAME), challenge: Dns01))
+    let mut groups: List[runner.EdgeNameGroup] = list.new()
+    list.push(mut groups,
+        runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
+    let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
+        groups: take groups)
     let denied = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(mut tx, e) ->
-        Result[(), certs.NameError] {
-        certs.write_names(mut tx, e.0, e.1)
+        Result[(), runner.EdgeNamesError] {
+        certs.write_edge_names(mut tx, e.0, e.1)
     })
     let Ok(Aborted(store.Undone(value: ChallengeForIp(name), ..))) = view denied else {
         fail("certs law: an IP declaration did not return the DNS-01 refusal")
@@ -1916,9 +1929,11 @@ fn catalog_converges_https(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
     stop_place(take running)
     let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
-    let removed = store.run(mut db, None, store.copy_env(h), fn(mut tx, e) -> Result[(),
-        certs.NameError] {
-        certs.write_names(mut tx, e, certs.SetNames(group: "front", names: list.new()))
+    let empty = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 2u64,
+        groups: list.new())
+    let removed = store.run(mut db, None, (store.copy_env(h), store.copy_env(empty)), fn(mut tx,
+        e) -> Result[(), runner.EdgeNamesError] {
+        certs.write_edge_names(mut tx, e.0, e.1)
     })
     commit(mut db, take removed)
     result.unwrap(store.close(take db))
@@ -2017,5 +2032,47 @@ fn latest_quic_identity_rotates() -> Result[(), ()] {
     verify_quic_identity(mut endpoint, feed, keks, newer, r)
     let mut held = quic_endpoint(r)
     verify_quic_identity(mut held, latest.new(arc.new(take previous)), keks, older, r)
+    Ok(())
+}
+
+// CERT-5: a loopback client knows the exact entry key and sends a credential,
+// but only the supervised ingress can read the certificate and challenge rows.
+@test
+fn edge_feed_grant(c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Telemetry) -> Result[(),
+    ()] waits {
+    let (to_ca, _calls): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
+    let (dns, _requests): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
+        1u64)
+    let mut settings = settings_over(runner.memory_backing(), store.default_settings(), c, r, tasks,
+        n, to_ca, dns, law_config(), 7u64, trace_sink)
+    settings.selection = Current(0u64)
+    let fixture = result.unwrap(runner.fixture.start(take settings, 5000u64))
+    let address = option.unwrap(runner.fixture.status(fixture).addr)
+    let mut keys: List[Bytes] = list.new()
+    list.push(mut keys, runner.client.view_entry_key(runner.client.edge_query_entry()))
+    {
+        let config = std.wsock.defaults(std.http_origin.native_origin())
+        let (take reader, take writer, take out, _, _, _, _) = result.unwrap(
+            runner.wire_client.open(n, address, b"127.0.0.1", c, r, keys, Some(b"edge ingress"),
+            config, 5000u64))
+        let mut input = take reader
+        let mut output = take writer
+        let mut send = take out
+        let frame: runner.Frame = Subscribe(1u32, 0u32, list.new(), None, None, None)
+        let mut payload: Bytes = list.new()
+        result.unwrap(std.codec.encode(std.codec.of(), mut payload, frame))
+        result.unwrap(runner.wire_client.send(mut output, mut send, 2u8, payload, c))
+        let until = At(c, std.clock.deadline_after_ms(host.mono_ns(c), 5000u64))
+        loop {
+            match result.unwrap(
+                runner.wire_client.receive(mut input, mut output, mut send, c, until)) {
+                Ended(1u32, Refused(NotAllowed)) => break,
+                Batch(_, _, _, groups, _, _) if list.len(groups) == 0u64 => (),
+                Credit(..) => (),
+                _ => fail("CERT-5: loopback edge subscription lacked the ingress refusal"),
+            }
+        }
+    }
+    let _ = result.unwrap(runner.fixture.end(take fixture, 5000u64))
     Ok(())
 }

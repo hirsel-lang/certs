@@ -128,7 +128,8 @@ type AccountRow: codec + send {
 
 type NameRow: codec + send {
     subject: acme.OrderSubject,
-    group: String
+    group: String,
+    incarnation: u64
 }
 
 /// One name's served certificate. `chain` is the CA's PEM, leaf first. `key_wrap` is the
@@ -177,7 +178,7 @@ type OrderRow: codec + send {
 pub opaque type Tables: shareable + send {
     account: store.Table[String, AccountRow],
     names: store.Table[String, NameRow],
-    groups: store.Table[String, List[String]],
+    catalog: store.Table[String, (store.StoreId, u64)],
     certs: store.Table[String, CertRow],
     orders: store.Table[String, OrderRow],
     challenges: store.Table[String, Bytes],
@@ -219,7 +220,7 @@ pub fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let step_handles = runner.steps.declare_tables(mut d, clone(waiting))?
     let account: store.Table[String, AccountRow] = table(mut d, "certs.account")?
     let names: store.Table[String, NameRow] = table(mut d, "certs.names")?
-    let groups: store.Table[String, List[String]] = table(mut d, "certs.groups")?
+    let catalog: store.Table[String, (store.StoreId, u64)] = table(mut d, "certs.catalog")?
     let certs: store.Table[String, CertRow] = table(mut d, "certs.certs")?
     let orders: store.Table[String, OrderRow] = table(mut d, "certs.orders")?
     let challenges: store.Table[String, Bytes] = table(mut d, "certs.challenges")?
@@ -229,7 +230,7 @@ pub fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let https_records: store.Table[String, Advertisement] = table(mut d, "certs.https_records")?
     let kek: store.Table[String, Rotation] = table(mut d, "certs.kek")?
     let ticket_keys: store.Table[String, List[TicketRow]] = table(mut d, "certs.ticket_keys")?
-    Ok(Tables(account: take account, names: take names, groups: take groups, certs: take certs,
+    Ok(Tables(account: take account, names: take names, catalog: take catalog, certs: take certs,
         orders: take orders, challenges: take challenges, budget: take budget, armed: take armed,
         dns: take dns, https_records: take https_records, kek: take kek,
         ticket_keys: take ticket_keys, triggers: take waiting, steps: take step_handles))
@@ -308,6 +309,7 @@ pub type State: codec + send = Absent | Valid | Renewing(u32, u64) | Held(Deferr
 /// One name's status: its state, the served certificate's `not_after` and `renew_at`, and
 /// the pending order with its last cause. It holds no key and no wrapped key.
 pub type Status: codec + send {
+    declaration: Option[DeclarationRefusal],
     name: String,
     state: State,
     not_after: Option[u64],
@@ -320,7 +322,7 @@ pub type Status: codec + send {
 /// certificate decides.
 pub fn status_of(tx: store.Tx, h: Tables, name: String, now_ms: u64) -> Result[Option[Status],
     store.Error] {
-    let Some(_) = store.fetch(tx, h.names, name)? else {
+    let Some(named) = store.fetch(tx, h.names, name)? else {
         return Ok(None)
     }
     let served = certificate(tx, h, name)?
@@ -351,8 +353,14 @@ pub fn status_of(tx: store.Tx, h: Tables, name: String, now_ms: u64) -> Result[O
         Some(cert) => (Some(cert.not_after), Some(cert.renew_at)),
         None => (None, None),
     }
-    Ok(Some(Status(name: clone(name), state: take state, not_after: not_after, renew_at: renew_at,
-        pending: take waiting)))
+    let declaration = if acme.challenge_for(named.subject) == Dns01 && zone_entry(tx, h, name)? ==
+        None {
+        Some(NoDnsProvider(clone(name)))
+    } else {
+        None
+    }
+    Ok(Some(Status(declaration: take declaration, name: clone(name), state: take state,
+        not_after: not_after, renew_at: renew_at, pending: take waiting)))
 }
 
 /// The status of every name the catalog holds, in name order.
@@ -414,28 +422,12 @@ fn arm(mut tx: store.Tx, h: Tables, name: String, due: runner.triggers.Due) -> R
 }
 
 // ---- names: from the catalog only (CERT-1) ----
-pub type Named: codec + send {
-    name: String,
-    challenge: Option[acme.Challenge]
-}
+pub type DeclarationRefusal: codec + send = NoDnsProvider(String)
 
-pub type SetNames: codec + send {
-    group: String,
-    names: List[Named]
-}
-
-pub type NameError: codec + send =
-    ChallengeForWildcard(String)
-    | ChallengeForIp(String)
-    | InvalidName(String)
-    | NoDnsProvider(String)
-    | Taken(String)
-    | Rejected
-
-fn kept[R](take x: Result[R, store.Error]) -> Result[R, NameError] {
+fn projected[R](take x: Result[R, store.Error]) -> Result[R, runner.EdgeNamesError] {
     match take x {
         Ok(take a) => Ok(take a),
-        Error(_) => Error(Rejected),
+        Error(_) => Error(StoreRefused),
     }
 }
 
@@ -448,67 +440,83 @@ fn forget(mut tx: store.Tx, h: Tables, name: String) -> Result[(), store.Error] 
     let _ = store.delete(mut tx, h.orders, name)?
     let _ = store.delete(mut tx, h.certs, name)?
     let _ = store.delete(mut tx, h.names, name)?
+    if let Some(seq) = store.fetch(tx, h.armed, name)? {
+        store.put(mut tx, h.armed, name, seq + 1u64)?
+    }
     Ok(())
 }
 
-/// Replaces the names of `group` with the catalog row's `groups.front.names`, in the
-/// transaction that writes that row. A new name is armed for its first issuance. A name
-/// the row no longer holds loses its certificate, order and challenge rows here.
-pub fn write_names(mut tx: store.Tx, h: Tables, arg: SetNames) -> Result[(), NameError] {
-    let before: List[String] = match kept(store.fetch(tx, h.groups, arg.group))? {
-        Some(take listed) => take listed,
-        None => list.new(),
+fn declared_challenge(method: runner.EdgeChallenge) -> acme.Challenge {
+    match method {
+        Http01 => Http01,
+        TlsAlpn01 => TlsAlpn01,
+        Dns01 => Dns01,
     }
-    let mut after: List[String] = list.new()
-    for wanted in arg.names {
-        let wildcard = std.string.starts_with(wanted.name, "*.")
-        let answered: acme.Challenge = match wanted.challenge {
-            Some(asked) => asked,
-            None => if wildcard {
-                Dns01
+}
+
+/// Replace the catalog declaration at an advancing durable position. The
+/// transaction retires a removed or changed declaration with its order and rows.
+pub fn write_edge_names(mut tx: store.Tx, h: Tables, declarations: runner.EdgeNames) -> Result[(),
+    runner.EdgeNamesError] {
+    if let Some((catalog, position)) = projected(store.fetch(tx, h.catalog, EDGE))? {
+        if catalog != declarations.catalog {
+            return Error(CatalogChanged)
+        }
+        if declarations.position <= position {
+            return Ok(())
+        }
+    }
+    let mut declared: Map[String, NameRow] = map.new()
+    for group in declarations.groups {
+        for wanted in group.names {
+            let method = declared_challenge(wanted.challenge)
+            if method != Dns01 && std.string.starts_with(wanted.name, "*.") {
+                return Error(StoreRefused)
+            }
+            let subject = match acme.parse_subject(wanted.name, method) {
+                Ok(take subject) => take subject,
+                Error(IpChallengeRequired) => return Error(ChallengeForIp(clone(wanted.name))),
+                Error(_) => return Error(StoreRefused),
+            }
+            let row = NameRow(subject: take subject, group: clone(group.group),
+                incarnation: group.incarnation)
+            if let Some(prior) = map.get(declared, wanted.name) {
+                if acme.challenge_for(prior.subject) != method {
+                    return Error(ConflictingName)
+                }
+                continue
+            }
+            map.insert(mut declared, clone(wanted.name), take row)
+        }
+    }
+    let mut retired: List[String] = list.new()
+    {
+        let mut previous = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| StoreRefused
+        while let Some((take name, take row)) = projected(store.next_in(tx, mut previous))? {
+            let unchanged = match map.get(declared, name) {
+                Some(next) => next.group == row.group && next.incarnation == row.incarnation &&
+                    acme.challenge_for(next.subject) == acme.challenge_for(row.subject),
+                None => false,
+            }
+            if unchanged {
+                let _ = map.remove(mut declared, name)
             } else {
-                TlsAlpn01
-            },
-        }
-        if wildcard && answered != Dns01 {
-            return Error(ChallengeForWildcard(clone(wanted.name)))
-        }
-        let subject = match acme.parse_subject(wanted.name, answered) {
-            Ok(take subject) => take subject,
-            Error(IpChallengeRequired) => return Error(ChallengeForIp(clone(wanted.name))),
-            Error(_) => return Error(InvalidName(clone(wanted.name))),
-        }
-        if answered == Dns01 && kept(zone_entry(tx, h, wanted.name))? == None {
-            return Error(NoDnsProvider(clone(wanted.name)))
-        }
-        match kept(store.fetch(tx, h.names, wanted.name))? {
-            Some(row) => {
-                if row.group != arg.group {
-                    return Error(Taken(clone(wanted.name)))
-                }
-                if acme.challenge_for(row.subject) != answered {
-                    kept(store.put(mut tx, h.names, wanted.name,
-                        NameRow(subject: clone(subject), group: clone(arg.group))))?
-                }
-            },
-            None => {
-                kept(store.put(mut tx, h.names, wanted.name,
-                    NameRow(subject: clone(subject), group: clone(arg.group))))?
-                want_https(mut tx, h, wanted.name) ?=> |_| Rejected
-                if let Error(_) = arm(mut tx, h, wanted.name, AfterCommit) {
-                    return Error(Rejected)
-                }
-            },
-        }
-        list.push(mut after, clone(wanted.name))
-    }
-    for old in before {
-        if !std.list.contains(after, old) {
-            kept(forget(mut tx, h, old))?
-            want_https(mut tx, h, old) ?=> |_| Rejected
+                list.push(mut retired, take name)
+            }
         }
     }
-    kept(store.put(mut tx, h.groups, arg.group, after))
+    for name in retired {
+        projected(forget(mut tx, h, name))?
+        want_https(mut tx, h, name) ?=> |_| StoreRefused
+    }
+    for (name, row) in declared {
+        projected(store.put(mut tx, h.names, name, clone(row)))?
+        want_https(mut tx, h, name) ?=> |_| StoreRefused
+        if acme.challenge_for(row.subject) != Dns01 || projected(zone_entry(tx, h, name))? != None {
+            arm(mut tx, h, name, AfterCommit) ?=> |_| StoreRefused
+        }
+    }
+    projected(store.put(mut tx, h.catalog, EDGE, (declarations.catalog, declarations.position)))
 }
 
 // ---- the `dns` table: zone -> granted provider entry (CERT-1) ----
@@ -556,12 +564,33 @@ pub fn write_dns(mut tx: store.Tx, h: Tables, arg: SetDns) -> Result[(), store.E
 
 fn set_dns(mut tx: store.Tx, h: Tables, caller: store.Caller, take arg: SetDns) -> Result[(),
     Fault] {
-    stored(write_dns(mut tx, h, arg))
+    let mut blocked: List[String] = list.new()
+    if arg.entry != None && stored(store.fetch(tx, h.dns, arg.zone))? == None {
+        let mut names = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| Store
+        while let Some((take name, row)) = stored(store.next_in(tx, mut names))? {
+            if acme.challenge_for(row.subject) == Dns01 && stored(zone_entry(tx, h, name))? ==
+                None {
+                list.push(mut blocked, take name)
+            }
+        }
+    }
+    store.rollback_writes_on_error(mut tx, scoped fn(mut draft: store.Tx) -> Result[(), Fault] {
+        stored(write_dns(mut draft, h, arg))?
+        for name in blocked {
+            if stored(zone_entry(draft, h, name))? != None {
+                arm(mut draft, h, name, AfterCommit)?
+            }
+        }
+        Ok(())
+    })
 }
 
-fn set_names(mut tx: store.Tx, h: Tables, caller: store.Caller, take arg: SetNames) -> Result[(),
-    NameError] {
-    write_names(mut tx, h, arg)
+fn reconcile(mut tx: store.Tx, h: Tables, caller: store.Caller,
+    take declarations: runner.EdgeNames) -> Result[(), runner.EdgeNamesError] {
+    store.rollback_writes_on_error(mut tx, scoped fn(mut draft: store.Tx) -> Result[(),
+        runner.EdgeNamesError] {
+        write_edge_names(mut draft, h, declarations)
+    })
 }
 
 // ---- the carrier: the one way a request leaves this Place ----
@@ -1119,6 +1148,9 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     if stored(store.fetch(tx, h.armed, a.name))? != Some(a.seq) {
         return Ok(Stop(Superseded))
     }
+    if acme.challenge_for(named.subject) == Dns01 && stored(zone_entry(tx, h, a.name))? == None {
+        return Ok(Stop(Unconfigured))
+    }
     let Some(contact) = view a.config.contact else {
         arm(mut tx, h, a.name, At(int.saturating_add(now, a.config.retry_max_ms)))?
         return Ok(Stop(Unconfigured))
@@ -1202,6 +1234,7 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
 
 type Advance: codec + send {
     name: String,
+    seq: u64,
     config: Config,
     jitter: u64,
     stepped: Stepped
@@ -1250,6 +1283,9 @@ fn install(mut tx: store.Tx, h: Tables, a: Advance, row: OrderRow, live: Live, c
 // account URL, and the challenge row. The challenge row is durable before the request
 // that marks it ready commits `Started` (CERT-4).
 fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
+    if stored(store.fetch(tx, h.armed, a.name))? != Some(a.seq) {
+        return Ok(Done(Superseded))
+    }
     let now = store.info(mut tx).at
     let Some(take row) = stored(store.fetch(tx, h.orders, a.name))? else {
         return Ok(Done(Gone))
@@ -1348,6 +1384,7 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
 
 type Settle: codec + send {
     name: String,
+    seq: u64,
     jitter: u64,
     window: Option[acme.Window]
 }
@@ -1356,6 +1393,9 @@ type Settle: codec + send {
 // the stored fallback. Inside the last twentieth of the lifetime the certificate renews
 // at once.
 fn settle(mut tx: store.Tx, h: Tables, a: Settle) -> Result[Outcome, Fault] {
+    if stored(store.fetch(tx, h.armed, a.name))? != Some(a.seq) {
+        return Ok(Superseded)
+    }
     let now = store.info(mut tx).at
     let Some(take saved) = stored(store.fetch(tx, h.certs, a.name))? else {
         return Ok(Gone)
@@ -1383,6 +1423,7 @@ fn settle(mut tx: store.Tx, h: Tables, a: Settle) -> Result[Outcome, Fault] {
 
 type GiveUp: codec + send {
     name: String,
+    seq: u64,
     config: Config,
     cause: String
 }
@@ -1390,6 +1431,9 @@ type GiveUp: codec + send {
 // Ends a run that cannot go on (no key, or its steps are spent) as a failed attempt, so
 // the name keeps its schedule.
 fn give_up(mut tx: store.Tx, h: Tables, a: GiveUp) -> Result[Outcome, Fault] {
+    if stored(store.fetch(tx, h.armed, a.name))? != Some(a.seq) {
+        return Ok(Superseded)
+    }
     let Some(_) = stored(store.fetch(tx, h.names, a.name))? else {
         return Ok(Gone)
     }
@@ -1456,9 +1500,9 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
         PrepareMint(name: clone(run.name), held: run.held), code.describe(prepare_mint)) {
         Ok(Some(take ask)) => take ask,
         Ok(None) => return Ok(Gone),
-        Error(Callback(fault)) => return runner.steps.transaction(mut ctx,
-            GiveUp(name: clone(run.name), config: clone(run.config), cause: fault_name(fault)),
-            code.describe(give_up)),
+        Error(Callback(fault)) => return runner.steps.transaction(mut ctx, GiveUp(
+            name: clone(run.name), seq: run.seq, config: clone(run.config),
+            cause: fault_name(fault)), code.describe(give_up)),
         Error(take other) => return Error(take other),
     }
     let drawn = runner.steps.step(mut ctx, (clone(minting) : MintAsk), code.describe(mint))
@@ -1467,9 +1511,9 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
         // Minting reaches nothing outside this host: a doubtful draw is drawn again.
         Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, take minting,
             code.describe(mint))?,
-        Error(Callback(fault)) => return runner.steps.transaction(mut ctx,
-            GiveUp(name: clone(run.name), config: clone(run.config), cause: fault_name(fault)),
-            code.describe(give_up)),
+        Error(Callback(fault)) => return runner.steps.transaction(mut ctx, GiveUp(
+            name: clone(run.name), seq: run.seq, config: clone(run.config),
+            cause: fault_name(fault)), code.describe(give_up)),
         Error(take other) => return Error(take other),
     }
     let plan: Plan = runner.steps.transaction(mut ctx,
@@ -1485,9 +1529,8 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
     let mut presented: Option[String] = None
     loop {
         if used + 16u64 > STEP_CAP {
-            return runner.steps.transaction(mut ctx,
-                GiveUp(name: clone(run.name), config: clone(run.config), cause: "steps"),
-                code.describe(give_up))
+            return runner.steps.transaction(mut ctx, GiveUp(name: clone(run.name), seq: run.seq,
+                config: clone(run.config), cause: "steps"), code.describe(give_up))
         }
         used += 2u64
         if let Some((take record, take value)) = to_present(order, presented) {
@@ -1496,9 +1539,8 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
                 Txt(entry: string.new(), name: take record, value: clone(value), op: Publish))?
             if !settled(done) {
                 // Not presented: the challenge is not marked ready, and the attempt fails.
-                return runner.steps.transaction(mut ctx,
-                    GiveUp(name: clone(run.name), config: clone(run.config), cause: "dns"),
-                    code.describe(give_up))
+                return runner.steps.transaction(mut ctx, GiveUp(name: clone(run.name), seq: run.seq,
+                    config: clone(run.config), cause: "dns"), code.describe(give_up))
             }
             presented = Some(take value)
         }
@@ -1509,14 +1551,14 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
             Ok(take answered) => take answered,
             Error(InDoubt(doubt)) => runner.steps.resolve_keyed(mut ctx, doubt, take out,
                 code.describe(send), code.describe(find))?,
-            Error(Callback(fault)) => return runner.steps.transaction(mut ctx,
-                GiveUp(name: clone(run.name), config: clone(run.config), cause: fault_name(fault)),
-                code.describe(give_up)),
+            Error(Callback(fault)) => return runner.steps.transaction(mut ctx, GiveUp(
+                name: clone(run.name), seq: run.seq, config: clone(run.config),
+                cause: fault_name(fault)), code.describe(give_up)),
             Error(take other) => return Error(take other),
         }
         let verdict: Verdict = runner.steps.transaction(mut ctx, Advance(name: clone(run.name),
-            config: clone(run.config), jitter: minted.jitter, stepped: clone(stepped)),
-            code.describe(advance))?
+            seq: run.seq, config: clone(run.config), jitter: minted.jitter, stepped: clone(
+            stepped)), code.describe(advance))?
         if let Some((take record, take value)) = to_clear(order, stepped) {
             used += 4u64
             // A clear the provider refuses leaves a stale TXT record and changes no order.
@@ -1549,9 +1591,8 @@ fn process(mut ctx: runner.steps.Ctx[Seed], take run: Run) -> Result[Outcome,
                     },
                     None => None,
                 }
-                return runner.steps.transaction(mut ctx,
-                    Settle(name: clone(run.name), jitter: minted.jitter, window: take window),
-                    code.describe(settle))
+                return runner.steps.transaction(mut ctx, Settle(name: clone(run.name), seq: run.seq,
+                    jitter: minted.jitter, window: take window), code.describe(settle))
             },
         }
     }
@@ -1572,11 +1613,48 @@ fn renew(g: Grants, caller: runner.Caller, take arg: Renew) -> Result[Outcome, C
     }
 }
 
+fn read_edge(tx: store.Tx, h: Tables) -> Result[runner.EdgeRead, store.Error] {
+    let mut certificates: List[runner.EdgeCertificate] = list.new()
+    let mut challenges: List[(String, Bytes)] = list.new()
+    let mut size = 12u64 // The answer tag and both list counts.
+    let mut cert_rows = store.range(tx, h.certs, Unbounded, Unbounded)?
+    while let Some((take name, take row)) = store.next_in(tx, mut cert_rows)? {
+        let CertRow(chain: take chain, key_wrap: take key_wrap, kek_gen, not_after: not_after_ms,
+            ..) = take row
+        let candidate = runner.EdgeCertificate(name: take name, chain: take chain,
+            key_wrap: take key_wrap, kek_gen, not_after_ms)
+        size = int.saturating_add(size,
+            result.unwrap(std.codec.encoded_len(std.codec.of(), candidate)))
+        if size > runner.EDGE_SNAPSHOT_MAX {
+            return Ok(TooLarge(size, runner.EDGE_SNAPSHOT_MAX))
+        }
+        list.push(mut certificates, take candidate)
+    }
+    let mut challenge_rows = store.range(tx, h.challenges, Unbounded, Unbounded)?
+    while let Some(take row) = store.next_in(tx, mut challenge_rows)? {
+        size = int.saturating_add(size, result.unwrap(std.codec.encoded_len(std.codec.of(), row)))
+        if size > runner.EDGE_SNAPSHOT_MAX {
+            return Ok(TooLarge(size, runner.EDGE_SNAPSHOT_MAX))
+        }
+        list.push(mut challenges, take row)
+    }
+    Ok(Snapshot(runner.EdgeSnapshot(certificates: take certificates, challenges: take challenges)))
+}
+
+fn edge(tx: store.Tx, h: Tables, take unused: ()) -> Result[runner.Answer[runner.EdgeRead],
+    Capacity] {
+    let value: runner.EdgeRead = match read_edge(tx, h) {
+        Ok(take answer) => take answer,
+        Error(_) => Unreadable,
+    }
+    Ok(runner.Answer(value: take value, covers: runner.covers()))
+}
+
 // ---- the Place ----
 pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner.RegisterError] {
     runner.use_trigger_tables(mut registry, trigger_tables)
-    runner.transact_recovered(mut registry, code.describe(set_names), ENTRY_BYTES,
-        runner.DEFAULT_STEPS)?
+    runner.register_edge_feed(mut registry, code.describe(edge), code.describe(reconcile),
+        1048576u64)?
     runner.transact_recovered(mut registry, code.describe(set_dns), ENTRY_BYTES,
         runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut registry, code.describe(ask_rewrap), ENTRY_BYTES,
@@ -1637,9 +1715,10 @@ pub fn place_setup(take backing: runner.Backing, sizes: store.Settings, c: Clock
         author: store.Caller(issuer: 0u8, subject: list.new()))
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     wire.n_pool = PLACE_BYTES
+    // The local holder can serve the rows while committing a routes declaration.
     runner.PlaceSetup(startup: None, backing: take backing, sizes: clone(sizes), selection: Reopen,
         place: code.describe(place), n_place: PLACE_BYTES, schema: code.describe(schema),
-        session: wire, max_sessions: 1u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
+        session: wire, max_sessions: 2u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
         listen: Network(std.net.localhost(0u16)), net: n, tasks: tasks, clock: c, random: r,
         telemetry: trace_sink, stop: runner.Stop(lag_ms: 0u64, grace_ms: 1000u64),
         triggers: Some(take triggered), idle: None, http: None, members: None)
