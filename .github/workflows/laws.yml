@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: hirsel-lang/hirsel
-          ref: 1827038d7c83038a4d8fb3879efccf4d62fb4b79
+          ref: 54a189183c5f20a4092d70c3786a2df7c24b9b4f
           path: toolchain-source
           persist-credentials: false
       - name: Build the pinned toolchain
@@ -37,9 +37,9 @@ jobs:
           rustup toolchain install --no-self-update
           cargo fetch --locked
           python3 tools/buck2/prepare.py --local
-          outputs=$(.buck2/bin/buck2 build -j4 //:hirsel-toolchain-base //:toolchain-packages --show-full-output)
+          outputs=$(.buck2/bin/buck2 build -j4 //:hirsel-toolchain-base //:place-starter-packages --show-full-output)
           base=$(awk '$1 == "root//:hirsel-toolchain-base" {print $2}' <<< "$outputs")
-          packages=$(awk '$1 == "root//:toolchain-packages" {print $2}' <<< "$outputs")
+          packages=$(awk '$1 == "root//:place-starter-packages" {print $2}' <<< "$outputs")
           test -f "$base" && test -d "$packages"
           prefix="$RUNNER_TEMP/hirsel"
           mkdir -p "$prefix"

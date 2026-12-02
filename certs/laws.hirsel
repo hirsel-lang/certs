@@ -529,7 +529,7 @@ fn holds_challenge(d: Dns) -> bool {
 
 // ---- the Place under the harness ----
 type Demo: send {
-    config: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed],
+    config: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
     stop: Receiver[()],
     status: Latest[runner.Status],
     watch: Sender[Receiver[runner.Phase]]
@@ -550,7 +550,7 @@ type Running {
 fn settings_over(take backing: runner.Backing, sizes: store.Settings, c: Clock, r: Random,
     tasks: Tasks, n: Net, carrier: Sender[certs.Exchange], dns: Sender[certs.DnsExchange],
     config: certs.Config, stream: u64, trace_sink: Telemetry) -> runner.PlaceConfig[certs.Grants,
-    certs.Tables, certs.Seed] {
+    certs.Tables, certs.Seed, ()] {
     let kek = match secret.seal(string.into_bytes("0123456789abcdef0123456789abcdef"), "wrap") {
         Ok(take sealed) => take sealed,
         Error(_) => fail("certs law: no KEK"),
@@ -578,14 +578,14 @@ fn settings_over(take backing: runner.Backing, sizes: store.Settings, c: Clock, 
 
 fn settings_for(dir: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, carrier: Sender[
     certs.Exchange], dns: Sender[certs.DnsExchange], config: certs.Config, trace_sink: Telemetry) ->
-    runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed] {
+    runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
     let options = runner.triggers.law_options()
     settings_over(runner.disk_backing(dir), options.settings, c, r, tasks, n, carrier, dns, config,
         7u64, trace_sink)
 }
 
 fn start_place(tasks: Tasks, take settings: runner.PlaceConfig[certs.Grants, certs.Tables,
-    certs.Seed]) -> Running waits {
+    certs.Seed, ()]) -> Running waits {
     let (stop, stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
     let (watch, watching): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) =
         channel.new(1u64)
@@ -647,8 +647,8 @@ fn commit[R, E](mut db: store.Db, take attempted: Result[store.Outcome[R, E], st
 }
 
 // The Place creates its own Store: the Runner refuses one that a plain open created.
-fn found(tasks: Tasks, take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed]) ->
-    () waits {
+fn found(tasks: Tasks, take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed,
+    ()]) -> () waits {
     stop_place(start_place(tasks, take settings))
 }
 
@@ -1294,7 +1294,7 @@ fn bucket_objects(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, k
     let mut after = string.new()
     loop {
         let mut entries: List[std.object.Entry] = list.with_capacity(64u64)
-        let page = result.unwrap(std.object.list(mut client, mut entries, "", after,
+        let page = result.unwrap(std.object.list(mut client, mut entries, "", after, 64,
             std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)))
         for e in entries {
             let mut name = string.new()
@@ -1392,6 +1392,33 @@ fn key_never_clear_at_rest(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
     if !serving_seen || !account_seen {
         fail("certs law: the bucket does not hold the public points of the known keys")
     }
+    Ok(())
+}
+
+// Inputs and expected registrable domains from publicsuffix/list tests/test_psl.txt.
+// uk.com is in its PRIVATE section. ck and kobe.jp have wildcard and exception rules.
+fn check_registered(name: String, expected: Option[String]) {
+    if certs.registered(name) != expected {
+        fail(clone(name))
+    }
+}
+
+@test
+fn public_suffix_domains() -> Result[(), ()] {
+    check_registered("www.test.ac.jp", Some("test.ac.jp"))
+    check_registered("a.b.example.example", Some("example.example"))
+    check_registered("WwW.example.COM", Some("example.com"))
+    check_registered("b.example.uk.com", Some("example.uk.com"))
+    check_registered("a.b.test.ck", Some("b.test.ck"))
+    check_registered("test.ck", None)
+    check_registered("www.www.ck", Some("www.ck"))
+    check_registered("www.city.kobe.jp", Some("city.kobe.jp"))
+    check_registered("www.test.k12.ak.us", Some("test.k12.ak.us"))
+    check_registered("www.xn--85x722f.xn--55qx5d.cn", Some("xn--85x722f.xn--55qx5d.cn"))
+    check_registered("www.食狮.公司.cn", Some("食狮.公司.cn"))
+    check_registered("公司.cn", None)
+    check_registered("uk.com", None)
+    check_registered(".example.com", None)
     Ok(())
 }
 
