@@ -3,7 +3,7 @@
 An ACME client ([RFC 8555](https://www.rfc-editor.org/rfc/rfc8555)) as a pure step
 function. It needs no capability beyond the randomness a signature takes: it holds no
 state, reads no clock and sends nothing. The caller owns the transport, the timers and
-the storage; `certs@1` ([certs.md](../../../docs/spec/certs.md)) is that caller in-tree.
+the storage. The [`certs` package](../certs/) is one caller.
 
 ## The step contract
 

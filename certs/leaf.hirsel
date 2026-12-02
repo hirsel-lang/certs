@@ -1,4 +1,4 @@
-// Reading the issued leaf of certs@1 (docs/spec/certs.md): its validity window, from the
+// Reading the issued leaf of certs@1 (Certs specification): its validity window, from the
 // DER of the first certificate in the chain.
 type Span {
     start: u64,

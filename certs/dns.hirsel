@@ -1,4 +1,4 @@
-// The DNS-01 seam of certs@1 (docs/spec/certs.md, CERT-4): the provider APIs, the TXT
+// The DNS-01 seam of certs@1 (CERT-4): the provider APIs, the TXT
 // record exchanges the carrier performs, and present, clear and lookup over them.
 /// The HTTP API of one DNS provider, with the operator's credential for it.
 pub type DnsApi: send = Route53(dns_route53.Provider) | Cloudflare(dns_cloudflare.Provider)

@@ -1,4 +1,4 @@
-// The carrier of certs@1 (docs/spec/certs.md, CERT-8): the one way a request leaves the
+// The carrier of certs@1 (CERT-8): the one way a request leaves the
 // Place. It serves the CA's channel and the DNS providers' channel, one HTTPS exchange
 // per request, and says of each whether it was answered, never sent, or in doubt.
 /// The most body bytes the carrier reads from one response. A longer body is `Doubt`,

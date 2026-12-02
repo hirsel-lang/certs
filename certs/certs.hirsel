@@ -1,4 +1,4 @@
-// certs@1 (docs/spec/certs.md): the durable Place that obtains, renews and holds the
+// certs@1 (Certs specification): the durable Place that obtains, renews and holds the
 // certificates a host's ingress serves. The protocol is the library `acme`; this Place
 // owns every row, every decision to send and every time. Renewal is a triggered, granted
 // entry over the step library: each CA request commits `Started` with its attempt number

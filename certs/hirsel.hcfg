@@ -1,23 +1,23 @@
 pkg_v1.Package(
-    name: "certs",
+    name: "hirsel.ai/certs",
     version: "1.0.0",
+    min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [("certs.hirsel", "certs"), ("carrier.hirsel", "certs"), ("dns.hirsel", "certs"),
         ("leaf.hirsel", "certs"), ("certs-rewrap.hirsel", "certs"),
         ("certs-host.hirsel", "certs_host")],
     dependencies: [
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("acme", Path(package: "acme", major: 1, path: "../acme", authority: [Random, Secret])),
-        ("dns_route53", Path(package: "dns_route53", major: 1, path: "../dns_route53", authority: [
+        ("acme", Path(package: "hirsel.ai/acme", major: 1, path: "../acme", authority: [Random, Secret])),
+        ("dns_route53", Path(package: "hirsel.ai/dns_route53", major: 1, path: "../dns_route53", authority: [
             Clock, Secret])),
-        ("dns_cloudflare", Path(package: "dns_cloudflare", major: 1, path: "../dns_cloudflare",
+        ("dns_cloudflare", Path(package: "hirsel.ai/dns_cloudflare", major: 1, path: "../dns_cloudflare",
             authority: [Secret])),
-        ("store", Path(package: "store", major: 1, path: "../store", authority: [Dir, Clock, Random, Telemetry, Tasks])),
-        ("runner", Path(
+        ("store", Toolchain(package: "store", major: 1, authority: [])),
+        ("runner", Toolchain(
             package: "runner",
             major: 1,
-            path: "../runner",
-            authority: [Dir, Net, Clock, Random, Telemetry, Stderr, Process, Tasks, Args, Secret, Cred],
+            authority: [],
         )),
     ],
     tests: Some(Tests(

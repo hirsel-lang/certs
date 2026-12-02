@@ -1,0 +1,64 @@
+name: Certificate laws
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  HIRSEL_JOBS: '2'
+
+jobs:
+  laws:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: certs-source
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: certs-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: hirsel-lang/hirsel
+          ref: 1827038d7c83038a4d8fb3879efccf4d62fb4b79
+          path: toolchain-source
+          persist-credentials: false
+      - name: Build the pinned toolchain
+        working-directory: toolchain-source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap lld zstd
+          rustup toolchain install --no-self-update
+          cargo fetch --locked
+          python3 tools/buck2/prepare.py --local
+          outputs=$(.buck2/bin/buck2 build -j4 //:hirsel-toolchain-base //:toolchain-packages --show-full-output)
+          base=$(awk '$1 == "root//:hirsel-toolchain-base" {print $2}' <<< "$outputs")
+          packages=$(awk '$1 == "root//:toolchain-packages" {print $2}' <<< "$outputs")
+          test -f "$base" && test -d "$packages"
+          prefix="$RUNNER_TEMP/hirsel"
+          mkdir -p "$prefix"
+          tar -m -C "$prefix" -xf "$base"
+          cp "$packages/"*.hpkg "$prefix/core-packages/"
+          printf '%s\n' "$prefix" >> "$GITHUB_PATH"
+      - name: Check and audit the workspace
+        run: |
+          hirsel fmt --check .
+          for package in acme dns_cloudflare dns_route53 certs; do
+            hirsel check "$package" --frozen
+          done
+          hirsel audit --frozen
+      - name: Run ACME, certificate Place, and DNS provider laws
+        run: |
+          hirsel test acme --locked --backend cranelift,llvm --test-timeout 300 -j 2
+          hirsel test certs --locked --backend cranelift,llvm --test-timeout 300 -j 2
+      - name: Pack each member
+        run: |
+          for package in acme dns_cloudflare dns_route53 certs; do
+            hirsel pack "$package" --frozen --output "$RUNNER_TEMP/$package.hpkg"
+          done

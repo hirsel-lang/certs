@@ -1,5 +1,5 @@
 // Module certs: rewrap, which moves every key blob the Place holds to one KEK generation
-// (docs/spec/certs.md, FLT-9).
+// (FLT-9).
 // ---- rewrap: every blob moved to one generation (FLT-9) ----
 pub type Rewrap: codec + send {
     gen: u32,

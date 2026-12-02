@@ -1,4 +1,4 @@
-// Cloudflare as a DNS-01 provider of certs@1 (docs/spec/certs.md, CERT-4): one TXT
+// Cloudflare as a DNS-01 provider of certs@1 (CERT-4): one TXT
 // record per value through the v4 DNS records API, with an API token. Like `acme`, this
 // is a pure step function over a call value: it sends nothing and holds no state, and
 // the caller carries each request. README.md states the contract.

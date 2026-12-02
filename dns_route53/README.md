@@ -1,9 +1,9 @@
 # dns_route53
 
-Amazon Route 53 as a DNS-01 provider of `certs@1`
-([certs.md, CERT-4](../../../docs/spec/certs.md#cert-4-challenges)). It is a pure step
-function over a call value: it holds no state and sends nothing. The caller carries each
-request, and in-tree that caller is `certs.present`, `certs.clear` and `certs.lookup`.
+Amazon Route 53 DNS-01 challenge operations as a step function over a call value.
+The caller sends each request. The `certs` package uses this provider for
+`present`, `clear` and `lookup`.
+[Certs specification, CERT-4](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/certs.md#cert-4-challenges).
 
 ## The credential grant
 
