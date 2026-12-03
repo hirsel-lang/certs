@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/certs",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
     sources: [("certs.hirsel", "certs"), ("carrier.hirsel", "certs"), ("dns.hirsel", "certs"),
@@ -11,9 +11,9 @@ pkg_v1.Package(
         ("certs-host.hirsel", "certs_host")],
     dependencies: [
         ("s3", Published(package: "hirsel.ai/s3", major: 1,
-            root: "sha256:d28143523c578e613d1db7f6815b1108861d7dec119a9806fd61cb231569487e",
+            root: "sha256:c0915082c7a67fb8ed6d353610ac0c49692f1b79bdd6e836a36eb1af5ffaaee5",
             locator: Git(url: "https://github.com/hirsel-lang/s3",
-            rev: "3bb11c00c7bffabc5771460741bb9e8ab2154ae5", reference: None, dir: None),
+            rev: "50d6bbc17caf6b318fc5397ab27e4daaba32364d", reference: None, dir: None),
             authority: [Net, Clock, Random, Tasks, Secret, Cred])),
         ("quic", Published(package: "hirsel.ai/quic", major: 1,
             root: "sha256:867cecb88a269fa23518eccd210e664dd8b4a27ac8ec6731a55644300b85d0b4",
