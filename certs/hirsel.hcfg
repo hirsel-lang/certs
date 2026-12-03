@@ -49,6 +49,38 @@ pkg_v1.Package(
             // The CA the carrier laws draw from their seeded virtual Random.
             Net(Tls("127.0.0.1 0-65535 Roots=sha256:3cdaa300d198d8d9547c7a6f5c9ac25a61838ebe624fc27958d797f867730041")),
         ],
-        runs: [],
+        runs: [
+            ("hirsel.ai/certs@1/certs/ticket_rotation_keeps_only_live_generations", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Clock,
+                    Random,
+                    Telemetry,
+                    Tasks,
+                    Secret(parameter: "kek", source: File("fixtures/ticket-law-kek.key"), policy: "wrap"),
+                    Secret(parameter: "broad", source: File("fixtures/ticket-law-kek.key"), policy: "wrap mac"),
+                ])),
+            )),
+            ("hirsel.ai/certs@1/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Clock,
+                    Random,
+                    Telemetry,
+                    Tasks,
+                    Secret(parameter: "kek", source: File("fixtures/ticket-law-kek.key"), policy: "wrap"),
+                ])),
+            )),
+            ("hirsel.ai/certs@1/certs/ticket_place_rotates_and_serves_edge_snapshot", TestRun(
+                grant_change: Some(ReplaceNonDir([
+                    Clock,
+                    Random,
+                    Telemetry,
+                    Tasks,
+                    Net(Resolve("127.0.0.1")),
+                    Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+                    Net(Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+                    Secret(parameter: "kek", source: File("fixtures/ticket-law-kek.key"), policy: "wrap"),
+                ])),
+            )),
+        ],
     )),
 )

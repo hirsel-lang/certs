@@ -1,11 +1,8 @@
-/// A key delivered to the TLS host. Its issuance time is Unix milliseconds.
-pub type TicketKey: send {
-    key: Secret,
-    issued_at: u64
-}
-
+/// The opened fleet TLS 1.3 ticket key set, ordered newest first (active primary at index 0,
+/// retiring secondary at index 1). Each entry is a `tls.TicketKey` whose `issued_at` is Unix
+/// milliseconds, ready for `tls.accept_with_tickets`.
 pub type TicketSet: send {
-    keys: List[TicketKey],
+    keys: List[tls.TicketKey],
     encrypt_at: Option[u64]
 }
 
@@ -19,7 +16,8 @@ type TicketRow: codec + send {
     issued_at: u64
 }
 
-/// One full replacement snapshot. Its serializable values are wrapped under edge KEKs.
+/// One full replacement snapshot. Its serializable values are wrapped under edge KEKs and
+/// ordered newest first.
 pub opaque type TicketSnapshot: codec + send {
     rows: List[TicketRow],
     encrypt_at: Option[u64]
@@ -29,13 +27,28 @@ const TICKET_ISSUE_MS: u64 = 43200000u64
 
 const TICKET_KEEP_MS: u64 = 86400000u64
 
+const TICKET_RETRY_MS: u64 = 60000u64
+
 const TICKET_USE: String = "tls_ticket"
 
+const TICKET_ARM_KEY: String = "\x00ticket_keys"
+
+const TICKET_STEPS: u64 = 8u64
+
+/// Mint a fresh fleet TLS 1.3 ticket key from host randomness (`secret.ticket_key`) and
+/// wrap it under a host-granted `wrap`-only edge KEK.
+pub fn mint_ticket(r: Random, kek: Kek) -> Result[WrappedTicket, Fault] {
+    let key = secret.ticket_key(r) ?=> |_| Key
+    wrap_ticket(kek, take key)
+}
+
 /// Wrap a fresh host-minted key before entering a Store transaction or recorded step.
-/// The mint must supply an opaque 32-byte Secret sealed for tls_ticket.
+/// The mint must supply an opaque 32-byte Secret sealed for `tls_ticket`, and `kek`
+/// must be a host-granted `wrap`-only edge KEK.
 pub fn wrap_ticket(kek: Kek, key: Secret) -> Result[WrappedTicket, Fault] {
+    let checked = secret.narrow(key, TICKET_USE) ?=> |_| Key
     let mut blob: Bytes = list.with_capacity(WRAP_BYTES)
-    let _ = secret.wrap(kek.key, key, mut blob) ?=> |_| Kek
+    let _ = secret.wrap(kek.key, checked, mut blob) ?=> |_| Kek
     Ok(WrappedTicket(blob: take blob, kek_gen: kek.gen))
 }
 
@@ -48,6 +61,39 @@ fn ticket_rows(tx: store.Tx, h: Tables) -> Result[List[TicketRow], store.Error] 
 
 fn alive(issued: u64, now: u64, lifetime: u64) -> bool noalloc {
     issued <= now && now - issued < lifetime
+}
+
+fn sort_ticket_rows_newest(mut rows: List[TicketRow]) -> bool noalloc {
+    let n = list.len(rows)
+    let mut moved = false
+    for i in 0u64 .. n {
+        let mut best = i
+        for j in i + 1u64 .. n {
+            if rows[j].issued_at > rows[best].issued_at {
+                best = j
+            }
+        }
+        if best != i {
+            list.swap(mut rows, i, best)
+            moved = true
+        }
+    }
+    moved
+}
+
+fn sort_edge_tickets_newest(mut rows: List[runner.EdgeTicket]) noalloc {
+    let n = list.len(rows)
+    for i in 0u64 .. n {
+        let mut best = i
+        for j in i + 1u64 .. n {
+            if rows[j].issued_at > rows[best].issued_at {
+                best = j
+            }
+        }
+        if best != i {
+            list.swap(mut rows, i, best)
+        }
+    }
 }
 
 fn live_tickets(rows: List[TicketRow], now: u64) -> TicketSnapshot {
@@ -66,16 +112,11 @@ fn live_tickets(rows: List[TicketRow], now: u64) -> TicketSnapshot {
             encrypt = Some(row.issued_at)
         }
     }
+    let _ = sort_ticket_rows_newest(mut live)
     TicketSnapshot(rows: take live, encrypt_at: encrypt)
 }
 
-/// Retire expired keys and install a prepared key when the encrypt window rolls over.
-/// Returns the full current set, including the preceding key still usable for decryption.
-/// An absent candidate leaves encryption disabled when a key is due.
-pub fn rotate_tickets(mut tx: store.Tx, h: Tables, take candidate: Option[WrappedTicket]) -> Result[
-    TicketSnapshot, Fault] {
-    let now = store.info(mut tx).at
-    let mut rows = stored(ticket_rows(tx, h))?
+fn prune_ticket_rows(mut rows: List[TicketRow], now: u64) -> (bool, Option[u64]) {
     let mut i = list.len(rows)
     let mut latest_issued: Option[u64] = None
     let mut changed = false
@@ -85,21 +126,43 @@ pub fn rotate_tickets(mut tx: store.Tx, h: Tables, take candidate: Option[Wrappe
         if issued <= now && now - issued >= TICKET_KEEP_MS {
             let _ = list.remove(mut rows, i)
             changed = true
-        } else if latest_issued == None {
-            latest_issued = Some(issued)
+        } else {
+            latest_issued = match latest_issued {
+                Some(prev) if prev >= issued => Some(prev),
+                _ => Some(issued),
+            }
         }
     }
-    let due = match latest_issued {
+    if sort_ticket_rows_newest(mut rows) {
+        changed = true
+    }
+    (changed, latest_issued)
+}
+
+fn ticket_mint_due(latest_issued: Option[u64], now: u64) -> bool noalloc {
+    match latest_issued {
         Some(issued) => issued <= now && !alive(issued, now, TICKET_ISSUE_MS),
         None => true,
     }
-    if due {
+}
+
+/// Retire expired keys and install a prepared key when the encrypt window rolls over.
+/// Returns the full current set newest first, including the preceding key still usable for
+/// decryption. An absent candidate leaves encryption disabled when a key is due.
+pub fn rotate_tickets(mut tx: store.Tx, h: Tables, take candidate: Option[WrappedTicket]) -> Result[
+    TicketSnapshot, Fault] {
+    let now = store.info(mut tx).at
+    let mut rows = stored(ticket_rows(tx, h))?
+    let (changed0, latest_issued) = prune_ticket_rows(mut rows, now)
+    let mut changed = changed0
+    if ticket_mint_due(latest_issued, now) {
         if let Some(take wrapped) = take candidate {
             let gen = wrapping(mut tx, h, Some(wrapped.kek_gen))?
             if gen != wrapped.kek_gen {
                 return Error(Kek)
             }
             list.push(mut rows, TicketRow(wrapped: take wrapped, issued_at: now))
+            let _ = sort_ticket_rows_newest(mut rows)
             changed = true
         }
     }
@@ -110,7 +173,7 @@ pub fn rotate_tickets(mut tx: store.Tx, h: Tables, take candidate: Option[Wrappe
     Ok(take snapshot)
 }
 
-/// Read the full replacement feed at the supplied wall time.
+/// Read the full replacement feed at the supplied wall time, ordered newest first.
 pub fn ticket_snapshot(tx: store.Tx, h: Tables, now: u64) -> Result[TicketSnapshot, store.Error] {
     let rows = ticket_rows(tx, h)?
     Ok(live_tickets(rows, now))
@@ -124,22 +187,238 @@ pub fn next_ticket_at(snapshot: TicketSnapshot) -> Option[u64] noalloc {
     }
 }
 
+fn unwrap_ticket_row(blob: Bytes, kek_gen: u32, keks: List[Kek]) -> Result[Secret, Fault] {
+    for kek in keks {
+        if kek.gen == kek_gen {
+            let key = secret.unwrap(kek.key, blob, TICKET_USE) ?=> |_| Kek
+            return Ok(take key)
+        }
+    }
+    Error(Kek)
+}
+
 /// Open the complete replacement set for the TLS host. Every opened handle has only
-/// tls_ticket use. A missing KEK or invalid wrap refuses the complete replacement.
+/// `tls_ticket` use. A missing KEK or invalid wrap refuses the complete replacement.
 pub fn open_tickets(snapshot: TicketSnapshot, keks: List[Kek]) -> Result[TicketSet, Fault] {
-    let mut keys: List[TicketKey] = list.with_capacity(list.len(snapshot.rows))
+    let mut keys: List[tls.TicketKey] = list.with_capacity(list.len(snapshot.rows))
     for row in snapshot.rows {
-        let mut found: Option[Secret] = None
-        for kek in keks {
-            if kek.gen == row.wrapped.kek_gen {
-                found = Some(secret.unwrap(kek.key, row.wrapped.blob, TICKET_USE) ?=> |_| Kek)
-                break
-            }
-        }
-        let Some(take key) = take found else {
-            return Error(Kek)
-        }
-        list.push(mut keys, TicketKey(key: take key, issued_at: row.issued_at))
+        let key = unwrap_ticket_row(row.wrapped.blob, row.wrapped.kek_gen, keks)?
+        list.push(mut keys, tls.TicketKey(key: take key, issued_at: row.issued_at))
     }
     Ok(TicketSet(keys: take keys, encrypt_at: snapshot.encrypt_at))
+}
+
+// Live wrapped ticket rows for `read_edge`, ordered newest first, omitting any row already
+// expired (`>= 24h`) relative to the newest stored row.
+fn edge_ticket_rows(tx: store.Tx, h: Tables) -> Result[List[runner.EdgeTicket], store.Error] {
+    let mut rows = ticket_rows(tx, h)?
+    let _ = sort_ticket_rows_newest(mut rows)
+    let mut out: List[runner.EdgeTicket] = list.with_capacity(list.len(rows))
+    if list.len(rows) == 0u64 {
+        return Ok(take out)
+    }
+    let newest_at = rows[0u64].issued_at
+    for row in rows {
+        if newest_at - row.issued_at >= TICKET_KEEP_MS {
+            continue
+        }
+        list.push(mut out, runner.EdgeTicket(key_wrap: clone(row.wrapped.blob),
+            kek_gen: row.wrapped.kek_gen, issued_at: row.issued_at))
+    }
+    Ok(take out)
+}
+
+/// Open the live ticket rows from `runner.EdgeSnapshot.tickets` at Unix millisecond time `now`
+/// into `tls.TicketKey` handles ready for `tls.accept_with_tickets`. Expired and future rows
+/// are omitted; live rows are ordered newest first and unwrapped strictly as `tls_ticket`
+/// secrets under host-granted `wrap`-only edge KEKs.
+pub fn open_edge_tickets(tickets: List[runner.EdgeTicket], keks: List[Kek], now: u64) -> Result[
+    List[tls.TicketKey], Fault] {
+    let mut live: List[runner.EdgeTicket] = list.new()
+    for row in tickets {
+        if alive(row.issued_at, now, TICKET_KEEP_MS) {
+            list.push(mut live, clone(row))
+        }
+    }
+    sort_edge_tickets_newest(mut live)
+    let mut keys: List[tls.TicketKey] = list.with_capacity(list.len(live))
+    for row in live {
+        let key = unwrap_ticket_row(row.key_wrap, row.kek_gen, keks)?
+        list.push(mut keys, tls.TicketKey(key: take key, issued_at: row.issued_at))
+    }
+    Ok(take keys)
+}
+
+// ---- automatic Place-level ticket rotation trigger ----
+pub type TurnTickets: codec + send {
+    seq: u64
+}
+
+type TicketPlanAsk: codec + send {
+    seq: u64,
+    held: Option[u32]
+}
+
+type TicketPlan: codec + send = TicketSkip | TicketWait | TicketMint(u32)
+
+type TicketFinish: codec + send {
+    seq: u64,
+    wrapped: WrappedTicket
+}
+
+type TicketDefer: codec + send {
+    seq: u64,
+    wait_ms: u64
+}
+
+type TicketRun: codec + send {
+    seq: u64,
+    held: Option[u32],
+    retry_ms: u64
+}
+
+fn arm_tickets(mut tx: store.Tx, h: Tables, due: runner.triggers.Due) -> Result[(), Fault] {
+    let seq = match stored(store.fetch(tx, h.armed, TICKET_ARM_KEY))? {
+        Some(last) => last + 1u64,
+        None => 1u64,
+    }
+    stored(store.put(mut tx, h.armed, TICKET_ARM_KEY, seq))?
+    let made: Result[runner.triggers.Entry[TurnTickets], std.codec.EncodeError] =
+        runner.triggers.granted(code.describe(turn_tickets))
+    let target = (take made) ?=> |_| Trigger
+    let mut entries = runner.triggers.empty_entries()
+    runner.triggers.allow(mut entries, target) ?=> |_| Trigger
+    let _ = runner.steps.schedule(mut tx, h.steps, entries, target, TurnTickets(seq: seq),
+        TICKET_STEPS, due) ?=> |_| Trigger
+    Ok(())
+}
+
+/// Schedule an immediate fleet ticket key rotation check on the Place.
+pub fn write_rotate_tickets(mut tx: store.Tx, h: Tables) -> Result[(), Fault] {
+    arm_tickets(mut tx, h, AfterCommit)
+}
+
+fn ask_rotate_tickets(mut tx: store.Tx, h: Tables, caller: store.Caller, take unused: ()) -> Result[
+    (), Fault] {
+    write_rotate_tickets(mut tx, h)
+}
+
+fn next_ticket_due(rows: List[TicketRow], now: u64) -> u64 noalloc {
+    let mut due = int.saturating_add(now, TICKET_ISSUE_MS)
+    let mut encrypt: Option[u64] = None
+    for row in rows {
+        if alive(row.issued_at, now, TICKET_KEEP_MS) {
+            let expire = int.saturating_add(row.issued_at, TICKET_KEEP_MS)
+            due = order.min(due, expire)
+        }
+        if alive(row.issued_at, now, TICKET_ISSUE_MS) {
+            encrypt = match encrypt {
+                Some(prev) if prev >= row.issued_at => Some(prev),
+                _ => Some(row.issued_at),
+            }
+        }
+    }
+    if let Some(issued) = encrypt {
+        due = order.min(due, int.saturating_add(issued, TICKET_ISSUE_MS))
+    }
+    due
+}
+
+fn plan_ticket_rotation(mut tx: store.Tx, h: Tables, a: TicketPlanAsk) -> Result[TicketPlan,
+    Fault] {
+    if stored(store.fetch(tx, h.armed, TICKET_ARM_KEY))? != Some(a.seq) {
+        return Ok(TicketSkip)
+    }
+    let now = store.info(mut tx).at
+    let mut rows = stored(ticket_rows(tx, h))?
+    let (changed, latest_issued) = prune_ticket_rows(mut rows, now)
+    if changed {
+        stored(store.put(mut tx, h.ticket_keys, EDGE, clone(rows)))?
+    }
+    if !ticket_mint_due(latest_issued, now) {
+        let next_due = next_ticket_due(rows, now)
+        arm_tickets(mut tx, h, At(next_due))?
+        return Ok(TicketWait)
+    }
+    // Select the target KEK generation without mutating `h.kek` before minting succeeds.
+    let saved_gen: Option[u32] = match stored(store.fetch(tx, h.kek, EDGE))? {
+        Some(row) => row.gen,
+        None => None,
+    }
+    let gen = match saved_gen {
+        Some(g) => g,
+        None => match a.held {
+            Some(g) => g,
+            None => return Error(Kek),
+        },
+    }
+    Ok(TicketMint(gen))
+}
+
+fn mint_ticket_step(p: Seed, take gen: u32) -> Result[WrappedTicket, Fault] {
+    let Some(at) = kek_at(p, gen) else {
+        return Error(Kek)
+    }
+    mint_ticket(p.random, Kek(gen: gen, key: secret.share(p.keks[at].key)))
+}
+
+fn finish_ticket_rotation(mut tx: store.Tx, h: Tables, a: TicketFinish) -> Result[(), Fault] {
+    if stored(store.fetch(tx, h.armed, TICKET_ARM_KEY))? != Some(a.seq) {
+        return Ok(())
+    }
+    let now = store.info(mut tx).at
+    let snapshot = rotate_tickets(mut tx, h, Some(clone(a.wrapped)))?
+    let next_due = next_ticket_due(snapshot.rows, now)
+    arm_tickets(mut tx, h, At(next_due))
+}
+
+fn defer_ticket_rotation(mut tx: store.Tx, h: Tables, a: TicketDefer) -> Result[(), Fault] {
+    if stored(store.fetch(tx, h.armed, TICKET_ARM_KEY))? != Some(a.seq) {
+        return Ok(())
+    }
+    let now = store.info(mut tx).at
+    arm_tickets(mut tx, h, At(int.saturating_add(now, a.wait_ms)))
+}
+
+fn ticket_rotation_run(mut ctx: runner.steps.Ctx[Seed], take job: TicketRun) -> Result[(),
+    runner.steps.StepError[Fault]] waits {
+    let TicketRun(seq: seq, held: held, retry_ms: retry_ms) = take job
+    let plan: TicketPlan = match runner.steps.transaction(mut ctx,
+        TicketPlanAsk(seq: seq, held: held), code.describe(plan_ticket_rotation)) {
+        Ok(take planned) => take planned,
+        Error(Callback(_)) => return runner.steps.transaction(mut ctx,
+            TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
+            code.describe(defer_ticket_rotation)),
+        Error(take other) => return Error(take other),
+    }
+    let TicketMint(gen) = take plan else {
+        return Ok(())
+    }
+    let minted = runner.steps.step(mut ctx, (gen : u32), code.describe(mint_ticket_step))
+    let wrapped: WrappedTicket = match take minted {
+        Ok(take made) => take made,
+        // Minting reaches nothing outside this host: a doubtful draw is drawn again.
+        Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, gen,
+            code.describe(mint_ticket_step))?,
+        Error(Callback(Key)) => return runner.steps.transaction(mut ctx,
+            TicketDefer(seq: seq, wait_ms: TICKET_ISSUE_MS), code.describe(defer_ticket_rotation)),
+        Error(Callback(_)) => return runner.steps.transaction(mut ctx,
+            TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
+            code.describe(defer_ticket_rotation)),
+        Error(take other) => return Error(take other),
+    }
+    runner.steps.transaction(mut ctx, TicketFinish(seq: seq, wrapped: take wrapped),
+        code.describe(finish_ticket_rotation))
+}
+
+fn turn_tickets(g: Grants, caller: runner.Caller, take arg: TurnTickets) -> Result[(),
+    Capacity] waits {
+    let mut allowed: Map[u64, Seed] = map.new()
+    for index in 0u64 .. TICKET_STEPS {
+        map.insert(mut allowed, index, seed_copy(g.seed))
+    }
+    let _ = runner.steps.run(g.context, take allowed,
+        TicketRun(seq: arg.seq, held: newest(g.seed), retry_ms: g.seed.config.retry_initial_ms),
+        ticket_rotation_run)
+    Ok(())
 }

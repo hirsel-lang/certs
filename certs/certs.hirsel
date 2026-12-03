@@ -516,6 +516,9 @@ pub fn write_edge_names(mut tx: store.Tx, h: Tables, declarations: runner.EdgeNa
             arm(mut tx, h, name, AfterCommit) ?=> |_| StoreRefused
         }
     }
+    if projected(store.fetch(tx, h.armed, TICKET_ARM_KEY))? == None {
+        arm_tickets(mut tx, h, AfterCommit) ?=> |_| StoreRefused
+    }
     projected(store.put(mut tx, h.catalog, EDGE, (declarations.catalog, declarations.position)))
 }
 
@@ -1613,10 +1616,11 @@ fn renew(g: Grants, caller: runner.Caller, take arg: Renew) -> Result[Outcome, C
     }
 }
 
-fn read_edge(tx: store.Tx, h: Tables) -> Result[runner.EdgeRead, store.Error] {
+pub fn read_edge(tx: store.Tx, h: Tables) -> Result[runner.EdgeRead, store.Error] {
     let mut certificates: List[runner.EdgeCertificate] = list.new()
     let mut challenges: List[(String, Bytes)] = list.new()
-    let mut size = 12u64 // The answer tag and both list counts.
+    let mut tickets: List[runner.EdgeTicket] = list.new()
+    let mut size = 16u64 // The answer tag and all three list counts.
     let mut cert_rows = store.range(tx, h.certs, Unbounded, Unbounded)?
     while let Some((take name, take row)) = store.next_in(tx, mut cert_rows)? {
         let CertRow(chain: take chain, key_wrap: take key_wrap, kek_gen, not_after: not_after_ms,
@@ -1638,7 +1642,15 @@ fn read_edge(tx: store.Tx, h: Tables) -> Result[runner.EdgeRead, store.Error] {
         }
         list.push(mut challenges, take row)
     }
-    Ok(Snapshot(runner.EdgeSnapshot(certificates: take certificates, challenges: take challenges)))
+    for take row in edge_ticket_rows(tx, h)? {
+        size = int.saturating_add(size, result.unwrap(std.codec.encoded_len(std.codec.of(), row)))
+        if size > runner.EDGE_SNAPSHOT_MAX {
+            return Ok(TooLarge(size, runner.EDGE_SNAPSHOT_MAX))
+        }
+        list.push(mut tickets, take row)
+    }
+    Ok(Snapshot(runner.EdgeSnapshot(certificates: take certificates, challenges: take challenges,
+        tickets: take tickets)))
 }
 
 fn edge(tx: store.Tx, h: Tables, take unused: ()) -> Result[runner.Answer[runner.EdgeRead],
@@ -1658,6 +1670,8 @@ pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner
     runner.transact_recovered(mut registry, code.describe(set_dns), ENTRY_BYTES,
         runner.DEFAULT_STEPS)?
     runner.transact_recovered(mut registry, code.describe(ask_rewrap), ENTRY_BYTES,
+        runner.DEFAULT_STEPS)?
+    runner.transact_recovered(mut registry, code.describe(ask_rotate_tickets), ENTRY_BYTES,
         runner.DEFAULT_STEPS)?
     runner.steps.register(mut registry, step_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.steps.register_transaction(mut registry, code.describe(prepare_mint), step_tables,
@@ -1686,9 +1700,16 @@ pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner
         same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.steps.register_transaction(mut registry, code.describe(finish_https), step_tables,
         same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut registry, code.describe(plan_ticket_rotation),
+        step_tables, same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut registry, code.describe(finish_ticket_rotation),
+        step_tables, same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut registry, code.describe(defer_ticket_rotation),
+        step_tables, same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(advertise), ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(renew), ENTRY_BYTES, runner.DEFAULT_STEPS)?
-    runner.granted(mut registry, code.describe(rewrap), ENTRY_BYTES, runner.DEFAULT_STEPS)
+    runner.granted(mut registry, code.describe(rewrap), ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.granted(mut registry, code.describe(turn_tickets), ENTRY_BYTES, runner.DEFAULT_STEPS)
 }
 
 /// Why this host cannot run the Place.
@@ -1711,6 +1732,9 @@ pub fn place_setup(take backing: runner.Backing, sizes: store.Settings, c: Clock
     let advertised: Result[runner.triggers.Entry[HttpsWork], std.codec.EncodeError] =
         runner.triggers.granted(code.describe(advertise))
     result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take advertised)))
+    let ticket_turn: Result[runner.triggers.Entry[TurnTickets], std.codec.EncodeError] =
+        runner.triggers.granted(code.describe(turn_tickets))
+    result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take ticket_turn)))
     let triggered = runner.TriggerConfig(entries: take entries,
         author: store.Caller(issuer: 0u8, subject: list.new()))
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())

@@ -31,10 +31,12 @@ for each catalogued name in a zone, supply an `address_provider` as a
 `certs.https_grant`. The catalog reconciles the binding on addition and removal
 through the granted carrier.
 
-`wrap_ticket`, `rotate_tickets` and `open_tickets` form the ticket key feed.
-The host supplies a 32-byte `tls_ticket` Secret and the current KEK. Store writes
-and full replacement snapshots carry only wrapped values. The oldest usable
-decryption key expires after 24 hours, and the encrypting key changes at 12 hours.
+`mint_ticket`, `wrap_ticket`, `rotate_tickets`, `open_tickets`, and `open_edge_tickets`
+form the fleet TLS 1.3 ticket key feed. Keys are minted from host randomness via
+`secret.ticket_key`, wrapped under a host-granted `wrap`-only edge KEK, ordered newest
+first (active primary plus retiring secondary), delivered in `read_edge` / `runner.EdgeSnapshot`,
+and opened strictly as `tls_ticket` secrets into `tls.TicketKey` handles. The encrypting
+key rotates every 12 hours and expired keys are pruned after 24 hours.
 
 For QUIC, publish `identity_material` from the current certificate row through
 `Latest`. Read it with `quic_identity` and pass the result to `quic.set_identity`.

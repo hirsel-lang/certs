@@ -1,9 +1,60 @@
-// The Store's simulated wall crosses the write and read boundaries for five generations.
-// A known test-only Secret stays wrapped in the recorded snapshot, and its non-ticket
-// policy cannot be opened for the TLS host.
+// Laws for fleet TLS 1.3 ticket key minting, rotation, custody, and edge-feed delivery.
+// Every ticket key is minted with `secret.ticket_key(r)` from a host Random, wrapped under
+// a host-granted `wrap`-only edge KEK, ordered newest first (active primary + retiring
+// secondary), pruned after 24 hours, and opened strictly with `tls_ticket` use into
+// `tls.TicketKey` handles ready for `tls.accept_with_tickets`.
+fn ticket_law_psk(r: Random) -> Secret {
+    let peer =
+        b"\xc9\x82\x88\x76\x11\x20\x95\xfe\x66\x76\x2b\xdb\xf7\xc6\x72\xe1\x56\xd6\xcc\x25\x3b\x83\x3d\xf1\xdd\x69\xb1\xb0\x4e\x75\x1f\x0f"
+    let mut public: Bytes = list.with_capacity(32u64)
+    let share = result.unwrap(secret.key_share(r, X25519, mut public))
+    let mut conn = result.unwrap(
+        schedule.tls13(Quic(Aes128GcmSha256), Client, take share, peer, peer))
+    result.unwrap(schedule.application(mut conn, peer))
+    let master = result.unwrap(tls.resumption_master_secret(mut conn, peer))
+    result.unwrap(tls.ticket_psk(master, b"ticket-law"))
+}
+
+fn verify_ticket_roundtrip(key: Secret, psk: Secret, scope: Bytes, meta: Bytes) -> Bytes {
+    let mut sealed: Bytes = list.with_capacity(256u64)
+    let _ = result.unwrap(secret.ticket_seal(key, psk, scope, meta, mut sealed))
+    let mut opened_meta: Bytes = list.with_capacity(64u64)
+    let opened_psk = result.unwrap(secret.ticket_open(key, sealed, scope, mut opened_meta))
+    if opened_meta != meta {
+        fail("ticket_open returned altered metadata")
+    }
+    if secret.render(key) != "[secret]" || secret.render(opened_psk) != "[secret]" {
+        fail("ticket key or opened PSK was not opaque")
+    }
+    let mut wrong_meta: Bytes = list.with_capacity(64u64)
+    if let Ok(_) = secret.ticket_open(key, sealed, b"wrong-scope", mut wrong_meta) {
+        fail("ticket_open accepted a mismatched scope")
+    }
+    take sealed
+}
+
+fn contains_bytes(haystack: Bytes, needle: Bytes) -> bool {
+    let n = list.len(needle)
+    if n == 0u64 || list.len(haystack) < n {
+        return false
+    }
+    for at in 0u64 .. list.len(haystack) - n + 1u64 {
+        if list.slice(haystack, at, at + n) == needle {
+            return true
+        }
+    }
+    false
+}
+
+// The Store's simulated wall crosses the 12-hour encrypt and 24-hour decrypt boundaries
+// across five generations. Keys are minted via `secret.ticket_key(r)`, ordered newest first
+// (active primary at index 0, retiring secondary at index 1), pruned after 24 hours,
+// opened strictly into `tls.TicketKey` handles, and verified with `secret.ticket_seal` /
+// `ticket_open`. Virtual Random, wrong-use secrets, sealed KEKs, and narrowed broad KEKs
+// are all refused.
 @test
-fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks) -> Result[(),
-    ()] waits {
+fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, kek: Secret,
+    broad: Secret) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let (c, take wall) = provide.clock(0u64, epoch)
     let mut hand = take wall
@@ -12,17 +63,28 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks) 
     let dir = result.unwrap(host.mkdtemp(d, mut name))
     let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, schema))
-    let mut raw_keys: List[Bytes] = list.with_capacity(5u64)
-    for generation in 0u8 .. 5u8 {
-        let mut raw: Bytes = list.with_capacity(32u64)
-        list.append(mut raw, b"ticket-custody-fixture-01234567")
-        list.push(mut raw, generation)
-        list.push(mut raw_keys, take raw)
+    let psk = ticket_law_psk(r)
+    let host_kek = Kek(gen: 1u32, key: secret.share(kek))
+    // Refusal checks: virtual Random, wrong-use secret, sealed KEK, narrowed broad KEK.
+    if let Ok(_) = mint_ticket(provide.random(7u64), Kek(gen: 1u32, key: secret.share(kek))) {
+        fail("mint_ticket accepted a virtual Random")
     }
-    let kek = Kek(gen: 1u32,
+    let wrong_secret = result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "kdf"))
+    if let Ok(_) = wrap_ticket(Kek(gen: 1u32, key: secret.share(kek)), wrong_secret) {
+        fail("wrap_ticket accepted a non-tls_ticket secret")
+    }
+    let sealed_kek = Kek(gen: 1u32,
         key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")))
-    let codec: std.codec.Codec[TicketSnapshot] = std.codec.of()
+    if let Ok(_) = mint_ticket(r, take sealed_kek) {
+        fail("mint_ticket accepted a guest-sealed KEK")
+    }
+    let narrowed_broad = result.unwrap(secret.narrow(broad, "wrap"))
+    if let Ok(_) = mint_ticket(r, Kek(gen: 1u32, key: secret.share(narrowed_broad))) {
+        fail("mint_ticket accepted a broad grant narrowed to wrap")
+    }
     let hour = 3600000u64
+    let mut prev_ticket: Option[Bytes] = None
+    let mut last_gen: u64 = 999u64
     for i in 0u64 .. 49u64 {
         for offset in [0u64, 1u64, hour - 1u64] {
             if i == 48u64 && offset != 0u64 {
@@ -30,8 +92,9 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks) 
             }
             let now = epoch + i * hour + offset
             clock.set_wall(mut hand, now)
-            let candidate_key = result.unwrap(secret.seal(clone(raw_keys[i / 12u64]), "kdf"))
-            let candidate = wrap_ticket(kek, candidate_key) ?=> |_| ()
+            let gen_idx = i / 12u64
+            let candidate = mint_ticket(r, Kek(gen: host_kek.gen, key: secret.share(
+                host_kek.key))) ?=> |_| ()
             let attempted = store.run(mut db, None, (store.copy_env(h), store.copy_env(candidate)),
                 fn(mut tx, e) -> Result[TicketSnapshot, Fault] {
                 rotate_tickets(mut tx, e.0, Some(clone(e.1)))
@@ -41,36 +104,347 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks) 
                 fail("ticket rotation did not commit")
             }
             result.unwrap(store.durable(mut db, durable))
-            let latest_issued = epoch + i / 12u64 * 12u64 * hour
+            let latest_issued = epoch + gen_idx * 12u64 * hour
             if feed.encrypt_at != Some(latest_issued) || next_ticket_at(feed) != Some(
                 latest_issued + 12u64 * hour) {
                 fail("the encryption key did not change at its 12-hour boundary")
             }
-            if list.len(feed.rows) != (if i < 12u64 {
+            let expected_len = if i < 12u64 {
                 1u64
             } else {
                 2u64
-            }) || feed.rows[list.len(feed.rows) - 1u64].issued_at != latest_issued || (i >= 12u64 &&
-                feed.rows[0u64].issued_at != latest_issued - 12u64 * hour) {
-                fail("the decrypt set retained an expired key or lost the preceding key")
             }
-            let mut wire: Bytes = list.new()
-            result.unwrap(std.codec.encode(codec, mut wire, feed))
-            for raw in raw_keys {
-                let n = list.len(raw)
-                for at in 0u64 .. list.len(wire) - n + 1u64 {
-                    if list.slice(wire, at, at + n) == raw {
-                        fail("a ticket key escaped custody into the serialized feed")
-                    }
-                }
+            // Newest-first: index 0 is active primary, index 1 is retiring secondary.
+            if list.len(feed.rows) != expected_len || feed.rows[0u64].issued_at != latest_issued ||
+                (i >= 12u64 && feed.rows[1u64].issued_at != latest_issued - 12u64 * hour) {
+                fail("ticket rows were not newest-first or retained an expired key")
             }
             let mut keks: List[Kek] = list.new()
-            list.push(mut keks, Kek(gen: kek.gen, key: secret.share(kek.key)))
-            if let Ok(_) = open_tickets(feed, keks) {
-                fail("a non-ticket secret was delivered as a TLS ticket key")
+            list.push(mut keks, Kek(gen: 1u32, key: secret.share(kek)))
+            let opened = open_tickets(feed, keks) ?=> |_| ()
+            if list.len(opened.keys) != expected_len || opened.keys[0u64].issued_at !=
+                latest_issued || opened.encrypt_at != Some(latest_issued) {
+                fail("open_tickets did not preserve newest-first tls.TicketKey metadata")
+            }
+            // Narrowed broad KEK must never open fleet tickets either.
+            let mut bad_keks: List[Kek] = list.new()
+            list.push(mut bad_keks, Kek(gen: 1u32, key: secret.share(narrowed_broad)))
+            if let Ok(_) = open_tickets(feed, bad_keks) {
+                fail("open_tickets accepted a broad grant narrowed to wrap")
+            }
+            if gen_idx != last_gen {
+                // Prior generation's ticket must still open under the retiring secondary key
+                // (index 1), and fail under the newly minted primary key (index 0).
+                if let Some(prior) = view prev_ticket {
+                    let mut prior_meta: Bytes = list.with_capacity(64u64)
+                    let _ = result.unwrap(secret.ticket_open(opened.keys[1u64].key, prior,
+                        b"edge.test/h3", mut prior_meta))
+                    if prior_meta != b"gen-meta" {
+                        fail("retiring secondary key failed to authenticate prior ticket")
+                    }
+                    let mut wrong_meta: Bytes = list.with_capacity(64u64)
+                    if let Ok(_) = secret.ticket_open(opened.keys[0u64].key, prior, b"edge.test/h3",
+                        mut wrong_meta) {
+                        fail("new primary key unexpectedly opened a prior generation ticket")
+                    }
+                }
+                let sealed = verify_ticket_roundtrip(opened.keys[0u64].key, psk, b"edge.test/h3",
+                    b"gen-meta")
+                prev_ticket = Some(take sealed)
+                last_gen = gen_idx
             }
         }
     }
     result.unwrap(store.close(take db))
+    Ok(())
+}
+
+// `read_edge` delivers active + retiring ticket rows newest-first in `runner.EdgeSnapshot`,
+// omits expired rows, refuses wrong-use keys at `open_edge_tickets`, and never exposes raw
+// key bytes in serialized snapshots.
+@test
+fn read_edge_delivers_live_tickets_and_refuses_bad_rows(d: Dir, r: Random, tasks: Tasks,
+    kek: Secret) -> Result[(), ()] waits {
+    let epoch = 1767225600000u64
+    let hour = 3600000u64
+    let (c, take wall) = provide.clock(0u64, epoch)
+    let mut hand = take wall
+    let mut name = string.with_capacity(64u64)
+    string.push(mut name, "ticket-edge-")
+    let dir = result.unwrap(host.mkdtemp(d, mut name))
+    let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, schema))
+    let psk = ticket_law_psk(r)
+    let mut keks: List[Kek] = list.new()
+    list.push(mut keks, Kek(gen: 1u32, key: secret.share(kek)))
+    // Mint at T0, T0 + 12h, and T0 + 24h (so T0 expires and is pruned).
+    let mut ticket_t0: Bytes = list.new()
+    for step in 0u64 .. 3u64 {
+        let now = epoch + step * 12u64 * hour
+        clock.set_wall(mut hand, now)
+        let candidate = mint_ticket(r, Kek(gen: 1u32, key: secret.share(kek))) ?=> |_| ()
+        let rot = store.run(mut db, None, (store.copy_env(h), store.copy_env(candidate)), fn(mut tx,
+            e) -> Result[TicketSnapshot, Fault] {
+            rotate_tickets(mut tx, e.0, Some(clone(e.1)))
+        })
+        let Ok(Committed(store.Done(ticket: durable, ..))) = take rot else {
+            fail("rotation did not commit")
+        }
+        result.unwrap(store.durable(mut db, durable))
+        let edge_res = store.run(mut db, None, store.copy_env(h), fn(mut tx, tables) -> Result[
+            runner.EdgeRead, store.Error] {
+            read_edge(tx, tables)
+        })
+        let Ok(Committed(store.Done(value: Snapshot(take snap), ..))) = take edge_res else {
+            fail("read_edge did not return Snapshot")
+        }
+        let want_len = if step == 0u64 {
+            1u64
+        } else {
+            2u64
+        }
+        if list.len(snap.tickets) != want_len || snap.tickets[0u64].issued_at != now ||
+            snap.tickets[0u64].kek_gen != 1u32 {
+            fail("read_edge did not deliver active ticket newest-first")
+        }
+        if step >= 1u64 && snap.tickets[1u64].issued_at != now - 12u64 * hour {
+            fail("read_edge did not deliver retiring secondary ticket or prune expired key")
+        }
+        let opened = open_edge_tickets(snap.tickets, keks, now) ?=> |_| ()
+        if list.len(opened) != want_len || opened[0u64].issued_at != now {
+            fail("open_edge_tickets did not return matching tls.TicketKey list")
+        }
+        if step == 0u64 {
+            ticket_t0 = verify_ticket_roundtrip(opened[0u64].key, psk, b"edge.test/tls", b"t0")
+        } else if step == 1u64 {
+            // T0 is retiring (index 1): still opens T0's ticket.
+            let mut meta: Bytes = list.with_capacity(32u64)
+            let _ = result.unwrap(
+                secret.ticket_open(opened[1u64].key, ticket_t0, b"edge.test/tls", mut meta))
+            if meta != b"t0" {
+                fail("retiring edge ticket could not open T0 ticket")
+            }
+        } else {
+            // At T0 + 24h, T0 is pruned; neither key opens T0's ticket.
+            for tk in opened {
+                let mut meta: Bytes = list.with_capacity(32u64)
+                if let Ok(_) = secret.ticket_open(tk.key, ticket_t0, b"edge.test/tls", mut meta) {
+                    fail("pruned T0 key still opened T0 ticket")
+                }
+            }
+            // Expiry/future filtering in open_edge_tickets:
+            let after_36h = open_edge_tickets(snap.tickets, keks, epoch + 36u64 * hour) ?=> |_| ()
+            if list.len(after_36h) != 1u64 || after_36h[0u64].issued_at != epoch + 24u64 * hour {
+                fail("open_edge_tickets did not omit key expired at +36h")
+            }
+            let after_48h = open_edge_tickets(snap.tickets, keks, epoch + 48u64 * hour) ?=> |_| ()
+            if list.len(after_48h) != 0u64 {
+                fail("open_edge_tickets did not omit all expired keys at +48h")
+            }
+            let before_all = open_edge_tickets(snap.tickets, keks, epoch) ?=> |_| ()
+            if list.len(before_all) != 0u64 {
+                fail("open_edge_tickets did not omit future keys")
+            }
+        }
+    }
+    // Wrong-use key injected directly into `h.ticket_keys` alongside an expired row:
+    // `read_edge` must omit the expired row (relative to newest) and `open_edge_tickets`
+    // must refuse the wrong-use row, while raw bytes never leak into wire `EdgeSnapshot`.
+    let raw_fixture = b"wrong-use-raw-secret-0123456789!"
+    let wrong_secret = result.unwrap(secret.seal(clone(raw_fixture), "kdf"))
+    let mut wrong_blob: Bytes = list.with_capacity(WRAP_BYTES)
+    let _ = result.unwrap(secret.wrap(kek, wrong_secret, mut wrong_blob))
+    let expired_row = TicketRow(wrapped: WrappedTicket(blob: clone(wrong_blob), kek_gen: 1u32),
+        issued_at: epoch)
+    let fresh_bad = TicketRow(wrapped: WrappedTicket(blob: take wrong_blob, kek_gen: 1u32),
+        issued_at: epoch + 24u64 * hour)
+    let mut bad_rows: List[TicketRow] = list.new()
+    list.push(mut bad_rows, take expired_row)
+    list.push(mut bad_rows, take fresh_bad)
+    let injected = store.run(mut db, None, (store.copy_env(h), store.copy_env(bad_rows)), fn(mut tx,
+        e) -> Result[(), store.Error] {
+        store.put(mut tx, e.0.ticket_keys, EDGE, clone(e.1))
+    })
+    let Ok(Committed(store.Done(ticket: inj_ticket, ..))) = take injected else {
+        fail("failed to inject test rows")
+    }
+    result.unwrap(store.durable(mut db, inj_ticket))
+    let edge_bad = store.run(mut db, None, store.copy_env(h), fn(mut tx, tables) -> Result[
+        runner.EdgeRead, store.Error] {
+        read_edge(tx, tables)
+    })
+    let Ok(Committed(store.Done(value: Snapshot(take bad_snap), ..))) = take edge_bad else {
+        fail("read_edge failed on injected rows")
+    }
+    if list.len(bad_snap.tickets) != 1u64 || bad_snap.tickets[0u64].issued_at != epoch + 24u64 *
+        hour {
+        fail("read_edge did not omit expired row relative to newest stored row")
+    }
+    let mut wire: Bytes = list.new()
+    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[runner.EdgeSnapshot]),
+        mut wire, bad_snap))
+    if contains_bytes(wire, raw_fixture) {
+        fail("plaintext secret bytes leaked into serialized EdgeSnapshot")
+    }
+    if let Ok(_) = open_edge_tickets(bad_snap.tickets, keks, epoch + 24u64 * hour) {
+        fail("open_edge_tickets accepted a wrong-use kdf key as tls_ticket")
+    }
+    result.unwrap(store.close(take db))
+    Ok(())
+}
+
+type TicketPlaceJob: send {
+    config: runner.PlaceConfig[Grants, Tables, Seed, ()],
+    stop: Receiver[()],
+    status: Latest[runner.Status],
+    watch: Sender[Receiver[runner.Phase]]
+}
+
+fn run_ticket_place(take job: TicketPlaceJob) -> Result[runner.Ended, runner.StartError] waits {
+    let TicketPlaceJob(config: take cfg, stop: take st, status: take st_root, watch: take w) =
+        take job
+    runner.operate(take cfg, take st, st_root, Some(take w))
+}
+
+type TicketClockTick: send {
+    real: Clock,
+    hand: ClockHand,
+    mono: u64,
+    stop: Receiver[()]
+}
+
+fn tick_sim_clock(take job: TicketClockTick) -> (ClockHand, u64) waits {
+    let TicketClockTick(real: real, hand: take hand0, mono: mono0, stop: take stop) = take job
+    let mut hand = take hand0
+    let mut mono = mono0
+    loop {
+        let next = int.saturating_add(host.mono_ns(real), 10000000u64)
+        match channel.receive_until(stop, At(real, next)) {
+            Ok(()) => return (take hand, mono),
+            Error(Closed) => return (take hand, mono),
+            Error(_) => {
+                mono = int.saturating_add(mono, 10000000u64)
+                clock.advance_to(mut hand, mono)
+            },
+        }
+    }
+}
+
+// End-to-end Place law: running `certs` via `runner.operate` with a host Random and
+// host-granted `wrap`-only KEK automatically mints a `tls_ticket` key when names are
+// reconciled, rotates at 12 hours keeping `[active, retiring]` newest-first, and prunes
+// the expired key at 24 hours — all observable through `read_edge`.
+@test
+fn ticket_place_rotates_and_serves_edge_snapshot(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
+    trace_sink: Telemetry, kek: Secret) -> Result[(), ()] waits {
+    let epoch = 1767225600000u64
+    let hour = 3600000u64
+    let mut mono = 1000000u64
+    let (sim_clock, take wall) = provide.clock(mono, epoch)
+    let mut hand = take wall
+    let mut name = string.with_capacity(64u64)
+    string.push(mut name, "ticket-place-")
+    let dir = result.unwrap(host.mkdtemp(d, mut name))
+    // Found the Place Store and reconcile one name (which arms TurnTickets AfterCommit).
+    {
+        let mut db = result.unwrap(
+            store.open(tasks, dir, sim_clock, r, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(mut db, Migrate, schema))
+        let mut names: List[runner.EdgeFeedName] = list.new()
+        list.push(mut names, runner.EdgeFeedName(name: "edge.example.org", challenge: Http01))
+        let mut groups: List[runner.EdgeNameGroup] = list.new()
+        list.push(mut groups,
+            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
+        let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
+            groups: take groups)
+        let res = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(mut tx, e) ->
+            Result[(), runner.EdgeNamesError] {
+            write_edge_names(mut tx, e.0, e.1)
+        })
+        let Ok(Committed(store.Done(ticket: t, ..))) = take res else {
+            fail("write_edge_names did not commit")
+        }
+        result.unwrap(store.durable(mut db, t))
+        result.unwrap(store.close(take db))
+    }
+    let mut open_keks: List[Kek] = list.new()
+    list.push(mut open_keks, Kek(gen: 1u32, key: secret.share(kek)))
+    let psk = ticket_law_psk(r)
+    let mut sealed_t0: Bytes = list.new()
+    // Run three phases: T0 (mint #1), T0 + 12h (rotate #2, retain #1), T0 + 24h (rotate #3, prune #1).
+    for step in 0u64 .. 3u64 {
+        let now = epoch + step * 12u64 * hour
+        clock.set_wall(mut hand, now)
+        let (tick_stop, tick_stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
+        let ticker = task.spawn(tasks, bytes 65536u64,
+            TicketClockTick(real: c, hand: take hand, mono: mono, stop: take tick_stopping),
+            tick_sim_clock)
+        let (ca_s, _ca_r): (Sender[Exchange], Receiver[Exchange]) = channel.new(4u64)
+        let mut step_keks: List[Kek] = list.new()
+        list.push(mut step_keks, Kek(gen: 1u32, key: secret.share(kek)))
+        let step_seed = Seed(carrier: take ca_s, dns: list.new(), keks: take step_keks, random: r,
+            clock: sim_clock, config: defaults())
+        let mut step_cfg = result.unwrap(place_config(runner.disk_backing(dir),
+            runner.triggers.law_options().settings, take step_seed, sim_clock, r, tasks, n,
+            trace_sink))
+        step_cfg.stop = runner.Stop(lag_ms: 0u64, grace_ms: 100u64)
+        let (stop, stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
+        let (watch, watching): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) =
+            channel.new(1u64)
+        let status = result.unwrap(runner.status_root())
+        let allowance = result.unwrap(runner.operate_task_bytes(step_cfg))
+        let running = task.spawn(tasks, bytes allowance, TicketPlaceJob(config: take step_cfg,
+            stop: take stopping, status: latest.handle(status), watch: take watch),
+            run_ticket_place)
+        let phases = result.unwrap(channel.receive(watching))
+        loop {
+            match channel.receive(phases) {
+                Ok(Ready) => break,
+                Ok(Starting(_)) => (),
+                _ => fail("certs Place did not become ready"),
+            }
+        }
+        host.sleep_until(c, int.saturating_add(host.mono_ns(c), 250000000u64))
+        result.unwrap(channel.send(stop, ()))
+        let _ = result.unwrap(task.join(take running))
+        let _ = channel.send(tick_stop, ())
+        let (take returned_hand, next_mono) = result.unwrap(task.join(take ticker))
+        hand = take returned_hand
+        mono = next_mono
+        // Inspect `read_edge` on the durable Store.
+        let mut db = result.unwrap(
+            store.open(tasks, dir, sim_clock, r, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(mut db, Open, schema))
+        let edge_res = store.run(mut db, None, store.copy_env(h), fn(mut tx, tables) -> Result[
+            runner.EdgeRead, store.Error] {
+            read_edge(tx, tables)
+        })
+        let Ok(Committed(store.Done(value: Snapshot(take snap), ..))) = take edge_res else {
+            fail("read_edge failed after Place rotation")
+        }
+        result.unwrap(store.close(take db))
+        let want_len = if step == 0u64 {
+            1u64
+        } else {
+            2u64
+        }
+        if list.len(snap.tickets) != want_len || snap.tickets[0u64].issued_at != now {
+            fail("Place TurnTickets did not deliver expected active ticket in read_edge")
+        }
+        if step >= 1u64 && snap.tickets[1u64].issued_at != now - 12u64 * hour {
+            fail("Place TurnTickets did not keep retiring secondary or prune expired key")
+        }
+        let opened = open_edge_tickets(snap.tickets, open_keks, now) ?=> |_| ()
+        if step == 0u64 {
+            sealed_t0 = verify_ticket_roundtrip(opened[0u64].key, psk, b"place.test/tls", b"p0")
+        } else if step == 1u64 {
+            let mut meta: Bytes = list.with_capacity(32u64)
+            let _ = result.unwrap(
+                secret.ticket_open(opened[1u64].key, sealed_t0, b"place.test/tls", mut meta))
+            if meta != b"p0" {
+                fail("Place retiring ticket key did not authenticate T0 ticket")
+            }
+        }
+    }
     Ok(())
 }
