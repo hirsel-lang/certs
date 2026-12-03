@@ -463,6 +463,22 @@ pub fn write_edge_names(mut tx: store.Tx, h: Tables, declarations: runner.EdgeNa
             return Error(CatalogChanged)
         }
         if declarations.position <= position {
+            let mut needs_dns = false
+            {
+                let mut existing = store.range(tx, h.names, Unbounded,
+                    Unbounded) ?=> |_| StoreRefused
+                while let Some((take name, take row)) = projected(store.next_in(tx,
+                    mut existing))? {
+                    if acme.challenge_for(row.subject) == Dns01 && projected(
+                        zone_entry(tx, h, name))? == None {
+                        needs_dns = true
+                        break
+                    }
+                }
+            }
+            if needs_dns {
+                arm_host_dns(mut tx, h) ?=> |_| StoreRefused
+            }
             return Ok(())
         }
     }
@@ -519,12 +535,145 @@ pub fn write_edge_names(mut tx: store.Tx, h: Tables, declarations: runner.EdgeNa
     if projected(store.fetch(tx, h.armed, TICKET_ARM_KEY))? == None {
         arm_tickets(mut tx, h, AfterCommit) ?=> |_| StoreRefused
     }
+    arm_host_dns(mut tx, h) ?=> |_| StoreRefused
     projected(store.put(mut tx, h.catalog, EDGE, (declarations.catalog, declarations.position)))
 }
 
 // ---- the `dns` table: zone -> granted provider entry (CERT-1) ----
+/// Fallback key in `h.dns` used when a host grants a single `host.certs.dns` entry and no
+/// more-specific zone row matches.
+pub const DEFAULT_DNS_ZONE: String = "*"
+
+const HOST_DNS_ARM_KEY: String = "\x00host_dns"
+
+const HOST_DNS_STEPS: u64 = 4u64
+
+pub type SyncHostDns: codec + send {
+    seq: u64
+}
+
+pub type ApplyHostDns: codec + send {
+    seq: u64,
+    entries: List[String]
+}
+
+fn is_dns_zone_name(name: String) -> bool {
+    let raw = string.as_bytes(name)
+    let n = list.len(raw)
+    if n < 3u64 {
+        return false
+    }
+    let mut dots = 0u64
+    let mut label_len = 0u64
+    let mut last_hyphen = false
+    for i in 0u64 .. n {
+        let b = raw[i]
+        if b == b'.' {
+            if label_len == 0u64 || last_hyphen {
+                return false
+            }
+            dots += 1u64
+            label_len = 0u64
+            last_hyphen = false
+        } else if (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') {
+            label_len += 1u64
+            last_hyphen = false
+        } else if b == b'-' {
+            if label_len == 0u64 {
+                return false
+            }
+            label_len += 1u64
+            last_hyphen = true
+        } else {
+            return false
+        }
+    }
+    dots > 0u64 && label_len > 0u64 && !last_hyphen
+}
+
+fn arm_host_dns(mut tx: store.Tx, h: Tables) -> Result[(), Fault] {
+    let seq = match stored(store.fetch(tx, h.armed, HOST_DNS_ARM_KEY))? {
+        Some(last) => last + 1u64,
+        None => 1u64,
+    }
+    stored(store.put(mut tx, h.armed, HOST_DNS_ARM_KEY, seq))?
+    let made: Result[runner.triggers.Entry[SyncHostDns], std.codec.EncodeError] =
+        runner.triggers.granted(code.describe(sync_host_dns))
+    let target = (take made) ?=> |_| Trigger
+    let mut entries = runner.triggers.empty_entries()
+    runner.triggers.allow(mut entries, target) ?=> |_| Trigger
+    let _ = runner.steps.schedule(mut tx, h.steps, entries, target, SyncHostDns(seq: seq),
+        HOST_DNS_STEPS, AfterCommit) ?=> |_| Trigger
+    Ok(())
+}
+
+/// Synchronize `h.dns` with the host's granted `host.certs.dns` entries: a single granted
+/// entry populates `DEFAULT_DNS_ZONE` (`"*"`), and any entry named as a DNS zone populates
+/// that zone when no explicit `set_dns` override exists. Arms newly unblocked `Dns01` names.
+pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[(), Fault] {
+    if arg.seq != 0u64 && stored(store.fetch(tx, h.armed, HOST_DNS_ARM_KEY))? != Some(arg.seq) {
+        return Ok(())
+    }
+    let mut blocked: List[String] = list.new()
+    {
+        let mut names = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| Store
+        while let Some((take name, row)) = stored(store.next_in(tx, mut names))? {
+            if acme.challenge_for(row.subject) == Dns01 && stored(zone_entry(tx, h, name))? ==
+                None {
+                list.push(mut blocked, take name)
+            }
+        }
+    }
+    store.rollback_writes_on_error(mut tx, scoped fn(mut draft: store.Tx) -> Result[(), Fault] {
+        if list.len(arg.entries) == 1u64 {
+            let entry: String = string.from(arg.entries[0u64])
+            if stored(store.fetch(draft, h.dns, DEFAULT_DNS_ZONE))? != Some(clone(entry)) {
+                stored(store.put(mut draft, h.dns, DEFAULT_DNS_ZONE, take entry))?
+            }
+        } else if stored(store.fetch(draft, h.dns, DEFAULT_DNS_ZONE))? != None {
+            let _ = stored(store.delete(mut draft, h.dns, DEFAULT_DNS_ZONE))?
+        }
+        for entry in arg.entries {
+            if is_dns_zone_name(entry) {
+                let mut zone = string.from(entry)
+                string.make_ascii_lower(mut zone)
+                if stored(store.fetch(draft, h.dns, zone))? == None {
+                    stored(store.put(mut draft, h.dns, take zone, clone(entry)))?
+                }
+            }
+        }
+        for name in blocked {
+            if stored(zone_entry(draft, h, name))? != None {
+                arm(mut draft, h, name, AfterCommit)?
+            }
+        }
+        Ok(())
+    })
+}
+
+fn host_dns_run(mut ctx: runner.steps.Ctx[Seed], take arg: ApplyHostDns) -> Result[(),
+    runner.steps.StepError[Fault]] waits {
+    runner.steps.transaction(mut ctx, take arg, code.describe(apply_host_dns))
+}
+
+fn sync_host_dns(g: Grants, caller: runner.Caller, take arg: SyncHostDns) -> Result[(),
+    Capacity] waits {
+    let mut allowed: Map[u64, Seed] = map.new()
+    for index in 0u64 .. HOST_DNS_STEPS {
+        map.insert(mut allowed, index, seed_copy(g.seed))
+    }
+    let mut entries: List[String] = list.new()
+    for grant in g.seed.dns {
+        list.push(mut entries, clone(grant.entry))
+    }
+    let _ = runner.steps.run(g.context, take allowed,
+        ApplyHostDns(seq: arg.seq, entries: take entries), host_dns_run)
+    Ok(())
+}
+
 /// The provider entry that answers DNS-01 for `name`: the `dns` row of the longest zone
-/// the name ends in. A wildcard's record is at its base name (RFC 8555 section 8.4).
+/// the name ends in, falling back to `DEFAULT_DNS_ZONE` (`"*"`) when configured. A
+/// wildcard's record is at its base name (RFC 8555 section 8.4).
 pub fn zone_entry(tx: store.Tx, h: Tables, name: String) -> Result[Option[String], store.Error] {
     let mut zone = match std.string.strip_prefix(name, "*.") {
         Some(base) => string.from(base),
@@ -543,7 +692,7 @@ pub fn zone_entry(tx: store.Tx, h: Tables, name: String) -> Result[Option[String
             None => None,
         }
         let Some(take up) = take parent else {
-            return Ok(None)
+            return store.fetch(tx, h.dns, DEFAULT_DNS_ZONE)
         }
         zone = take up
     }
@@ -1706,10 +1855,13 @@ pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner
         step_tables, same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.steps.register_transaction(mut registry, code.describe(defer_ticket_rotation),
         step_tables, same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.steps.register_transaction(mut registry, code.describe(apply_host_dns), step_tables,
+        same_tables, ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(advertise), ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(renew), ENTRY_BYTES, runner.DEFAULT_STEPS)?
     runner.granted(mut registry, code.describe(rewrap), ENTRY_BYTES, runner.DEFAULT_STEPS)?
-    runner.granted(mut registry, code.describe(turn_tickets), ENTRY_BYTES, runner.DEFAULT_STEPS)
+    runner.granted(mut registry, code.describe(turn_tickets), ENTRY_BYTES, runner.DEFAULT_STEPS)?
+    runner.granted(mut registry, code.describe(sync_host_dns), ENTRY_BYTES, runner.DEFAULT_STEPS)
 }
 
 /// Why this host cannot run the Place.
@@ -1735,6 +1887,9 @@ pub fn place_setup(take backing: runner.Backing, sizes: store.Settings, c: Clock
     let ticket_turn: Result[runner.triggers.Entry[TurnTickets], std.codec.EncodeError] =
         runner.triggers.granted(code.describe(turn_tickets))
     result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take ticket_turn)))
+    let host_dns_sync: Result[runner.triggers.Entry[SyncHostDns], std.codec.EncodeError] =
+        runner.triggers.granted(code.describe(sync_host_dns))
+    result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take host_dns_sync)))
     let triggered = runner.TriggerConfig(entries: take entries,
         author: store.Caller(issuer: 0u8, subject: list.new()))
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())

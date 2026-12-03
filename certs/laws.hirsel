@@ -2076,3 +2076,210 @@ fn edge_feed_grant(c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Teleme
     let _ = result.unwrap(runner.fixture.end(take fixture, 5000u64))
     Ok(())
 }
+
+// CERT-1 / CERT-4: a host with a single `host.certs.dns` entry (such as Figments'
+// `cloudflare-figments`) automatically populates `DEFAULT_DNS_ZONE` (`"*"`) so wildcard
+// DNS-01 declarations resolve without a manual `set_dns` write, while explicit `set_dns`
+// rows keep longest-suffix precedence, zone-named multi-provider entries bind their zones,
+// and unconfigured hosts still report `NoDnsProvider`.
+@test
+fn host_dns_auto_resolves_single_provider_and_zone_names(d: Dir, c: Clock, r: Random, tasks: Tasks,
+    n: Net, trace_sink: Telemetry) -> Result[(), ()] waits {
+    // 1. Store-level unit checks for empty, single-entry, explicit override, and multi-entry.
+    {
+        let mut db = result.unwrap(
+            store.open(tasks, fresh_dir(d), c, r, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
+        let mut names: List[runner.EdgeFeedName] = list.new()
+        list.push(mut names, runner.EdgeFeedName(name: string.from("*.boards.hirsel.figments.dev"),
+            challenge: Dns01))
+        list.push(mut names,
+            runner.EdgeFeedName(name: string.from("*.cenote.ascending.dev"), challenge: Dns01))
+        let mut groups: List[runner.EdgeNameGroup] = list.new()
+        list.push(mut groups,
+            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
+        let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
+            groups: take groups)
+        let write_names = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(
+            mut tx, call_env) -> Result[(), runner.EdgeNamesError] {
+            certs.write_edge_names(mut tx, call_env.0, call_env.1)
+        })
+        commit(mut db, take write_names)
+        // With zero host DNS entries, both wildcards stay unmapped and report NoDnsProvider.
+        let empty_entries: List[String] = list.new()
+        let sync_empty = store.run(mut db, None, (store.copy_env(h), store.copy_env(empty_entries)),
+            fn(mut tx, call_env) -> Result[(Option[String], Option[certs.DeclarationRefusal]),
+            certs.Fault] {
+            certs.apply_host_dns(mut tx, call_env.0,
+                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
+            let z = match certs.zone_entry(tx, call_env.0, "*.boards.hirsel.figments.dev") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            let st = match certs.status_of(tx, call_env.0, "*.boards.hirsel.figments.dev", 0u64) {
+                Ok(Some(take v)) => take v,
+                _ => return Error(Store),
+            }
+            Ok((take z, clone(st.declaration)))
+        })
+        let (empty_zone, empty_decl) = commit(mut db, take sync_empty)
+        let missing_ok = match empty_decl {
+            Some(NoDnsProvider(n0)) => n0 == "*.boards.hirsel.figments.dev",
+            _ => false,
+        }
+        if empty_zone != None || !missing_ok {
+            fail("certs law: unconfigured DNS host must report NoDnsProvider")
+        }
+        // Single non-zone entry ("cloudflare-figments") populates DEFAULT_DNS_ZONE ("*")
+        // and clears NoDnsProvider for every wildcard name.
+        let single_entries: List[String] = [string.from("cloudflare-figments")]
+        let sync_single = store.run(mut db, None,
+            (store.copy_env(h), store.copy_env(single_entries)), fn(mut tx, call_env) -> Result[(
+            Option[String], Option[String], Option[certs.DeclarationRefusal]), certs.Fault] {
+            certs.apply_host_dns(mut tx, call_env.0,
+                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
+            let z1 = match certs.zone_entry(tx, call_env.0, "*.boards.hirsel.figments.dev") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            let z2 = match certs.zone_entry(tx, call_env.0, "*.cenote.ascending.dev") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            let st = match certs.status_of(tx, call_env.0, "*.boards.hirsel.figments.dev", 0u64) {
+                Ok(Some(take v)) => take v,
+                _ => return Error(Store),
+            }
+            Ok((take z1, take z2, clone(st.declaration)))
+        })
+        let (z1, z2, decl1) = commit(mut db, take sync_single)
+        let decl1_none = match decl1 {
+            None => true,
+            Some(_) => false,
+        }
+        if z1 != Some("cloudflare-figments") || z2 != Some("cloudflare-figments") || !decl1_none {
+            fail("certs law: single host.certs.dns entry did not auto-resolve wildcards")
+        }
+        // Explicit set_dns override beats DEFAULT_DNS_ZONE for its subtree.
+        let override_req = certs.SetDns(zone: "boards.hirsel.figments.dev", entry: Some("override"))
+        let set_override = store.run(mut db, None, (store.copy_env(h), store.copy_env(
+            override_req)), fn(mut tx, call_env) -> Result[(Option[String], Option[String]),
+            store.Error] {
+            certs.write_dns(mut tx, call_env.0, call_env.1)?
+            let a = certs.zone_entry(tx, call_env.0, "*.boards.hirsel.figments.dev")?
+            let b = certs.zone_entry(tx, call_env.0, "*.cenote.ascending.dev")?
+            Ok((take a, take b))
+        })
+        let (over_a, over_b) = commit(mut db, take set_override)
+        if over_a != Some("override") || over_b != Some("cloudflare-figments") {
+            fail("certs law: explicit set_dns override did not beat DEFAULT_DNS_ZONE")
+        }
+        // Multiple zone-named entries clear "*" and bind each zone without clobbering overrides.
+        let multi_zones: List[String] = [string.from("figments.dev"), string.from("ascending.dev")]
+        let sync_multi_zones = store.run(mut db, None,
+            (store.copy_env(h), store.copy_env(multi_zones)), fn(mut tx, call_env) -> Result[(
+            Option[String], Option[String], Option[String], Option[String]), certs.Fault] {
+            certs.apply_host_dns(mut tx, call_env.0,
+                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
+            let a = match certs.zone_entry(tx, call_env.0, "*.boards.hirsel.figments.dev") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            let b = match certs.zone_entry(tx, call_env.0, "*.other.figments.dev") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            let c0 = match certs.zone_entry(tx, call_env.0, "*.cenote.ascending.dev") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            let d0 = match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
+                Ok(take v) => take v,
+                Error(_) => return Error(Store),
+            }
+            Ok((take a, take b, take c0, take d0))
+        })
+        let (mz_a, mz_b, mz_c, mz_d) = commit(mut db, take sync_multi_zones)
+        if mz_a != Some("override") || mz_b != Some("figments.dev") || mz_c != Some(
+            "ascending.dev") || mz_d != None {
+            fail("certs law: multi-provider zone-named binding failed")
+        }
+        // Multiple non-zone entries leave "*" cleared so unmatched zones stay NoDnsProvider.
+        let multi_opaque: List[String] = [string.from("cf-a"), string.from("cf-b")]
+        let sync_multi_opaque = store.run(mut db, None,
+            (store.copy_env(h), store.copy_env(multi_opaque)), fn(mut tx, call_env) -> Result[
+            Option[String], certs.Fault] {
+            certs.apply_host_dns(mut tx, call_env.0,
+                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
+            match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
+                Ok(take v) => Ok(take v),
+                Error(_) => Error(Store),
+            }
+        })
+        if commit(mut db, take sync_multi_opaque) != None {
+            fail("certs law: multiple non-zone providers must not set DEFAULT_DNS_ZONE")
+        }
+        result.unwrap(store.close(take db))
+    }
+    // 2. End-to-end Place run: declare NAME with Dns01 and NO write_dns/set_dns row;
+    //    the single granted entry in Seed.dns ("cf") must auto-wire via sync_host_dns and
+    //    complete full DNS-01 issuance.
+    let dir = fresh_dir(d)
+    {
+        let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
+        let mut names: List[runner.EdgeFeedName] = list.new()
+        list.push(mut names, runner.EdgeFeedName(name: string.from(NAME), challenge: Dns01))
+        let mut groups: List[runner.EdgeNameGroup] = list.new()
+        list.push(mut groups,
+            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
+        let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
+            groups: take groups)
+        let made = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(mut tx,
+            call_env) -> Result[(), runner.EdgeNamesError] {
+            certs.write_edge_names(mut tx, call_env.0, call_env.1)
+        })
+        commit(mut db, take made)
+        result.unwrap(store.close(take db))
+    }
+    let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+    let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
+        4u64)
+    let mut model = ca(r, true, None)
+    model.dns01 = true
+    let mut zone = Dns(made: 0u64, records: list.new(), violation: None)
+    let place = start_place(tasks,
+        settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink))
+    let mut within = 20000u64
+    loop {
+        let Some(take arrived) = arrival_within(inbox, dns_inbox, c, within) else {
+            break
+        }
+        within = 500u64
+        match take arrived {
+            ToCa(take x) => {
+                model.published = holds_challenge(zone)
+                let replied = serve(mut model, x, r, host.mono_ns(c))
+                let _ = channel.send(x.reply, Replied(take replied))
+            },
+            ToDns(take x) => {
+                let replied = dns_serve(mut zone, x)
+                let _ = channel.send(x.reply, Replied(take replied))
+            },
+        }
+    }
+    stop_place(take place)
+    if let Some(what) = view model.violation {
+        fail(clone(what))
+    }
+    if let Some(what) = view zone.violation {
+        fail(clone(what))
+    }
+    if list.len(zone.records) != 0u64 {
+        fail("certs law: auto-wired DNS-01 left a TXT record behind")
+    }
+    if served(dir, c, r, tasks) == None {
+        fail(why(dir, c, r, tasks))
+    }
+    Ok(())
+}
