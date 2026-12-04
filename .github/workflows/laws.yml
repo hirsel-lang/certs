@@ -12,6 +12,16 @@ env:
   HIRSEL_JOBS: '2'
 
 jobs:
+  released-toolchain:
+    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+    with:
+      package-paths: |-
+        acme
+        certs
+        dns_cloudflare
+        dns_route53
+      package-allow: '{"acme":"Random,Secret","certs":"Dir,Net,Clock,Random,Stderr,Process,Tasks,Args,Secret,Telemetry","dns_cloudflare":"Secret","dns_route53":"Clock,Secret"}'
+
   laws:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -23,29 +33,7 @@ jobs:
         with:
           path: certs-source
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: hirsel-lang/hirsel
-          ref: da6aa7fba318d85b63dc27d979e9d5a2edebd3b0
-          path: toolchain-source
-          persist-credentials: false
-      - name: Build the pinned toolchain
-        working-directory: toolchain-source
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bubblewrap lld zstd
-          rustup toolchain install --no-self-update
-          cargo fetch --locked
-          python3 tools/buck2/prepare.py --local
-          outputs=$(.buck2/bin/buck2 build -j4 //:hirsel-toolchain-base //:place-starter-packages --show-full-output)
-          base=$(awk '$1 == "root//:hirsel-toolchain-base" {print $2}' <<< "$outputs")
-          packages=$(awk '$1 == "root//:place-starter-packages" {print $2}' <<< "$outputs")
-          test -f "$base" && test -d "$packages"
-          prefix="$RUNNER_TEMP/hirsel"
-          mkdir -p "$prefix"
-          tar -m -C "$prefix" -xf "$base"
-          cp "$packages/"*.hpkg "$prefix/core-packages/"
-          printf '%s\n' "$prefix" >> "$GITHUB_PATH"
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
       - name: Check and audit the workspace
         run: |
           hirsel fmt --check .
