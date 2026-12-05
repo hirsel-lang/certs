@@ -1,0 +1,507 @@
+// A consumer of `hirsel.ai/acme` and the `hirsel.ai/certs` carrier against a real ACME
+// server. `run.py` starts Pebble and pebble-challtestsrv, runs this once per case and checks
+// what it reports with oracles of its own: openssl, Pebble's order objects and a TLS
+// handshake against the TLS-ALPN-01 responder this program serves.
+//
+// Every ACME request is built by `acme.request`/`acme.step` and carried by `certs.carrier`:
+// real HTTPS, real JWS, Pebble's nonces (including its injected badNonce refusals) and its
+// Retry-After fields.
+const CARRIER_BYTES: u64 = 33554432u64
+
+const RESPONDER_BYTES: u64 = 16777216u64
+
+const WAIT_MS: u64 = 30000u64
+
+// The pause before a poll that carried no Retry-After.
+const POLL_MS: u64 = 250u64
+
+// How long the TLS-ALPN-01 responder waits for the oracle's handshake.
+const ORACLE_MS: u64 = 120000u64
+
+const CHAIN_MAX: u64 = 65536u64
+
+type Run {
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+    random: Random,
+    key: acme.Key,
+    ca: Sender[certs.Exchange],
+    directory: String,
+    management: u16,
+    alpn_port: u16,
+    out: Stdout,
+    report: String,
+    bad_nonces: u64,
+    responder: Option[Task[()]],
+    handshakes: Receiver[u64],
+    handshake_tx: Sender[u64]
+}
+
+type Carry: send {
+    line: certs.Line,
+    tasks: Tasks,
+    ca: Receiver[certs.Exchange],
+    dns: Receiver[certs.DnsExchange]
+}
+
+fn carry(take x: Carry) waits {
+    let Carry(line: take line, tasks: tasks, ca: take ca, dns: take dns) = take x
+    certs.carrier(take line, tasks, take ca, take dns)
+}
+
+fn arg(a: Args, i: u64) -> String {
+    let Some(value) = args.get(a, i) else {
+        fail("missing argument")
+    }
+    string.from(value)
+}
+
+fn port(a: Args, i: u64) -> u16 {
+    let Ok(n) = int.parse_uint(arg(a, i), 10) else {
+        fail("bad port")
+    }
+    let narrowed: Option[u16] = int.try_narrow(n)
+    let Some(p) = narrowed else {
+        fail("bad port")
+    }
+    p
+}
+
+fn note(mut r: Run, text: String) {
+    string.push(mut r.report, text)
+    string.push_char(mut r.report, '\n')
+}
+
+fn step_name(s: acme.NextStep) -> String {
+    match s {
+        GetDirectory => "GetDirectory",
+        GetNonce => "GetNonce",
+        NewAccount => "NewAccount",
+        FindAccount => "FindAccount",
+        NewOrder => "NewOrder",
+        ReadAuthorization => "ReadAuthorization",
+        MarkReady => "MarkReady",
+        ReadChallenge => "ReadChallenge",
+        Finalize => "Finalize",
+        ReadOrder => "ReadOrder",
+        Download => "Download",
+        Issued => "Issued",
+        Dead => "Dead",
+    }
+}
+
+// One request through the carrier. A request that was not answered ends the case: nothing
+// on this path loses requests, so Unsent and Doubt are failures here.
+fn exchange(r: Run, step: Option[acme.NextStep], req: acme.Request) -> Result[acme.Response,
+    String] waits {
+    let (tx, rx): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(1u64)
+    let verb: certs.Verb = match req.method {
+        Get => Fetch,
+        Head => Probe,
+        Post => Submit,
+    }
+    let x = certs.Exchange(step: step, id: list.new(), lookup: false, verb: verb,
+        url: clone(req.url), body: clone(req.body), reply: take tx)
+    if let Error(_) = channel.send(r.ca, take x) {
+        return Error(string.from("carrier closed"))
+    }
+    match channel.receive(rx) {
+        Ok(Replied(take reply)) => {
+            let certs.Reply(status: status, nonce: take nonce, location: take location,
+                retry_after_ms: retry, body: take body) = take reply
+            Ok(acme.Response(status: status, nonce: take nonce, location: take location,
+                retry_after_ms: retry, body: take body))
+        },
+        Ok(Unsent) => Error(string.from("unsent")),
+        Ok(Doubt) => Error(string.from("doubt")),
+        Error(_) => Error(string.from("carrier closed")),
+    }
+}
+
+// A JSON POST to pebble-challtestsrv's management port: how this caller publishes the
+// HTTP-01 and DNS-01 proofs it is given.
+fn manage(r: Run, path: String, body: String) -> Result[(), String] waits {
+    let deadline = clock.deadline_after_ms(host.mono_ns(r.c), WAIT_MS)
+    let mut headers: List[std.http_client.Header] = list.new()
+    list.push(mut headers, std.http_client.Header(name: "Content-Type",
+        value: Public(string.into_bytes(string.from("application/json")))))
+    let mut segments: List[std.http_client.Segment] = list.new()
+    list.push(mut segments, Plain(string.into_bytes(string.from(body))))
+    let req = std.http_client.Request(method: string.from("POST"), target: string.from(path),
+        headers: take headers, body: Segments(take segments))
+    let mut authority = string.from("127.0.0.1:")
+    string.push_u64(mut authority, int.widen(r.management))
+    let Ok(take dialed) = std.http_client.dial(r.n, std.net.localhost(r.management), authority, r.c,
+        req, deadline) else {
+        return Error(string.from("challtestsrv unreachable"))
+    }
+    let mut conn = take dialed
+    if let Error(_) = std.http_client.finish_request(mut conn, 65536u64) {
+        return Error(string.from("challtestsrv no reply"))
+    }
+    let status = std.http_client.status(std.http_client.head(conn))
+    std.http_client.close(take conn)
+    if status != 200u16 {
+        let mut text = string.from("challtestsrv status ")
+        string.push_u64(mut text, int.widen(status))
+        return Error(take text)
+    }
+    Ok(())
+}
+
+type Responder: send {
+    n: Net,
+    c: Clock,
+    listener: Listener,
+    name: String,
+    chain: List[Bytes],
+    key: Secret,
+    seen: Sender[u64]
+}
+
+// Serves the TLS-ALPN-01 challenge certificate (RFC 8737 section 3) to every handshake
+// that names the identifier and offers acme-tls/1, until cancelled.
+fn respond(take x: Responder) waits {
+    let Responder(n: _, c: _, listener: take opened, name: take name, chain: take chain,
+        key: take key, seen: take seen) = take x
+    let mut listener = take opened
+    let mut count = 0u64
+    loop {
+        let Ok((socket, _)) = host.accept(mut listener, Never) else {
+            return
+        }
+        let Ok(take hello) = tls.hello(take socket, Never) else {
+            continue
+        }
+        if string.from(tls.server_name(hello)) != name {
+            continue
+        }
+        let mut alpn: List[String] = list.new()
+        list.push(mut alpn, string.from("acme-tls/1"))
+        if let Ok((take read_half, take write_half, _)) = tls.accept(take hello, chain, key, alpn,
+            Never) {
+            count += 1u64
+            let _ = channel.try_send(seen, count)
+            drop(take read_half)
+            drop(take write_half)
+        }
+    }
+}
+
+fn start_responder(mut r: Run, name: String, digest: Bytes) -> Result[(), String] waits {
+    let mut public: Bytes = list.with_capacity(65u64)
+    let Ok(key) = secret.sign_key(P256, r.random, "tls_serve sign(p256)", mut public) else {
+        return Error(string.from("responder key"))
+    }
+    // X.509 times are whole seconds.
+    let now = host.wall_ms(r.c) / 1000u64 * 1000u64
+    let Some(before) = std.time.from_unix_ms(int.saturating_sub(now, 3600000u64)) else {
+        return Error(string.from("clock"))
+    }
+    let Some(after) = std.time.from_unix_ms(int.saturating_add(now, 86400000u64)) else {
+        return Error(string.from("clock"))
+    }
+    let mut der: Bytes = list.new()
+    if let Error(_) = std.x509_build.acme_tls_alpn_p256(mut der, key, r.random, public, 1u64, name,
+        digest, before, after) {
+        return Error(string.from("challenge certificate"))
+    }
+    let Ok((take listener, _)) = host.listen(r.n, std.net.localhost(r.alpn_port), 8u16) else {
+        return Error(string.from("responder listen"))
+    }
+    let mut chain: List[Bytes] = list.new()
+    list.push(mut chain, take der)
+    let responder = task.spawn(r.tasks, bytes RESPONDER_BYTES, Responder(n: r.n, c: r.c,
+        listener: take listener, name: string.from(name), chain: take chain, key: take key,
+        seen: channel.sender(r.handshake_tx)), respond)
+    r.responder = Some(take responder)
+    // The oracle's handshake comes first, while the challenge is still pending: run.py
+    // waits for this line, runs `openssl s_client -alpn acme-tls/1` and keeps what it saw.
+    let mut ready = string.from("alpn-ready ")
+    string.push(mut ready, name)
+    string.push_char(mut ready, '\n')
+    let _ = stdout.write(r.out, ready)
+    let until = At(r.c, clock.deadline_after_ms(host.mono_ns(r.c), ORACLE_MS))
+    match channel.receive_until(r.handshakes, until) {
+        Ok(_) => Ok(()),
+        Error(_) => Error(string.from("no oracle handshake")),
+    }
+}
+
+fn publish(mut r: Run, proof: acme.Proof) -> Result[(), String] waits {
+    match proof {
+        HttpToken(token: token, key_authorization: text) => {
+            let mut body = string.from("{\"token\":\"")
+            string.push(mut body, token)
+            string.push(mut body, "\",\"content\":\"")
+            string.push(mut body, text)
+            string.push(mut body, "\"}")
+            note(mut r, "proof http-01")
+            manage(r, "/add-http01", body)
+        },
+        DnsRecord(name: name, value: value) => {
+            let mut body = string.from("{\"host\":\"")
+            string.push(mut body, name)
+            if !std.string.ends_with(name, ".") {
+                string.push(mut body, ".")
+            }
+            string.push(mut body, "\",\"value\":\"")
+            string.push(mut body, value)
+            string.push(mut body, "\"}")
+            note(mut r, "proof dns-01")
+            manage(r, "/set-txt", body)
+        },
+        AlpnDigest(name: name, digest: digest) => {
+            note(mut r, "proof tls-alpn-01")
+            start_responder(mut r, name, digest)
+        },
+    }
+}
+
+fn failure_text(f: acme.Failure) -> String {
+    let mut text = string.new()
+    match f {
+        Rejected(p) => {
+            string.push(mut text, "rejected ")
+            string.push(mut text, p.kind)
+            string.push(mut text, " ")
+            string.push(mut text, p.detail)
+        },
+        Validation(_) => string.push(mut text, "validation"),
+        OrderInvalid(_) => string.push(mut text, "order-invalid"),
+        Unoffered => string.push(mut text, "unoffered"),
+        ProfileUnavailable(_) => string.push(mut text, "profile-unavailable"),
+    }
+    take text
+}
+
+fn error_text(e: acme.Error) -> String {
+    match e {
+        Malformed(_) => string.from("malformed"),
+        Jws(_) => string.from("jws"),
+        BadKey => string.from("bad-key"),
+        Finished => string.from("finished"),
+    }
+}
+
+// Drives one order from its first request to its chain. Before the request that tells the
+// CA a challenge is ready, the proof is published (acme README, "The step contract").
+fn drive(mut r: Run, take order: acme.Order) -> Result[(Bytes, acme.Endpoints), String] waits {
+    let mut o = take order
+    let mut req = acme.request(o, r.key, r.random) ?=> |e| error_text(e)
+    let mut published = false
+    loop {
+        let at = acme.at(o)
+        if at == MarkReady && !published {
+            if let Some(proof) = acme.pending_proof(o) {
+                publish(mut r, clone(proof))?
+                published = true
+            }
+        }
+        let reply = exchange(r, Some(at), req)?
+        if reply.status == 400u16 {
+            if let Some(text) = string.view_utf8(reply.body) {
+                if std.string.contains(string.from(text), "urn:ietf:params:acme:error:badNonce") {
+                    r.bad_nonces += 1u64
+                }
+            }
+        }
+        let (take after, take next) = acme.step(take o, r.key, r.random,
+            take reply) ?=> |e| error_text(e)
+        o = take after
+        match take next {
+            Send(take wanted, wait) => {
+                match wait {
+                    Some(ms) => {
+                        let mut line = string.from("wait ")
+                        string.push(mut line, step_name(at))
+                        string.push_char(mut line, ' ')
+                        string.push_u64(mut line, ms)
+                        note(mut r, line)
+                        clock.sleep_ns(r.c, int.saturating_mul(ms, 1000000u64))
+                    },
+                    None => {
+                        let polling = acme.at(o)
+                        if at == polling && (polling == ReadAuthorization || polling == ReadOrder ||
+                            polling == ReadChallenge) {
+                            clock.sleep_ns(r.c, int.saturating_mul(POLL_MS, 1000000u64))
+                        }
+                    },
+                }
+                req = take wanted
+            },
+            Issued(take chain, take endpoints) => return Ok((take chain, take endpoints)),
+            Failed(failure) => return Error(failure_text(failure)),
+        }
+    }
+}
+
+fn challenge_of(text: String) -> acme.Challenge {
+    if text == "http" {
+        Http01
+    } else if text == "dns" {
+        Dns01
+    } else if text == "alpn" {
+        TlsAlpn01
+    } else {
+        fail("challenge is http, dns or alpn")
+    }
+}
+
+// The leaf of a PEM chain, as DER.
+fn leaf_of(chain: Bytes) -> Option[Bytes] {
+    let mut reader = std.pem.reader(clone(chain))
+    match std.pem.next(mut reader, CHAIN_MAX) {
+        Ok(Some(take block)) => {
+            let std.pem.Block(label: _, der: take der) = take block
+            Some(take der)
+        },
+        _ => None,
+    }
+}
+
+// The renewal information for the certificate `id` names, read through the carrier.
+fn renewal_info(mut r: Run, id: String) -> Result[(), String] waits {
+    let directory = exchange(r, None, acme.directory_request(r.directory))?
+    let endpoints = acme.endpoints(take directory) ?=> |e| error_text(e)
+    let Some(req) = acme.renewal_request(endpoints, id) else {
+        return Error(string.from("no renewalInfo in the directory"))
+    }
+    let reply = exchange(r, None, req)?
+    let window = acme.renewal_window(take reply) ?=> |e| error_text(e)
+    let mut line = string.from("ari ")
+    string.push_u64(mut line, window.start_ms)
+    string.push_char(mut line, ' ')
+    string.push_u64(mut line, window.end_ms)
+    note(mut r, line)
+    Ok(())
+}
+
+fn run_case(mut r: Run, case_name: String, mode: String, name: String, challenge: acme.Challenge,
+    prior: String, outputs: Dir) -> Result[(), String] waits {
+    let mut replaces: Option[String] = None
+    if mode == "renew" {
+        let mut bundle: Bytes = list.new()
+        let mut path = string.from(prior)
+        string.push(mut path, ".chain.pem")
+        if let Error(_) = std.file.read_bounded(outputs, mut bundle, path, CHAIN_MAX) {
+            return Error(string.from("no prior chain"))
+        }
+        let Some(leaf) = leaf_of(bundle) else {
+            return Error(string.from("prior chain has no certificate"))
+        }
+        let Some(id) = acme.certificate_id(leaf) else {
+            return Error(string.from("no certificate id"))
+        }
+        let mut line = string.from("replaces ")
+        string.push(mut line, id)
+        note(mut r, line)
+        renewal_info(mut r, id)?
+        replaces = Some(take id)
+    } else if mode != "issue" {
+        fail("mode is issue or renew")
+    }
+    let mut names: List[String] = list.new()
+    list.push(mut names, string.from(name))
+    let Ok(subject) = acme.dns_names(take names, challenge, None) else {
+        return Error(string.from("bad name"))
+    }
+    let mut public: Bytes = list.with_capacity(65u64)
+    let Ok(key) = secret.sign_key(P256, r.random, "tls_serve sign(p256)", mut public) else {
+        return Error(string.from("certificate key"))
+    }
+    let mut csr: Bytes = list.new()
+    if let Error(_) = std.x509_build.csr_p256(mut csr, key, r.random, public, acme.sans(subject)) {
+        return Error(string.from("csr"))
+    }
+    let account = acme.Account(directory: clone(r.directory), contact: list.new(),
+        terms_agreed: true, url: None)
+    let order = acme.order(take account, take subject, take csr, take replaces)
+    let (chain, _) = drive(mut r, take order)?
+    let mut path = string.from(case_name)
+    string.push(mut path, ".chain.pem")
+    if let Error(_) = std.file.write(outputs, path, chain) {
+        return Error(string.from("write chain"))
+    }
+    Ok(())
+}
+
+/// Arguments: case, mode (issue | renew), DNS name, challenge (http | dns | alpn),
+/// directory URL, challtestsrv management port, TLS-ALPN-01 port, and for renew the case
+/// whose chain is renewed. Writes `<case>.report` and `<case>.chain.pem` to `outputs`.
+pub fn main(n: Net, c: Clock, tasks: Tasks, random: Random, account: Secret, a: Args, inputs: Dir,
+    outputs: Dir, out: Stdout) -> Result[(), Exit] waits {
+    let case_name = arg(a, 0)
+    let mode = arg(a, 1)
+    let name = arg(a, 2)
+    let challenge = challenge_of(arg(a, 3))
+    let directory = arg(a, 4)
+    let management = port(a, 5)
+    let alpn_port = port(a, 6)
+    let prior = if args.len(a) > 7 {
+        arg(a, 7)
+    } else {
+        string.new()
+    }
+    let mut public: Bytes = list.with_capacity(65u64)
+    if let Error(_) = secret.public_key(account, P256, mut public) {
+        return Error(Exit(status: 2))
+    }
+    let mut roots: Bytes = list.new()
+    if let Error(_) = std.file.read_bounded(inputs, mut roots, "ca.pem", 65536) {
+        return Error(Exit(status: 2))
+    }
+    let line = certs.Line(net: n, clock: c, trust: Roots(take roots), wait_ms: WAIT_MS)
+    let (ca_tx, ca_rx): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
+    let (dns_tx, dns_rx): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
+        1u64)
+    drop(take dns_tx)
+    let carrier = task.spawn(tasks, bytes CARRIER_BYTES,
+        Carry(line: take line, tasks: tasks, ca: take ca_rx, dns: take dns_rx), carry)
+    let (seen_tx, seen_rx): (Sender[u64], Receiver[u64]) = channel.new(64u64)
+    let mut report = string.from("case ")
+    string.push(mut report, case_name)
+    string.push_char(mut report, '\n')
+    let mut r = Run(n: n, c: c, tasks: tasks, random: random,
+        key: acme.Key(secret: secret.share(account), public: take public), ca: take ca_tx,
+        directory: take directory, management: management, alpn_port: alpn_port, out: out,
+        report: take report, bad_nonces: 0u64, responder: None, handshakes: take seen_rx,
+        handshake_tx: take seen_tx)
+    let outcome = run_case(mut r, case_name, mode, name, challenge, prior, outputs)
+    let mut tail = string.from("badnonce ")
+    string.push_u64(mut tail, r.bad_nonces)
+    note(mut r, tail)
+    let mut handshakes = 0u64
+    loop {
+        match channel.try_receive(r.handshakes) {
+            Ok(_) => {
+                handshakes += 1u64
+            },
+            Error(_) => break,
+        }
+    }
+    let mut seen = string.from("alpn-handshakes ")
+    string.push_u64(mut seen, handshakes)
+    note(mut r, seen)
+    match view outcome {
+        Ok(()) => note(mut r, "outcome issued"),
+        Error(text) => {
+            let mut failed = string.from("outcome failed ")
+            string.push(mut failed, text)
+            note(mut r, failed)
+        },
+    }
+    let mut path = string.from(case_name)
+    string.push(mut path, ".report")
+    let Run(responder: take responder, ca: take ca, report: take written, ..) = take r
+    let _ = std.file.write(outputs, path, string.into_bytes(take written))
+    if let Some(take running) = take responder {
+        let mut h = take running
+        task.cancel(mut h)
+        let _ = task.join(take h)
+    }
+    drop(take ca)
+    let _ = task.join(take carrier)
+    Ok(())
+}

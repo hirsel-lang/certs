@@ -77,6 +77,13 @@ pkg_v1.Lock(
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
         )),
+        ("local/certs_interop@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tests/interop",
+            ),
+            edges: ["hirsel.ai/acme@1", "hirsel.ai/certs@1", "std@1"],
+        )),
         ("runner@1", LockRow(
             kind: Toolchain,
             edges: ["hirsel.ai/h2@4", "hirsel.ai/h3@1", "hirsel.ai/quic@1", "hirsel.ai/s3@1", "std@1", "store@1"],

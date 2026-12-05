@@ -1,0 +1,34 @@
+name: Pebble interop
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - acme/**
+      - certs/carrier.hirsel
+      - certs/certs.hirsel
+      - certs/hirsel.hcfg
+      - tests/interop/**
+      - hirsel.hcfg
+      - hirsel.lock
+      - .github/workflows/interop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
+      - name: Fetch the workspace
+        run: hirsel fetch . --locked
+      - name: Issue, renew and read ARI against Pebble
+        run: |
+          python3 tests/interop/run.py --hirsel "$(command -v hirsel)" \
+            --work "$RUNNER_TEMP/interop" --cache "$RUNNER_TEMP/pebble"
