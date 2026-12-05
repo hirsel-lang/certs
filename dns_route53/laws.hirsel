@@ -31,7 +31,8 @@ fn contains(body: Bytes, expected: String) -> bool {
 }
 
 /// Removing one address replaces the exact set transactionally and preserves its other
-/// address. Route 53's INSYNC status is required before the operation completes.
+/// address. The call ends with the accepted change id, and `sync` waits on that id
+/// through PENDING until Route 53 reports it INSYNC.
 @test
 fn address_records(clock: Clock) -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "kdf"))
@@ -96,16 +97,41 @@ fn address_records(clock: Clock) -> Result[(), ()] {
             "<Action>CREATE</Action>") || !contains(replacement_body, replacement) {
             fail("Route 53 did not atomically preserve the other address")
         }
-        let pending = dns_route53.step(take dropped, 200u16,
+        let accepted = dns_route53.step(take dropped, 200u16,
             b"<ChangeResourceRecordSetsResponse><ChangeInfo><Id>/change/C123</Id><Status>PENDING</Status></ChangeInfo></ChangeResourceRecordSetsResponse>")
-        let _ = request(p, pending, clock, "GET",
+        let Accepted(id) = dns_route53.next(p, accepted, clock) else {
+            fail("Route 53 did not end the withdrawal with its accepted change id")
+        }
+        if id != "C123" {
+            fail("Route 53 returned another change id than the one it accepted")
+        }
+        // GetChange answers PENDING until the change is INSYNC (ChangeInfo, Status).
+        let polled = dns_route53.sync(p, id)
+        let _ = request(p, polled, clock, "GET",
             "https://route53.amazonaws.com/2013-04-01/change/C123")
-        let done = dns_route53.step(take pending, 200u16,
-            b"<GetChangeResponse><ChangeInfo><Status>INSYNC</Status></ChangeInfo></GetChangeResponse>")
-        if let Done(false) = dns_route53.next(p, done, clock) {
+        let still = dns_route53.step(take polled, 200u16,
+            b"<GetChangeResponse><ChangeInfo><Id>/change/C123</Id><Status>PENDING</Status></ChangeInfo></GetChangeResponse>")
+        let Send(again, wait_ms) = dns_route53.next(p, still, clock) else {
+            fail("Route 53 ended the wait on a PENDING change")
+        }
+        if again.url != "https://route53.amazonaws.com/2013-04-01/change/C123" || wait_ms != 20u64 {
+            fail("Route 53 did not poll the same change after poll_ms")
+        }
+        let done = dns_route53.step(take still, 200u16,
+            b"<GetChangeResponse><ChangeInfo><Id>/change/C123</Id><Status>INSYNC</Status></ChangeInfo></GetChangeResponse>")
+        if let Done(true) = dns_route53.next(p, done, clock) {
             ()
         } else {
-            fail("Route 53 did not settle the withdrawal")
+            fail("Route 53 did not end the wait once the change was INSYNC")
+        }
+    }
+    // A change id read back from storage goes into the request path: anything but a
+    // Route 53 id is refused before a request exists.
+    for forged in ["", "../hostedzone/Z123EXAMPLE", "C123?x=1", "/change/C123"] {
+        if let Failed(UnknownChange) = dns_route53.next(p, dns_route53.sync(p, forged), clock) {
+            ()
+        } else {
+            fail("a forged change id produced a provider request")
         }
     }
     Ok(())

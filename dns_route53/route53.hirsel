@@ -5,7 +5,8 @@
 // each request. README.md states the contract.
 /// What the call does. Present leaves the value in the name's TXT set and returns once
 /// Route 53 reports the change INSYNC. Clear removes the value and keeps any other value
-/// of the set. Lookup only reads.
+/// of the set. Lookup only reads. An address call ends when Route 53 accepts its change,
+/// with the change id that `sync` resumes.
 pub type Op: codec + key + send = Present | Clear | Lookup
 
 /// A service-mode RFC 9460 HTTPS record with an optional ALPN SvcParam.
@@ -185,6 +186,7 @@ pub type Error: codec + send =
     | OutsideZone
     | InvalidHttps
     | UnsupportedSet
+    | UnknownChange
 
 /// The granted provider entry. The credential is the operator's grant: an access key id
 /// with its secret access key as a Secret sealed for "kdf" and the session token, or "".
@@ -221,6 +223,7 @@ type Phase: codec + send =
     Read
     | Write(Action, List[String], u32, List[String])
     | Sync(String, u64)
+    | Accepted(String)
     | Finished(bool)
     | Broken(Error)
 
@@ -236,8 +239,13 @@ pub opaque type Call: send {
 }
 
 /// What the caller does next: send the request after `wait_ms`, or stop. Done carries
-/// whether the value is in the name's TXT set.
-pub type Next: send = Send(std.http_client.Fetch, u64) | Done(bool) | Failed(Error)
+/// whether the value is in the name's TXT set. Accepted carries the id of an address
+/// change Route 53 accepted, which may still be PENDING.
+pub type Next: send =
+    Send(std.http_client.Fetch, u64)
+    | Done(bool)
+    | Accepted(String)
+    | Failed(Error)
 
 pub fn call(p: Provider, op: Op, name: String, value: String) -> Call {
     let mut absolute = string.from(name)
@@ -289,6 +297,21 @@ pub fn address(p: Provider, zone: AddressZone, op: Op, name: String, ip: Ip) -> 
         made.phase = Broken(OutsideZone)
     }
     made.record = Addr(ip)
+    take made
+}
+
+/// Waits for the accepted change `id` (`Accepted`'s value) until GetChange reports it
+/// INSYNC, then ends `Done(true)`. An id that is not a Route 53 change id is
+/// `UnknownChange`, and nothing is sent.
+pub fn sync(p: Provider, id: String) -> Call {
+    let mut made = call(p, Lookup, "", "")
+    made.phase = if id_token(id) {
+        let mut path = string.from("/change/")
+        string.push(mut path, id)
+        Sync(take path, 0u64)
+    } else {
+        Broken(UnknownChange)
+    }
     take made
 }
 
@@ -460,6 +483,7 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
     }
     let made = match view c.phase {
         Finished(present) => return Done(present),
+        Accepted(id) => return Accepted(clone(id)),
         Broken(e) => return Failed(clone(e)),
         Read => {
             // ListResourceRecordSets from (name, TXT): the first set returned is this one
@@ -652,16 +676,22 @@ pub fn step(take c: Call, status: u16, take body: Bytes) -> Call {
             Some(take set) => change(out, set),
         },
         Write(..) => match element(s, "Id", 0u64, string.byte_len(s)) {
-            Some((take id, _)) if change_id(id) => if out.op == Present || guarded(out.record) {
-                Sync(take id, 0u64)
-            } else {
-                Finished(false)
+            Some((take id, _)) if change_id(id) => match out.record {
+                Addr(_) => match std.string.strip_prefix(id, "/change/") {
+                    Some(bare) => Accepted(string.from(bare)),
+                    None => Broken(Unreadable),
+                },
+                _ => if out.op == Present || guarded(out.record) {
+                    Sync(take id, 0u64)
+                } else {
+                    Finished(false)
+                },
             },
             _ => Broken(Unreadable),
         },
         Sync(id, _) => match element(s, "Status", 0u64, string.byte_len(s)) {
             Some((status_text, _)) => if status_text == "INSYNC" {
-                Finished(out.op == Present)
+                Finished(out.op != Clear)
             } else if status_text == "PENDING" {
                 Sync(clone(id), out.poll_ms)
             } else {
@@ -669,6 +699,7 @@ pub fn step(take c: Call, status: u16, take body: Bytes) -> Call {
             },
             None => Broken(Unreadable),
         },
+        Accepted(id) => Accepted(clone(id)),
         Finished(x) => Finished(x),
         Broken(e) => Broken(clone(e)),
     }

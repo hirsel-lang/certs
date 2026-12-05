@@ -111,7 +111,7 @@ fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] waits {
         }
         let changed = drive(g.provider, op, a.name, Https(clone(zone)), txt_until(p))
         return Ok(match changed {
-            Ok(found) => found == a.publish,
+            Ok(driven) => found_after(driven) == a.publish,
             Error(_) => false,
         })
     }
