@@ -278,11 +278,15 @@ fn list_route53(held: bool) -> Exchange {
 }
 
 fn route53(c: Clock) -> certs.DnsApi {
+    route53_polling(0u64)
+}
+
+fn route53_polling(poll_ms: u64) -> certs.DnsApi {
     let root = result.unwrap(
         secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
     Route53(dns_route53.Provider(hosted_zone: "Z1D633PJN98FT9", credentials: std.cred.Credentials(
         access_key_id: "AKIDEXAMPLE", secret: take root, session_token: "",
-        expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: 0u64))
+        expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: poll_ms))
 }
 
 // ---- Cloudflare ----
@@ -451,5 +455,459 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     list.push(mut others, list_cloudflare_of(OTHER))
     expect(play(tasks, c, cloudflare(), Lookup, take others, "cloudflare lookup"), Done(false),
         "cloudflare lookup of a name holding another value")
+    Ok(())
+}
+
+// ---- address changes and their propagation ----
+// A Route 53 hosted zone holding the A set of one name. It answers ListResourceRecordSets,
+// applies a ChangeResourceRecordSets batch atomically and visibly to the next read, and
+// answers GetChange PENDING until the change is INSYNC, as the API reference documents
+// ChangeInfo. A held change stays PENDING until the law releases it. The zone records
+// every change it issues and every GetChange answer, so the laws read the provider's
+// history, not the caller's.
+const EDGE: String = "edge.example.org"
+
+const EDGE_LIST: String =
+    "https://route53.amazonaws.com/2013-04-01/hostedzone/Z1D633PJN98FT9/rrset?maxitems=1&name=edge.example.org.&type=A"
+
+const GET_CHANGE: String = "https://route53.amazonaws.com/2013-04-01/change/CZ"
+
+type ZoneEvent: send = Issued(u64) | Answered(u64, bool)
+
+type ZoneCommand: send = Hold | Release
+
+type Zone: send {
+    from: Receiver[certs.DnsExchange],
+    commands: Receiver[ZoneCommand],
+    events: Sender[ZoneEvent]
+}
+
+type ZoneChange {
+    held: bool,
+    insync: bool
+}
+
+fn between(text: String, open: String, close: String, from: u64, end: u64) -> Option[(String,
+    u64)] {
+    let start = std.string.find(text, from, open)? + string.byte_len(open)
+    let stop = std.string.find(text, start, close)?
+    if stop > end {
+        return None
+    }
+    Some((string.from(string.slice(text, start, stop)), stop + string.byte_len(close)))
+}
+
+fn holds_ip(set: List[Ip], ip: Ip) -> bool {
+    for have in set {
+        if have == ip {
+            return true
+        }
+    }
+    false
+}
+
+fn same_set(a: List[Ip], b: List[Ip]) -> bool {
+    if list.len(a) != list.len(b) {
+        return false
+    }
+    for ip in a {
+        if !holds_ip(b, ip) {
+            return false
+        }
+    }
+    true
+}
+
+fn edge_listing(set: List[Ip]) -> String {
+    let mut body = string.from("<ListResourceRecordSetsResponse><ResourceRecordSets>")
+    if list.len(set) != 0u64 {
+        string.push(mut body,
+            "<ResourceRecordSet><Name>edge.example.org.</Name><Type>A</Type><TTL>60</TTL><ResourceRecords>")
+        for ip in set {
+            string.push(mut body, "<ResourceRecord><Value>")
+            std.net.push_ip(mut body, ip)
+            string.push(mut body, "</Value></ResourceRecord>")
+        }
+        string.push(mut body, "</ResourceRecords></ResourceRecordSet>")
+    }
+    string.push(mut body, "</ResourceRecordSets></ListResourceRecordSetsResponse>")
+    body
+}
+
+// One ChangeBatch, atomically: DELETE must name the live set exactly and CREATE needs an
+// absent set, so a batch built from a stale read is refused.
+fn apply_batch(set: List[Ip], text: String) -> List[Ip] {
+    let mut next: List[Ip] = clone(set)
+    let mut at = 0u64
+    while let Some(start) = std.string.find(text, at, "<Change>") {
+        let Some(stop) = std.string.find(text, start, "</Change>") else {
+            fail("dns law: an unterminated Route 53 change")
+        }
+        let Some((action, _)) = between(text, "<Action>", "</Action>", start, stop) else {
+            fail("dns law: a Route 53 change without an action")
+        }
+        let Some((kind, _)) = between(text, "<Type>", "</Type>", start, stop) else {
+            fail("dns law: a Route 53 change without a type")
+        }
+        if kind != "A" {
+            fail("dns law: a change of a record type other than A")
+        }
+        let mut values: List[Ip] = list.new()
+        let mut from = start
+        while let Some((value, after)) = between(text, "<Value>", "</Value>", from, stop) {
+            let Ok(ip) = std.net.parse_ip(value) else {
+                fail("dns law: a value that is not an address")
+            }
+            list.push(mut values, ip)
+            from = after
+        }
+        if action == "DELETE" {
+            if !same_set(next, values) {
+                fail("dns law: a DELETE of a record set that is not the live one")
+            }
+            next = list.new()
+        } else if action == "CREATE" {
+            if list.len(next) != 0u64 {
+                fail("dns law: a CREATE over a live record set")
+            }
+            next = take values
+        } else {
+            fail("dns law: a Route 53 action other than DELETE and CREATE")
+        }
+        at = stop
+    }
+    next
+}
+
+fn zone_reply(reply: Sender[certs.Carried], take body: String) waits {
+    let _ = channel.send(reply, Replied(certs.Reply(status: 200u16, nonce: None, location: None,
+        retry_after_ms: None, body: string.into_bytes(take body))))
+}
+
+fn change_info_of(mut body: String, id: u64, insync: bool) {
+    string.push(mut body, "<ChangeInfo><Id>/change/CZ")
+    string.push_u64(mut body, id)
+    string.push(mut body, if insync {
+        "</Id><Status>INSYNC</Status></ChangeInfo>"
+    } else {
+        "</Id><Status>PENDING</Status></ChangeInfo>"
+    })
+}
+
+fn run_zone(take zone: Zone) waits {
+    let mut set: List[Ip] = list.new()
+    let mut changes: List[ZoneChange] = list.new()
+    let mut holding = false
+    while let Ok(take x) = channel.receive(zone.from) {
+        while let Ok(command) = channel.try_receive(zone.commands) {
+            match command {
+                Hold => {
+                    holding = true
+                },
+                Release => {
+                    for i in 0u64 .. list.len(changes) {
+                        changes[i].held = false
+                    }
+                    holding = false
+                },
+            }
+        }
+        let request = view x.request
+        if request.method == "GET" && request.url == EDGE_LIST {
+            zone_reply(x.reply, edge_listing(set))
+        } else if request.method == "POST" && request.url == ZONE_POST {
+            let Plain(payload) = view request.body[0u64] else {
+                fail("dns law: a Route 53 change without a batch")
+            }
+            let Some(text) = string.view_utf8(payload) else {
+                fail("dns law: a change batch that is not text")
+            }
+            set = apply_batch(set, string.from(text))
+            list.push(mut changes, ZoneChange(held: holding, insync: false))
+            let id = list.len(changes)
+            let _ = channel.send(zone.events, Issued(id))
+            let mut body = string.from("<ChangeResourceRecordSetsResponse>")
+            change_info_of(mut body, id, false)
+            string.push(mut body, "</ChangeResourceRecordSetsResponse>")
+            zone_reply(x.reply, take body)
+        } else if request.method == "GET" && std.string.starts_with(request.url, GET_CHANGE) {
+            let Some(digits) = std.string.strip_prefix(request.url, GET_CHANGE) else {
+                fail("unreachable")
+            }
+            let Ok(id) = int.parse_uint(string.from(digits), 10u32) else {
+                fail("dns law: GetChange of a change the zone never issued")
+            }
+            if id == 0u64 || id > list.len(changes) {
+                fail("dns law: GetChange of a change the zone never issued")
+            }
+            let i = id - 1u64
+            if !changes[i].held {
+                changes[i].insync = true
+            }
+            let _ = channel.send(zone.events, Answered(id, changes[i].insync))
+            let mut body = string.from("<GetChangeResponse>")
+            change_info_of(mut body, id, changes[i].insync)
+            string.push(mut body, "</GetChangeResponse>")
+            zone_reply(x.reply, take body)
+        } else {
+            fail("dns law: an unexpected Route 53 operation")
+        }
+    }
+}
+
+type Harness {
+    zone: Task[()],
+    to: Sender[certs.DnsExchange],
+    commands: Sender[ZoneCommand],
+    seen: Receiver[ZoneEvent]
+}
+
+fn start_zone(tasks: Tasks) -> Harness {
+    let (to, from): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+    let (commands, orders): (Sender[ZoneCommand], Receiver[ZoneCommand]) = channel.new(4u64)
+    let (events, seen): (Sender[ZoneEvent], Receiver[ZoneEvent]) = channel.new(4096u64)
+    let zone = task.spawn(tasks, bytes 1048576u64,
+        Zone(from: take from, commands: take orders, events: take events), run_zone)
+    Harness(zone: take zone, to: take to, commands: take commands, seen: take seen)
+}
+
+fn edge_provider(h: Harness, c: Clock) -> certs.AddressDnsProvider {
+    result.unwrap(
+        certs.address_provider(route53_polling(20u64), "example.org", channel.sender(h.to), c))
+}
+
+fn heard(h: Harness) -> List[ZoneEvent] {
+    let mut out: List[ZoneEvent] = list.new()
+    while let Ok(event) = channel.try_receive(h.seen) {
+        list.push(mut out, event)
+    }
+    out
+}
+
+fn within(c: Clock, ms: u64) -> Until {
+    At(c, std.clock.deadline_after_ms(host.mono_ns(c), ms))
+}
+
+fn zone_id(id: u64) -> String {
+    let mut out = string.from("CZ")
+    string.push_u64(mut out, id)
+    out
+}
+
+// The one change the zone issued since the last read of its history: the token must
+// name exactly it.
+fn issued_once(history: List[ZoneEvent], case: String) -> String {
+    let mut found: Option[u64] = None
+    for event in history {
+        if let Issued(id) = event {
+            if found != None {
+                let mut out = string.from("dns law: more than one change issued in ")
+                string.push(mut out, case)
+                fail(take out)
+            }
+            found = Some(id)
+        }
+    }
+    let Some(id) = found else {
+        let mut out = string.from("dns law: no change issued in ")
+        string.push(mut out, case)
+        fail(take out)
+    }
+    zone_id(id)
+}
+
+fn token_of(got: Result[Option[certs.DnsChange], certs.DnsError], case: String) -> String {
+    let Ok(Some(Route53Change(id))) = got else {
+        let mut out = string.from("dns law: no Route 53 change token from ")
+        string.push(mut out, case)
+        fail(take out)
+    }
+    string.from(id)
+}
+
+// The zone's GetChange answers since the last read: how many PENDING and INSYNC, each
+// for the change `id` only.
+fn answers(history: List[ZoneEvent], id: String) -> (u64, u64) {
+    let mut pending = 0u64
+    let mut insync = 0u64
+    for event in history {
+        if let Answered(n, done) = event {
+            if zone_id(n) != id {
+                fail("dns law: GetChange of another change than the token's")
+            }
+            if done {
+                insync += 1u64
+            } else {
+                pending += 1u64
+            }
+        }
+    }
+    (pending, insync)
+}
+
+fn expect_pending(p: certs.AddressDnsProvider, h: Harness, token: certs.DnsChange, id: String,
+    c: Clock, case: String) waits {
+    let Ok(Pending) = certs.await_change(p, token, within(c, 300u64)) else {
+        let mut out = string.from("dns law: a held change was not Pending in ")
+        string.push(mut out, case)
+        fail(take out)
+    }
+    let (pending, insync) = answers(heard(h), id)
+    if pending == 0u64 || insync != 0u64 {
+        let mut out = string.from("dns law: Pending without a PENDING GetChange in ")
+        string.push(mut out, case)
+        fail(take out)
+    }
+}
+
+fn expect_insync(p: certs.AddressDnsProvider, h: Harness, token: certs.DnsChange, id: String,
+    c: Clock, case: String) waits {
+    let Ok(InSync) = certs.await_change(p, token, within(c, 5000u64)) else {
+        let mut out = string.from("dns law: a released change was not InSync in ")
+        string.push(mut out, case)
+        fail(take out)
+    }
+    let (_, insync) = answers(heard(h), id)
+    if insync != 1u64 {
+        let mut out = string.from("dns law: InSync without the zone's INSYNC answer in ")
+        string.push(mut out, case)
+        fail(take out)
+    }
+}
+
+const ADDRESS: Ip = V4(203, 0, 113, 9)
+
+/// bug: Route 53 still reports an address change PENDING when the caller's deadline ends, and the change id is dropped with the provider's call, so the caller cannot learn when resolvers stop serving the old answer.
+/// oracle: The zone's change history and Route 53's ChangeInfo semantics. Each write returns the token of exactly the change the zone issued; awaiting it is Pending while the zone answers PENDING, and InSync only after the zone answered INSYNC for that change. A call that writes nothing has no token.
+@test
+fn route53_address_change_awaits_insync(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let h = start_zone(tasks)
+    let p = edge_provider(h, c)
+    let added = token_of(certs.set_address(p, EDGE, ADDRESS, true, within(c, 5000u64)), "publish")
+    if added != issued_once(heard(h), "publish") {
+        fail("dns law: the publish token names another change than the zone issued")
+    }
+    expect_insync(p, h, Route53Change(clone(added)), added, c, "publish")
+    let Ok(None) = certs.set_address(p, EDGE, ADDRESS, true, within(c, 5000u64)) else {
+        fail("dns law: a publish that wrote nothing returned a change")
+    }
+    if list.len(heard(h)) != 0u64 {
+        fail("dns law: a publish of a present address changed the zone")
+    }
+    let _ = channel.send(h.commands, Hold)
+    let removed = token_of(certs.set_address(p, EDGE, ADDRESS, false, within(c, 5000u64)),
+        "withdraw")
+    if removed != issued_once(heard(h), "withdraw") {
+        fail("dns law: the withdrawal token names another change than the zone issued")
+    }
+    expect_pending(p, h, Route53Change(clone(removed)), removed, c, "held withdrawal")
+    expect_pending(p, h, Route53Change(clone(removed)), removed, c, "held withdrawal again")
+    let _ = channel.send(h.commands, Release)
+    expect_insync(p, h, Route53Change(clone(removed)), removed, c, "released withdrawal")
+    let Ok(None) = certs.set_address(p, EDGE, ADDRESS, false, within(c, 5000u64)) else {
+        fail("dns law: a withdrawal of an absent address returned a change")
+    }
+    let Harness(zone: take zone, ..) = take h
+    let _ = task.cancel_join(take zone)
+    Ok(())
+}
+
+/// bug: The process that withdrew an address stops while Route 53 still reports the change PENDING; a token that carries a handle or connection state cannot be stored, or one read back resumes another wait than the one in flight.
+/// oracle: The zone's change history. The token is encoded to bytes, the provider that wrote it is dropped, and a provider built afresh awaits the decoded token: Pending while the zone answers PENDING for the issued change, InSync after its INSYNC answer. A token of another provider, or whose id is not a Route 53 change id, is UnknownChange and sends nothing.
+@test
+fn route53_stored_change_resumes_in_a_new_provider(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let h = start_zone(tasks)
+    let _ = channel.send(h.commands, Hold)
+    let mut stored: Bytes = list.new()
+    {
+        let writer = edge_provider(h, c)
+        let got = certs.set_address(writer, EDGE, ADDRESS, true, within(c, 5000u64))
+        let Ok(Some(take token)) = take got else {
+            fail("dns law: a held publish returned no change")
+        }
+        let co: std.codec.Codec[certs.DnsChange] = std.codec.of()
+        result.unwrap(std.codec.encode(co, mut stored, token))
+    }
+    let id = issued_once(heard(h), "stored publish")
+    let co: std.codec.Codec[certs.DnsChange] = std.codec.of()
+    let Ok(take token) = std.codec.decode(co, stored) else {
+        fail("dns law: a stored change token did not decode")
+    }
+    let reader = edge_provider(h, c)
+    expect_pending(reader, h, clone(token), id, c, "resumed wait")
+    let _ = channel.send(h.commands, Release)
+    expect_insync(reader, h, clone(token), id, c, "resumed wait")
+    for forged in ["", "../hostedzone/Z1D633PJN98FT9", "CZ1?x=1", "/change/CZ1"] {
+        let got = certs.await_change(reader, Route53Change(string.from(forged)), within(c, 300u64))
+        let Error(UnknownChange) = got else {
+            fail("dns law: a forged change id was awaited")
+        }
+    }
+    let (carrier, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
+        1u64)
+    let other = result.unwrap(certs.address_provider(cloudflare(), "example.org", take carrier, c))
+    let Error(UnknownChange) = certs.await_change(other, take token, within(c, 300u64)) else {
+        fail("dns law: a Route 53 change was awaited at Cloudflare")
+    }
+    if let Ok(_) = channel.try_receive(inbox) {
+        fail("dns law: awaiting a foreign change sent a request")
+    }
+    if list.len(heard(h)) != 0u64 {
+        fail("dns law: a refused change token reached the zone")
+    }
+    let Harness(zone: take zone, ..) = take h
+    let _ = task.cancel_join(take zone)
+    Ok(())
+}
+
+type AddressJob: send {
+    provider: certs.AddressDnsProvider,
+    publish: bool
+}
+
+fn set_edge(take job: AddressJob) -> Result[Option[certs.DnsChange], certs.DnsError] waits {
+    let AddressJob(provider: take provider, publish: publish) = take job
+    certs.set_address(provider, EDGE, ADDRESS, publish, Never)
+}
+
+/// bug: A provider that applies address changes synchronously hands back a change token, so its caller waits for a propagation that does not exist.
+/// oracle: Cloudflare's API v4 reference: a created DNS record is answered with the record itself and has no change to poll. Publishing lists the name's A records, creates the record, and returns no token.
+@test
+fn cloudflare_address_change_has_no_token(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+    let (carrier, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
+        1u64)
+    let provider = result.unwrap(
+        certs.address_provider(cloudflare(), "example.org", take carrier, c))
+    let running = task.spawn(tasks, bytes 1048576,
+        AddressJob(provider: take provider, publish: true), set_edge)
+    let mut listed = string.from(RECORDS)
+    string.push(mut listed, "?type=A&name=edge.example.org&per_page=5000000")
+    let mut script: List[Exchange] = list.new()
+    list.push(mut script, exchange("GET", listed, bearer(false), "", 200u16,
+        "{\"errors\":[],\"messages\":[],\"success\":true,\"result\":[],\"result_info\":{\"count\":0,\"page\":1,\"per_page\":5000000,\"total_count\":0,\"total_pages\":1}}"))
+    list.push(mut script, exchange("POST", RECORDS, bearer(true),
+        "{\"type\":\"A\",\"name\":\"edge.example.org\",\"content\":\"203.0.113.9\",\"ttl\":60}",
+        200u16,
+        "{\"errors\":[],\"messages\":[],\"success\":true,\"result\":{\"id\":\"372e67954025e0ba6aaa6d586b9e0b59\",\"name\":\"edge.example.org\",\"type\":\"A\",\"content\":\"203.0.113.9\",\"proxiable\":true,\"proxied\":false,\"ttl\":60}}"))
+    for want in script {
+        let Ok(take x) = channel.receive(inbox) else {
+            fail("dns law: the Cloudflare address call stopped short")
+        }
+        let wrong = differs(x, want)
+        if wrong != "" {
+            let mut out = string.from("dns law: cloudflare address: ")
+            string.push(mut out, wrong)
+            fail(take out)
+        }
+        let _ = channel.send(x.reply, Replied(certs.Reply(status: want.status, nonce: None,
+            location: None, retry_after_ms: None, body: string.into_bytes(clone(want.reply)))))
+    }
+    let got = result.unwrap(task.join(take running))
+    if let Ok(_) = channel.try_receive(inbox) {
+        fail("dns law: a request past the Cloudflare script")
+    }
+    let Ok(None) = got else {
+        fail("dns law: a synchronous provider returned a change token")
+    }
     Ok(())
 }

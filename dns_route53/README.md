@@ -30,6 +30,7 @@ which is where the global Route 53 endpoint signs.
 pub fn call(p: Provider, op: Op, name: String, value: String) -> Call
 pub fn address_zone(text: String) -> Result[AddressZone, Error]
 pub fn address(p: Provider, zone: AddressZone, op: Op, name: String, ip: Ip) -> Call
+pub fn sync(p: Provider, id: String) -> Call
 pub fn next(p: Provider, c: Call, clock: Clock) -> Next
 pub fn step(take c: Call, status: u16, take body: Bytes) -> Call
 ```
@@ -60,7 +61,12 @@ IP family. Both `address` and `https` require a validated `AddressZone`.
 Its apex and descendants are in scope. An out-of-zone owner returns
 `OutsideZone` before sending.
 Route 53 atomically replaces a simple address set using its exact previous values
-and TTL. It refuses aliased or routed sets and polls accepted changes until `INSYNC`.
+and TTL. It refuses aliased or routed sets. An address call does not wait for its
+change to propagate: when Route 53 accepts a change, `next` returns `Accepted(id)` with
+the change id (`C2682N5HXP0BZ4` from `/change/C2682N5HXP0BZ4`). The caller can store
+that id and later start `sync(provider, id)`, which polls `GetChange` every `poll_ms`
+until the change is `INSYNC` and then ends `Done(true)`. An id that is not a Route 53
+change id ends `Failed(UnknownChange)` without a request.
 
 
 ## HTTPS records
