@@ -3,53 +3,33 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    - cron: '35 0 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-env:
-  HIRSEL_JOBS: '2'
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  released-toolchain:
-    uses: hirsel-lang/.github/.github/workflows/released-toolchain.yml@main
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@c80739d56db14466115377517ea348059ed8fb93
     with:
-      package-paths: |-
+      paths: |-
+        acme
+        dns_cloudflare
+        dns_route53
+        certs
+      add-paths: |-
         acme
         certs
         dns_cloudflare
         dns_route53
-      package-allow: '{"acme":"Random,Secret","certs":"Dir,Net,Clock,Random,Stderr,Process,Tasks,Args,Secret,Telemetry","dns_cloudflare":"Secret","dns_route53":"Clock,Secret"}'
-
-  laws:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    defaults:
-      run:
-        working-directory: certs-source
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: certs-source
-          persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@c0d19bc1976d1e777f43f163c7fe201866ac9b8c # v0.4.4-pre
-      - name: Check and audit the workspace
-        run: |
-          hirsel fmt --check .
-          hirsel fetch . --locked
-          for package in acme dns_cloudflare dns_route53 certs; do
-            hirsel check "$package" --frozen
-          done
-          hirsel audit --frozen
-      - name: Run ACME, certificate Place, and DNS provider laws
-        run: |
-          hirsel test acme --locked --backend cranelift,llvm --test-timeout 300 -j 2
-          hirsel test dns_cloudflare --locked --backend cranelift,llvm --test-timeout 300 -j 2
-          hirsel test dns_route53 --locked --backend cranelift,llvm --test-timeout 300 -j 2
-          hirsel test certs --locked --backend cranelift,llvm --test-timeout 300 -j 2
-      - name: Pack each member
-        run: |
-          for package in acme dns_cloudflare dns_route53 certs; do
-            hirsel pack "$package" --frozen --output "$RUNNER_TEMP/$package.hpkg"
-          done
+      allow: '{"acme":"Random,Secret","certs":"Dir,Net,Clock,Random,Stderr,Process,Tasks,Args,Secret,Telemetry","dns_cloudflare":"Secret","dns_route53":"Clock,Secret"}'
+      checks: |
+        for package in acme dns_cloudflare dns_route53 certs; do
+          hirsel pack "$package" --frozen --output "$RUNNER_TEMP/$package.hpkg"
+        done
