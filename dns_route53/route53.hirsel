@@ -16,8 +16,11 @@ pub opaque type HttpsRecord: send {
     alpn: List[Bytes]
 }
 
-pub fn https_record(priority: u16, target: String, take alpn: List[Bytes]) -> Result[HttpsRecord,
-    Error] {
+pub fn https_record(
+    priority: u16,
+    target: String,
+    take alpn: List[Bytes],
+) -> Result[HttpsRecord, Error] {
     let parsed = std.dns.name(target) ?=> |_| InvalidHttps
     if priority == 0u16 {
         return Error(InvalidHttps)
@@ -210,11 +213,17 @@ const API: String = "/2013-04-01"
 const XMLNS: String = "https://route53.amazonaws.com/doc/2013-04-01/"
 
 pub fn share(p: Provider) -> Provider {
-    Provider(hosted_zone: clone(p.hosted_zone), credentials: std.cred.Credentials(
-        access_key_id: clone(p.credentials.access_key_id),
-        secret: secret.share(p.credentials.secret),
-        session_token: clone(p.credentials.session_token), expires_ns: p.credentials.expires_ns),
-        ttl: p.ttl, poll_ms: p.poll_ms)
+    Provider(
+        hosted_zone: clone(p.hosted_zone),
+        credentials: std.cred.Credentials(
+            access_key_id: clone(p.credentials.access_key_id),
+            secret: secret.share(p.credentials.secret),
+            session_token: clone(p.credentials.session_token),
+            expires_ns: p.credentials.expires_ns,
+        ),
+        ttl: p.ttl,
+        poll_ms: p.poll_ms,
+    )
 }
 
 type Action: codec + key + send = Upsert | Delete | Create | Replace
@@ -255,8 +264,14 @@ pub fn call(p: Provider, op: Op, name: String, value: String) -> Call {
     let mut quoted = string.from("\"")
     string.push(mut quoted, value)
     string.push(mut quoted, "\"")
-    Call(op: op, name: take absolute, record: Txt(take quoted), ttl: p.ttl, poll_ms: p.poll_ms,
-        phase: Read)
+    Call(
+        op: op,
+        name: take absolute,
+        record: Txt(take quoted),
+        ttl: p.ttl,
+        poll_ms: p.poll_ms,
+        phase: Read,
+    )
 }
 
 /// A validated, non-root zone whose apex and descendants can carry addresses.
@@ -324,8 +339,13 @@ pub fn contains_https_name(scope: AddressZone, text: String) -> bool {
 }
 
 /// Add, remove or look up a service binding in the validated zone.
-pub fn https(p: Provider, zone: AddressZone, op: Op, name: String, take record: HttpsRecord) ->
-    Call {
+pub fn https(
+    p: Provider,
+    zone: AddressZone,
+    op: Op,
+    name: String,
+    take record: HttpsRecord,
+) -> Call {
     let mut made = call(p, op, name, "")
     if !contains_https_name(zone, name) {
         made.phase = Broken(OutsideZone)
@@ -349,8 +369,10 @@ fn id_token(text: String) -> bool {
 
 // ---- requests ----
 fn field(name: String, value: String) -> std.http_client.Header {
-    std.http_client.Header(name: string.from(name),
-        value: Public(string.into_bytes(string.from(value))))
+    std.http_client.Header(
+        name: string.from(name),
+        value: Public(string.into_bytes(string.from(value))),
+    )
 }
 
 fn escaped(mut out: String, text: String) {
@@ -379,8 +401,13 @@ fn write_change(mut out: String, c: Call, action: String, values: List[String], 
     string.push(mut out, "</ResourceRecords></ResourceRecordSet></Change>")
 }
 
-fn change_body(c: Call, action: Action, values: List[String], ttl: u32, before: List[String]) ->
-    String {
+fn change_body(
+    c: Call,
+    action: Action,
+    values: List[String],
+    ttl: u32,
+    before: List[String],
+) -> String {
     let mut out = string.from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
     string.push(mut out, "<ChangeResourceRecordSetsRequest xmlns=\"")
     string.push(mut out, XMLNS)
@@ -390,18 +417,28 @@ fn change_body(c: Call, action: Action, values: List[String], ttl: u32, before: 
         // live set including TTL, and CREATE refuses an independently created set.
         write_change(mut out, c, "DELETE", before, ttl)
     }
-    write_change(mut out, c, match action {
-        Upsert => "UPSERT",
-        Delete => "DELETE",
-        Create => "CREATE",
-        Replace => "CREATE",
-    }, values, ttl)
+    write_change(
+        mut out,
+        c,
+        match action {
+            Upsert => "UPSERT",
+            Delete => "DELETE",
+            Create => "CREATE",
+            Replace => "CREATE",
+        },
+        values,
+        ttl,
+    )
     string.push(mut out, "</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>")
     out
 }
 
-fn derive_key(key: Secret, prefix: Bytes, data: Bytes, uses: String) -> Result[Secret,
-    SecretError] {
+fn derive_key(
+    key: Secret,
+    prefix: Bytes,
+    data: Bytes,
+    uses: String,
+) -> Result[Secret, SecretError] {
     secret.derive_hmac_sha256(key, prefix, data, uses)
 }
 
@@ -419,12 +456,24 @@ fn key_ops() -> aws_sigv4.KeyOps noalloc {
 
 // Signs one request (SigV4 with host, x-amz-date and any session token) and returns it
 // as the fetch the caller carries.
-fn signed(p: Provider, clock: Clock, method: String, path: String, query: String, body: String) ->
-    Result[std.http_client.Fetch, Error] {
+fn signed(
+    p: Provider,
+    clock: Clock,
+    method: String,
+    path: String,
+    query: String,
+    body: String,
+) -> Result[std.http_client.Fetch, Error] {
     let now = host.wall_ms(clock)
     let root = secret.share(p.credentials.secret)
-    let signer = aws_sigv4.open(now, take root, string.from(REGION), string.from(SERVICE),
-        key_ops()) ?=> |_| Signing
+    let signer = aws_sigv4.open(
+        now,
+        take root,
+        string.from(REGION),
+        string.from(SERVICE),
+        key_ops(),
+    )
+        ?=> |_| Signing
     let keys = aws_sigv4.share_keys(signer)
     let mut date: Bytes = list.with_capacity(16u64)
     aws_sigv4.write_date(mut date, now) ?=> |_| Signing
@@ -435,16 +484,30 @@ fn signed(p: Provider, clock: Clock, method: String, path: String, query: String
     if token {
         list.push(mut headers, field("x-amz-security-token", p.credentials.session_token))
     }
-    let request = aws_sigv4.Request(method: string.from(method), uri: string.from(path),
-        query: string.from(query), headers: take headers,
-        payload: Sha256(std.sha256.hash(string.as_bytes(body))))
+    let request = aws_sigv4.Request(
+        method: string.from(method),
+        uri: string.from(path),
+        query: string.from(query),
+        headers: take headers,
+        payload: Sha256(std.sha256.hash(string.as_bytes(body))),
+    )
     let mut scratch: Bytes = list.with_capacity(4096u64)
     let mut authorization: Bytes = list.with_capacity(512u64)
-    aws_sigv4.authorize(keys, mut authorization, mut scratch, now, now, p.credentials.access_key_id,
-        request) ?=> |_| Signing
+    aws_sigv4.authorize(
+        keys,
+        mut authorization,
+        mut scratch,
+        now,
+        now,
+        p.credentials.access_key_id,
+        request,
+    )
+        ?=> |_| Signing
     let mut sent: List[std.http_client.Header] = list.new()
-    list.push(mut sent,
-        std.http_client.Header(name: "authorization", value: Public(take authorization)))
+    list.push(
+        mut sent,
+        std.http_client.Header(name: "authorization", value: Public(take authorization)),
+    )
     if body != "" {
         list.push(mut sent, field("content-type", "text/xml"))
     }
@@ -463,8 +526,12 @@ fn signed(p: Provider, clock: Clock, method: String, path: String, query: String
     if body != "" {
         list.push(mut segments, Plain(string.into_bytes(string.from(body))))
     }
-    Ok(std.http_client.Fetch(method: string.from(method), url: take url, headers: take sent,
-        body: take segments))
+    Ok(std.http_client.Fetch(
+        method: string.from(method),
+        url: take url,
+        headers: take sent,
+        body: take segments,
+    ))
 }
 
 fn zone_path(p: Provider, rest: String) -> String {
@@ -494,8 +561,19 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
             string.push(mut query, kind_text(c.record))
             signed(p, clock, "GET", zone_path(p, "/rrset"), query, "")
         },
-        Write(action, values, ttl, before) => signed(p, clock, "POST", zone_path(p, "/rrset/"), "",
-            change_body(c, action, values, ttl, before)),
+        Write(
+            action,
+            values,
+            ttl,
+            before,
+        ) => signed(
+            p,
+            clock,
+            "POST",
+            zone_path(p, "/rrset/"),
+            "",
+            change_body(c, action, values, ttl, before),
+        ),
         Sync(id, _) => {
             let mut path = string.from(API)
             string.push(mut path, id)

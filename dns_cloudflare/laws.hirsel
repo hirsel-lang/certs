@@ -1,8 +1,12 @@
 const RECORDS: String =
     "https://api.cloudflare.com/client/v4/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records"
 
-fn request(p: dns_cloudflare.Provider, c: dns_cloudflare.Call, method: String, url: String) ->
-    std.http_client.Fetch {
+fn request(
+    p: dns_cloudflare.Provider,
+    c: dns_cloudflare.Call,
+    method: String,
+    url: String,
+) -> std.http_client.Fetch {
     let Send(take req) = dns_cloudflare.next(p, c) else {
         fail("Cloudflare did not send the requested operation")
     }
@@ -24,8 +28,11 @@ fn request(p: dns_cloudflare.Provider, c: dns_cloudflare.Call, method: String, u
 @test
 fn address_records() -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
-    let p = dns_cloudflare.Provider(zone_id: "023e105f4ecef8ad9ca31a8372d0c353", token: take token,
-        ttl: 60u32)
+    let p = dns_cloudflare.Provider(
+        zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
+        token: take token,
+        ttl: 60u32,
+    )
     for invalid in [".", "", "bad..example.org"] {
         if let Ok(_) = dns_cloudflare.address_zone(invalid) {
             fail("an invalid address zone was granted")
@@ -40,8 +47,10 @@ fn address_records() -> Result[(), ()] {
             fail("an out-of-zone record produced a provider request")
         }
     }
-    for body in [b"{\"success\":true}",
-        b"{\"success\":true,\"result\":[{\"id\":\"..\",\"type\":\"A\",\"name\":\"edge.example.org\",\"content\":\"203.0.113.9\"}]}"] {
+    for body in [
+        b"{\"success\":true}",
+        b"{\"success\":true,\"result\":[{\"id\":\"..\",\"type\":\"A\",\"name\":\"edge.example.org\",\"content\":\"203.0.113.9\"}]}",
+    ] {
         let clear = dns_cloudflare.address(p, zone, Clear, "edge.example.org", V4(203, 0, 113, 9))
         let denied = dns_cloudflare.step(take clear, 200u16, clone(body))
         if let Failed(Unreadable) = dns_cloudflare.next(p, denied) {
@@ -50,7 +59,12 @@ fn address_records() -> Result[(), ()] {
             fail("a malformed listing was treated as confirmed withdrawal")
         }
     }
-    for (kind, addr, returned, foreign) in [
+    for (
+        kind,
+        addr,
+        returned,
+        foreign,
+    ) in [
         ("A", "203.0.113.9", "203.0.113.9", "203.0.113.10"),
         ("AAAA", "2001:db8::9", "2001:0db8:0:0:0:0:0:9", "2001:db8::10"),
     ] {
@@ -59,8 +73,13 @@ fn address_records() -> Result[(), ()] {
         string.push(mut query, "?type=")
         string.push(mut query, kind)
         string.push(mut query, "&name=edge.example.org&per_page=5000000")
-        let added = dns_cloudflare.address(p, zone, Present, name,
-            result.unwrap(std.net.parse_ip(addr)))
+        let added = dns_cloudflare.address(
+            p,
+            zone,
+            Present,
+            name,
+            result.unwrap(std.net.parse_ip(addr)),
+        )
         let _ = request(p, added, "GET", query)
         let write = dns_cloudflare.step(take added, 200u16, b"{\"success\":true,\"result\":[]}")
         let post = request(p, write, "POST", RECORDS)
@@ -82,7 +101,8 @@ fn address_records() -> Result[(), ()] {
             fail("Cloudflare create did not complete")
         }
         let mut list_reply = string.from(
-            "{\"success\":true,\"result\":[{\"id\":\"foreign\",\"type\":\"")
+            "{\"success\":true,\"result\":[{\"id\":\"foreign\",\"type\":\"",
+        )
         string.push(mut list_reply, kind)
         string.push(mut list_reply, "\",\"name\":\"edge.example.org\",\"content\":\"")
         string.push(mut list_reply, foreign)
@@ -91,8 +111,13 @@ fn address_records() -> Result[(), ()] {
         string.push(mut list_reply, "\",\"name\":\"edge.example.org\",\"content\":\"")
         string.push(mut list_reply, returned)
         string.push(mut list_reply, "\"}]}")
-        let clear = dns_cloudflare.address(p, zone, Clear, name,
-            result.unwrap(std.net.parse_ip(addr)))
+        let clear = dns_cloudflare.address(
+            p,
+            zone,
+            Clear,
+            name,
+            result.unwrap(std.net.parse_ip(addr)),
+        )
         let _ = request(p, clear, "GET", query)
         let dropped = dns_cloudflare.step(take clear, 200u16, string.into_bytes(take list_reply))
         let mut exact = string.from(RECORDS)
@@ -107,8 +132,11 @@ fn address_records() -> Result[(), ()] {
 @test
 fn https_service_binding() -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
-    let p = dns_cloudflare.Provider(zone_id: "023e105f4ecef8ad9ca31a8372d0c353", token: take token,
-        ttl: 60u32)
+    let p = dns_cloudflare.Provider(
+        zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
+        token: take token,
+        ttl: 60u32,
+    )
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
     let binding = result.unwrap(dns_cloudflare.https_record(1u16, ".", [b"h3", b"h2"]))
     if dns_cloudflare.https_wire(binding) != b"\x00\x01\x00\x00\x01\x00\x06\x02h3\x02h2" {
@@ -129,14 +157,21 @@ fn https_service_binding() -> Result[(), ()] {
     let Plain(body) = view post.body[0u64] else {
         fail("missing record data")
     }
-    if body !=
-        b"{\"type\":\"HTTPS\",\"name\":\"edge.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=\\\"h3,h2\\\"\"},\"ttl\":60}" {
+    if body
+        != b"{\"type\":\"HTTPS\",\"name\":\"edge.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=\\\"h3,h2\\\"\"},\"ttl\":60}" {
         fail("Cloudflare did not receive HTTPS structured data")
     }
     let clear = dns_cloudflare.https(p, zone, Clear, "edge.example.org", take binding)
-    let withdrawal = dns_cloudflare.step(take clear, 200u16,
-        b"{\"success\":true,\"result\":[{\"id\":\"foreign\",\"type\":\"HTTPS\",\"name\":\"edge.example.org\",\"content\":\"1 . alpn=h2\"},{\"id\":\"owned\",\"type\":\"HTTPS\",\"name\":\"edge.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=h3,h2\"}}]}")
-    let _ = request(p, withdrawal, "DELETE",
-        "https://api.cloudflare.com/client/v4/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records/owned")
+    let withdrawal = dns_cloudflare.step(
+        take clear,
+        200u16,
+        b"{\"success\":true,\"result\":[{\"id\":\"foreign\",\"type\":\"HTTPS\",\"name\":\"edge.example.org\",\"content\":\"1 . alpn=h2\"},{\"id\":\"owned\",\"type\":\"HTTPS\",\"name\":\"edge.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=h3,h2\"}}]}",
+    )
+    let _ = request(
+        p,
+        withdrawal,
+        "DELETE",
+        "https://api.cloudflare.com/client/v4/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records/owned",
+    )
     Ok(())
 }

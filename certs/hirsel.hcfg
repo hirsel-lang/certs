@@ -3,39 +3,82 @@ pkg_v1.Package(
     version: "1.1.0",
     min_hirsel: "0.4.4",
     charge: ChargeV1,
-    sources: [("certs.hirsel", "certs"), ("carrier.hirsel", "certs"), ("dns.hirsel", "certs"),
-        ("psl.hirsel", "certs"), ("psl_data.hirsel", "certs"),
-        ("leaf.hirsel", "certs"), ("certs-rewrap.hirsel", "certs"),
-        ("ticket_keys.hirsel", "certs"), ("identity.hirsel", "certs"),
+    sources: [
+        ("certs.hirsel", "certs"),
+        ("carrier.hirsel", "certs"),
+        ("dns.hirsel", "certs"),
+        ("psl.hirsel", "certs"),
+        ("psl_data.hirsel", "certs"),
+        ("leaf.hirsel", "certs"),
+        ("certs-rewrap.hirsel", "certs"),
+        ("ticket_keys.hirsel", "certs"),
+        ("identity.hirsel", "certs"),
         ("https-records.hirsel", "certs"),
-        ("certs-host.hirsel", "certs_host")],
+        ("certs-host.hirsel", "certs_host"),
+    ],
     dependencies: [
-        ("s3", Published(package: "hirsel.ai/s3", major: 1,
-            root: "sha256:f287ba788b5c605f2bf59139d75d6d9345e37f2dd74f5c962ebaa83c9e831a56",
-            locator: Git(url: "https://github.com/hirsel-lang/s3",
-            rev: "0af74042065c14e158233811f213845d08a46bc1", reference: None, dir: None),
-            authority: [Net, Clock, Random, Tasks, Secret, Cred])),
-        ("quic", Published(package: "hirsel.ai/quic", major: 1,
-            root: "sha256:9a81ae5b6d2ebcc5d16c0cb8784c79da831e51cc79c2125c2db6ee6bbe827678",
-            locator: Git(url: "https://github.com/hirsel-lang/quic",
-                rev: "e3e6459bbb8d8d1b9186c9b996fa078365b42a64", reference: None,
-                dir: None), authority: [Net, Clock, Random, Secret])),
+        (
+            "s3",
+            Published(
+                package: "hirsel.ai/s3",
+                major: 1,
+                root: "sha256:f44e6f6d702fafc702f3391078b6dc8ed7d55bf6d55d5942a1cfec4897e4472d",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/s3",
+                    rev: "7d43be73cd9f61a2dbcff58629e4dad09bf3bc9c",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [Net, Clock, Random, Tasks, Secret, Cred],
+            ),
+        ),
+        (
+            "quic",
+            Published(
+                package: "hirsel.ai/quic",
+                major: 1,
+                root: "sha256:9a81ae5b6d2ebcc5d16c0cb8784c79da831e51cc79c2125c2db6ee6bbe827678",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/quic",
+                    rev: "e3e6459bbb8d8d1b9186c9b996fa078365b42a64",
+                    reference: None,
+                    dir: None,
+                ),
+                authority: [Net, Clock, Random, Secret],
+            ),
+        ),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ("acme", Path(package: "hirsel.ai/acme", major: 1, path: "../acme", authority: [Random, Secret])),
-        ("dns_route53", Path(package: "hirsel.ai/dns_route53", major: 1, path: "../dns_route53", authority: [
-            Clock, Secret])),
-        ("dns_cloudflare", Path(package: "hirsel.ai/dns_cloudflare", major: 1, path: "../dns_cloudflare",
-            authority: [Secret])),
+        (
+            "acme",
+            Path(package: "hirsel.ai/acme", major: 1, path: "../acme", authority: [Random, Secret]),
+        ),
+        (
+            "dns_route53",
+            Path(
+                package: "hirsel.ai/dns_route53",
+                major: 1,
+                path: "../dns_route53",
+                authority: [Clock, Secret],
+            ),
+        ),
+        (
+            "dns_cloudflare",
+            Path(
+                package: "hirsel.ai/dns_cloudflare",
+                major: 1,
+                path: "../dns_cloudflare",
+                authority: [Secret],
+            ),
+        ),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
-        ("runner", Toolchain(
-            package: "runner",
-            major: 1,
-            authority: [],
-        )),
+        ("runner", Toolchain(package: "runner", major: 1, authority: [])),
     ],
     tests: Some(Tests(
-        sources: [("laws.hirsel", "laws"), ("dns_laws.hirsel", "dns_laws"),
-            ("ticket_laws.hirsel", "certs")],
+        sources: [
+            ("laws.hirsel", "laws"),
+            ("dns_laws.hirsel", "dns_laws"),
+            ("ticket_laws.hirsel", "certs"),
+        ],
         root_limit: Some(268435456),
         grants: [
             Dir("."),
@@ -47,40 +90,67 @@ pkg_v1.Package(
             Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
             Net(Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
             // The CA the carrier laws draw from their seeded virtual Random.
-            Net(Tls("127.0.0.1 0-65535 Roots=sha256:3cdaa300d198d8d9547c7a6f5c9ac25a61838ebe624fc27958d797f867730041")),
+            Net(Tls(
+                "127.0.0.1 0-65535 Roots=sha256:3cdaa300d198d8d9547c7a6f5c9ac25a61838ebe624fc27958d797f867730041",
+            )),
         ],
         runs: [
-            ("hirsel.ai/certs@1/certs/ticket_rotation_keeps_only_live_generations", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Telemetry,
-                    Tasks,
-                    Secret(parameter: "kek", source: File("fixtures/ticket-law-kek.key"), policy: "wrap"),
-                    Secret(parameter: "broad", source: File("fixtures/ticket-law-kek.key"), policy: "wrap mac"),
-                ])),
-            )),
-            ("hirsel.ai/certs@1/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Telemetry,
-                    Tasks,
-                    Secret(parameter: "kek", source: File("fixtures/ticket-law-kek.key"), policy: "wrap"),
-                ])),
-            )),
-            ("hirsel.ai/certs@1/certs/ticket_place_rotates_and_serves_edge_snapshot", TestRun(
-                grant_change: Some(ReplaceNonDir([
-                    Clock,
-                    Random,
-                    Telemetry,
-                    Tasks,
-                    Net(Resolve("127.0.0.1")),
-                    Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
-                    Net(Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
-                    Secret(parameter: "kek", source: File("fixtures/ticket-law-kek.key"), policy: "wrap"),
-                ])),
-            )),
+            (
+                "hirsel.ai/certs@1/certs/ticket_rotation_keeps_only_live_generations",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Clock,
+                        Random,
+                        Telemetry,
+                        Tasks,
+                        Secret(
+                            parameter: "kek",
+                            source: File("fixtures/ticket-law-kek.key"),
+                            policy: "wrap",
+                        ),
+                        Secret(
+                            parameter: "broad",
+                            source: File("fixtures/ticket-law-kek.key"),
+                            policy: "wrap mac",
+                        ),
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/certs@1/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Clock,
+                        Random,
+                        Telemetry,
+                        Tasks,
+                        Secret(
+                            parameter: "kek",
+                            source: File("fixtures/ticket-law-kek.key"),
+                            policy: "wrap",
+                        ),
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/certs@1/certs/ticket_place_rotates_and_serves_edge_snapshot",
+                TestRun(
+                    grant_change: Some(ReplaceNonDir([
+                        Clock,
+                        Random,
+                        Telemetry,
+                        Tasks,
+                        Net(Resolve("127.0.0.1")),
+                        Net(Listen(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.0/8", first_port: 0, last_port: 65535)),
+                        Secret(
+                            parameter: "kek",
+                            source: File("fixtures/ticket-law-kek.key"),
+                            policy: "wrap",
+                        ),
+                    ])),
+                ),
+            ),
         ],
     )),
 )

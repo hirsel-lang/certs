@@ -1,5 +1,7 @@
 // expect: refuse LANG-11 at 4:29
-fn write(p: dns_cloudflare.Provider, take record: dns_cloudflare.HttpsRecord) ->
-    dns_cloudflare.Call {
+fn write(
+    p: dns_cloudflare.Provider,
+    take record: dns_cloudflare.HttpsRecord,
+) -> dns_cloudflare.Call {
     dns_cloudflare.https(p, p, Present, "edge.example.org", take record)
 }

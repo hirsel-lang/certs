@@ -1,7 +1,12 @@
 const RRSET: String = "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset"
 
-fn request(p: dns_route53.Provider, c: dns_route53.Call, clock: Clock, method: String,
-    url: String) -> std.http_client.Fetch {
+fn request(
+    p: dns_route53.Provider,
+    c: dns_route53.Call,
+    clock: Clock,
+    method: String,
+    url: String,
+) -> std.http_client.Fetch {
     let Send(take req, _) = dns_route53.next(p, c, clock) else {
         fail("Route 53 did not send the requested operation")
     }
@@ -15,8 +20,8 @@ fn request(p: dns_route53.Provider, c: dns_route53.Call, clock: Clock, method: S
         let Some(text) = string.view_utf8(auth) else {
             fail("Route 53 signature was unreadable")
         }
-        if req.headers[0u64].name != "authorization" || !std.string.starts_with(text,
-            "AWS4-HMAC-SHA256 Credential=EXAMPLE/") {
+        if req.headers[0u64].name != "authorization"
+            || !std.string.starts_with(text, "AWS4-HMAC-SHA256 Credential=EXAMPLE/") {
             fail("Route 53 request was unsigned")
         }
     }
@@ -36,9 +41,17 @@ fn contains(body: Bytes, expected: String) -> bool {
 @test
 fn address_records(clock: Clock) -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "kdf"))
-    let p = dns_route53.Provider(hosted_zone: "Z123EXAMPLE", credentials: std.cred.Credentials(
-        access_key_id: "EXAMPLE", secret: take token, session_token: "",
-        expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: 20u64)
+    let p = dns_route53.Provider(
+        hosted_zone: "Z123EXAMPLE",
+        credentials: std.cred.Credentials(
+            access_key_id: "EXAMPLE",
+            secret: take token,
+            session_token: "",
+            expires_ns: 18446744073709551615u64,
+        ),
+        ttl: 60u32,
+        poll_ms: 20u64,
+    )
     for invalid in [".", "", "bad..example.org"] {
         if let Ok(_) = dns_route53.address_zone(invalid) {
             fail("an invalid address zone was granted")
@@ -53,19 +66,35 @@ fn address_records(clock: Clock) -> Result[(), ()] {
             fail("an out-of-zone record produced a provider request")
         }
     }
-    for (kind, addr, foreign) in [("A", "203.0.113.9", "203.0.113.10"), ("AAAA", "2001:db8::9",
-        "2001:db8::10")] {
+    for (
+        kind,
+        addr,
+        foreign,
+    ) in [("A", "203.0.113.9", "203.0.113.10"), ("AAAA", "2001:db8::9", "2001:db8::10")] {
         let name = "edge.example.org"
         let mut query = string.from(RRSET)
         string.push(mut query, "?maxitems=1&name=edge.example.org.&type=")
         string.push(mut query, kind)
-        let added = dns_route53.address(p, zone, Present, name,
-            result.unwrap(std.net.parse_ip(addr)))
+        let added = dns_route53.address(
+            p,
+            zone,
+            Present,
+            name,
+            result.unwrap(std.net.parse_ip(addr)),
+        )
         let _ = request(p, added, clock, "GET", query)
-        let write = dns_route53.step(take added, 200u16,
-            b"<ListResourceRecordSetsResponse><ResourceRecordSets/></ListResourceRecordSetsResponse>")
-        let post = request(p, write, clock, "POST",
-            "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/")
+        let write = dns_route53.step(
+            take added,
+            200u16,
+            b"<ListResourceRecordSetsResponse><ResourceRecordSets/></ListResourceRecordSetsResponse>",
+        )
+        let post = request(
+            p,
+            write,
+            clock,
+            "POST",
+            "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/",
+        )
         let Plain(body) = view post.body[0u64] else {
             fail("Route 53 record body was not XML")
         }
@@ -73,32 +102,46 @@ fn address_records(clock: Clock) -> Result[(), ()] {
             fail("Route 53 added the wrong address or overwrote an unknown set")
         }
         let mut set_reply = string.from(
-            "<ListResourceRecordSetsResponse><ResourceRecordSet><Name>edge.example.org.</Name><Type>")
+            "<ListResourceRecordSetsResponse><ResourceRecordSet><Name>edge.example.org.</Name><Type>",
+        )
         string.push(mut set_reply, kind)
         string.push(mut set_reply, "</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>")
         string.push(mut set_reply, addr)
         string.push(mut set_reply, "</Value></ResourceRecord><ResourceRecord><Value>")
         string.push(mut set_reply, foreign)
-        string.push(mut set_reply,
-            "</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ListResourceRecordSetsResponse>")
+        string.push(
+            mut set_reply,
+            "</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ListResourceRecordSetsResponse>",
+        )
         let clear = dns_route53.address(p, zone, Clear, name, result.unwrap(std.net.parse_ip(addr)))
         let _ = request(p, clear, clock, "GET", query)
         let dropped = dns_route53.step(take clear, 200u16, string.into_bytes(take set_reply))
-        let replacement_post = request(p, dropped, clock, "POST",
-            "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/")
+        let replacement_post = request(
+            p,
+            dropped,
+            clock,
+            "POST",
+            "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/",
+        )
         let Plain(replacement_body) = view replacement_post.body[0u64] else {
             fail("Route 53 record body was not XML")
         }
         let mut replacement = string.from("<ResourceRecord><Value>")
         string.push(mut replacement, foreign)
-        string.push(mut replacement,
-            "</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes>")
-        if !contains(replacement_body, "<Action>DELETE</Action>") || !contains(replacement_body,
-            "<Action>CREATE</Action>") || !contains(replacement_body, replacement) {
+        string.push(
+            mut replacement,
+            "</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes>",
+        )
+        if !contains(replacement_body, "<Action>DELETE</Action>")
+            || !contains(replacement_body, "<Action>CREATE</Action>")
+            || !contains(replacement_body, replacement) {
             fail("Route 53 did not atomically preserve the other address")
         }
-        let accepted = dns_route53.step(take dropped, 200u16,
-            b"<ChangeResourceRecordSetsResponse><ChangeInfo><Id>/change/C123</Id><Status>PENDING</Status></ChangeInfo></ChangeResourceRecordSetsResponse>")
+        let accepted = dns_route53.step(
+            take dropped,
+            200u16,
+            b"<ChangeResourceRecordSetsResponse><ChangeInfo><Id>/change/C123</Id><Status>PENDING</Status></ChangeInfo></ChangeResourceRecordSetsResponse>",
+        )
         let Accepted(id) = dns_route53.next(p, accepted, clock) else {
             fail("Route 53 did not end the withdrawal with its accepted change id")
         }
@@ -107,18 +150,29 @@ fn address_records(clock: Clock) -> Result[(), ()] {
         }
         // GetChange answers PENDING until the change is INSYNC (ChangeInfo, Status).
         let polled = dns_route53.sync(p, id)
-        let _ = request(p, polled, clock, "GET",
-            "https://route53.amazonaws.com/2013-04-01/change/C123")
-        let still = dns_route53.step(take polled, 200u16,
-            b"<GetChangeResponse><ChangeInfo><Id>/change/C123</Id><Status>PENDING</Status></ChangeInfo></GetChangeResponse>")
+        let _ = request(
+            p,
+            polled,
+            clock,
+            "GET",
+            "https://route53.amazonaws.com/2013-04-01/change/C123",
+        )
+        let still = dns_route53.step(
+            take polled,
+            200u16,
+            b"<GetChangeResponse><ChangeInfo><Id>/change/C123</Id><Status>PENDING</Status></ChangeInfo></GetChangeResponse>",
+        )
         let Send(again, wait_ms) = dns_route53.next(p, still, clock) else {
             fail("Route 53 ended the wait on a PENDING change")
         }
         if again.url != "https://route53.amazonaws.com/2013-04-01/change/C123" || wait_ms != 20u64 {
             fail("Route 53 did not poll the same change after poll_ms")
         }
-        let done = dns_route53.step(take still, 200u16,
-            b"<GetChangeResponse><ChangeInfo><Id>/change/C123</Id><Status>INSYNC</Status></ChangeInfo></GetChangeResponse>")
+        let done = dns_route53.step(
+            take still,
+            200u16,
+            b"<GetChangeResponse><ChangeInfo><Id>/change/C123</Id><Status>INSYNC</Status></ChangeInfo></GetChangeResponse>",
+        )
         if let Done(true) = dns_route53.next(p, done, clock) {
             ()
         } else {
@@ -142,13 +196,21 @@ fn address_records(clock: Clock) -> Result[(), ()] {
 @test
 fn https_service_binding(clock: Clock) -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "kdf"))
-    let p = dns_route53.Provider(hosted_zone: "Z123EXAMPLE", credentials: std.cred.Credentials(
-        access_key_id: "EXAMPLE", secret: take token, session_token: "",
-        expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: 20u64)
+    let p = dns_route53.Provider(
+        hosted_zone: "Z123EXAMPLE",
+        credentials: std.cred.Credentials(
+            access_key_id: "EXAMPLE",
+            secret: take token,
+            session_token: "",
+            expires_ns: 18446744073709551615u64,
+        ),
+        ttl: 60u32,
+        poll_ms: 20u64,
+    )
     let zone = result.unwrap(dns_route53.address_zone("example.org"))
     let binding = result.unwrap(dns_route53.https_record(2u16, "svc.example.org.", [b"h3", b"h2"]))
-    if dns_route53.https_wire(binding) !=
-        b"\x00\x02\x03svc\x07example\x03org\x00\x00\x01\x00\x06\x02h3\x02h2" {
+    if dns_route53.https_wire(binding)
+        != b"\x00\x02\x03svc\x07example\x03org\x00\x00\x01\x00\x06\x02h3\x02h2" {
         fail("HTTPS RDATA did not encode the uncompressed target and ALPN in wire order")
     }
     let denied = dns_route53.https(p, zone, Present, "notexample.org", clone(binding))
@@ -158,29 +220,53 @@ fn https_service_binding(clock: Clock) -> Result[(), ()] {
         fail("a HTTPS record escaped its grant")
     }
     let add = dns_route53.https(p, zone, Present, "edge.example.org", clone(binding))
-    let _ = request(p, add, clock, "GET",
-        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset?maxitems=1&name=edge.example.org.&type=HTTPS")
-    let write = dns_route53.step(take add, 200u16,
-        b"<ListResourceRecordSetsResponse><ResourceRecordSets/></ListResourceRecordSetsResponse>")
-    let post = request(p, write, clock, "POST",
-        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/")
+    let _ = request(
+        p,
+        add,
+        clock,
+        "GET",
+        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset?maxitems=1&name=edge.example.org.&type=HTTPS",
+    )
+    let write = dns_route53.step(
+        take add,
+        200u16,
+        b"<ListResourceRecordSetsResponse><ResourceRecordSets/></ListResourceRecordSetsResponse>",
+    )
+    let post = request(
+        p,
+        write,
+        clock,
+        "POST",
+        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/",
+    )
     let Plain(body) = view post.body[0u64] else {
         fail("missing record data")
     }
-    if !contains(body, "<Type>HTTPS</Type>") || !contains(body,
-        "<Value>2 svc.example.org. alpn=\"h3,h2\"</Value>") {
+    if !contains(body, "<Type>HTTPS</Type>")
+        || !contains(body, "<Value>2 svc.example.org. alpn=\"h3,h2\"</Value>") {
         fail("Route 53 did not receive the HTTPS presentation form")
     }
     let clear = dns_route53.https(p, zone, Clear, "edge.example.org", take binding)
-    let withdrawal = dns_route53.step(take clear, 200u16,
-        b"<ListResourceRecordSetsResponse><ResourceRecordSet><Name>edge.example.org.</Name><Type>HTTPS</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>2 SVC.Example.org. alpn=h3,h2</Value></ResourceRecord><ResourceRecord><Value>3 . alpn=h2</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ListResourceRecordSetsResponse>")
-    let changes = request(p, withdrawal, clock, "POST",
-        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/")
+    let withdrawal = dns_route53.step(
+        take clear,
+        200u16,
+        b"<ListResourceRecordSetsResponse><ResourceRecordSet><Name>edge.example.org.</Name><Type>HTTPS</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>2 SVC.Example.org. alpn=h3,h2</Value></ResourceRecord><ResourceRecord><Value>3 . alpn=h2</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ListResourceRecordSetsResponse>",
+    )
+    let changes = request(
+        p,
+        withdrawal,
+        clock,
+        "POST",
+        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/",
+    )
     let Plain(xml) = view changes.body[0u64] else {
         fail("missing change data")
     }
-    if !contains(xml, "<Action>DELETE</Action>") || !contains(xml,
-        "<ResourceRecords><ResourceRecord><Value>3 . alpn=h2</Value></ResourceRecord></ResourceRecords>") {
+    if !contains(xml, "<Action>DELETE</Action>")
+        || !contains(
+            xml,
+            "<ResourceRecords><ResourceRecord><Value>3 . alpn=h2</Value></ResourceRecord></ResourceRecords>",
+        ) {
         fail("Route 53 did not preserve the unrelated HTTPS binding")
     }
     Ok(())
