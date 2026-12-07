@@ -1257,7 +1257,7 @@ fn open_bucket(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key:
         std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(),
         due))
     let authority = store.object_authority(take client, "bucket", 15000u64)
-    let mut opening = store.writer_opening(Bucket(lanes()), 134217728u64, bucket_sizes())
+    let mut opening = store.writer_opening(Bucket(Lanes(lanes())), 134217728u64, bucket_sizes())
     opening.settings.create = Some(false)
     opening.claim_auth = Some(takeover(r))
     match store.open_authority(tasks, take authority, c, r, opening) {
