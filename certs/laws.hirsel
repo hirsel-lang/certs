@@ -1247,7 +1247,8 @@ fn takeover(r: Random) -> store.ClaimAuth {
 fn bucket(n: Net, r: Random, endpoint: String, key: Secret) -> runner.Backing {
     runner.bucket_backing(runner.BucketBacking(net: n, place: spot(endpoint),
         credentials: std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), lanes: lanes(),
-        level: "bucket", op_ms: 15000u64, cache: None, claim_auth: Some(takeover(r))))
+        level: "bucket", op_ms: 15000u64, cache: None, checkpoint: None,
+        claim_auth: Some(takeover(r))))
 }
 
 fn open_bucket(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key: Secret) ->
