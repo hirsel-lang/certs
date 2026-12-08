@@ -1890,8 +1890,6 @@ pub fn place_setup(take backing: runner.Backing, sizes: store.Settings, c: Clock
     let host_dns_sync: Result[runner.triggers.Entry[SyncHostDns], std.codec.EncodeError] =
         runner.triggers.granted(code.describe(sync_host_dns))
     result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take host_dns_sync)))
-    let triggered = runner.TriggerConfig(entries: take entries,
-        author: store.Caller(issuer: 0u8, subject: list.new()))
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     wire.n_pool = PLACE_BYTES
     // The local holder can serve the rows while committing a routes declaration.
@@ -1900,7 +1898,7 @@ pub fn place_setup(take backing: runner.Backing, sizes: store.Settings, c: Clock
         session: wire, max_sessions: 2u64, proxies: list.new(), publisher_bytes: Some(PLACE_BYTES),
         listen: Network(std.net.localhost(0u16)), net: n, tasks: tasks, clock: c, random: r,
         telemetry: trace_sink, stop: runner.Stop(lag_ms: 0u64, grace_ms: 1000u64),
-        triggers: Some(take triggered), idle: None, http: None, members: None)
+        trigger_entries: take entries, idle: None, http: None, members: None)
 }
 
 /// The serving configuration of `setup` with the `seed` every run is granted. A seed with
@@ -1914,7 +1912,8 @@ pub fn serve_config(take setup: runner.PlaceSetup[Grants, Tables, ()], take seed
     let granted: runner.Grants[Grants, Tables, Seed] = runner.Grants(attempt: Some(runner.Mint(
         seed: take seed, mint: make_grants, mint_bytes: 65536u64,
         mint_steps: runner.DEFAULT_STEPS)), call: None, claim: None, bind: None)
-    Ok(runner.place_config(take setup, None, Some(take granted)))
+    let author = store.Caller(issuer: 0u8, subject: list.new())
+    Ok(result.unwrap(runner.place_config(take setup, None, Some(take granted), Some(take author))))
 }
 
 /// The Place's configuration over `backing`: `place_setup` plus `serve_config` for `seed`.
