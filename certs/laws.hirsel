@@ -62,11 +62,27 @@ fn ca(r: Random, proved: bool, limit_ms: Option[u64]) -> Ca {
         Ok(take made) => take made,
         Error(_) => fail("certs law: no CA key"),
     }
-    Ca(short_start: None, ari: false, counter: 0u64, accounts: 0u64, orders: list.new(),
-        authz: list.new(), chains: list.new(), sent: list.new(), proved: proved, dns01: false,
-        published: false, limit_ms: limit_ms, limited_at: None, early: false,
-        order_times: list.new(), violation: None, last: string.new(), key: take key,
-        public: take public)
+    Ca(
+        short_start: None,
+        ari: false,
+        counter: 0u64,
+        accounts: 0u64,
+        orders: list.new(),
+        authz: list.new(),
+        chains: list.new(),
+        sent: list.new(),
+        proved: proved,
+        dns01: false,
+        published: false,
+        limit_ms: limit_ms,
+        limited_at: None,
+        early: false,
+        order_times: list.new(),
+        violation: None,
+        last: string.new(),
+        key: take key,
+        public: take public,
+    )
 }
 
 fn answer(mut c: Ca, status: u16, body: String, take location: Option[String]) -> certs.Reply {
@@ -75,8 +91,13 @@ fn answer(mut c: Ca, status: u16, body: String, take location: Option[String]) -
     string.push_u64(mut nonce, c.counter)
     let mut raw: Bytes = list.new()
     list.append(mut raw, string.as_bytes(body))
-    certs.Reply(status: status, nonce: Some(take nonce), location: take location,
-        retry_after_ms: None, body: take raw)
+    certs.Reply(
+        status: status,
+        nonce: Some(take nonce),
+        location: take location,
+        retry_after_ms: None,
+        body: take raw,
+    )
 }
 
 fn refuse(mut c: Ca, status: u16, kind: String) -> certs.Reply {
@@ -98,15 +119,24 @@ type Envelope {
 }
 
 fn read_envelope(s: String, mut cur: std.json.Cursor) -> Result[Envelope, std.json.Error] {
-    std.json.record_of(s, mut cur, Envelope(payload: None), fn(key: String, input: String,
-        mut v: std.json.Cursor, mut e: Envelope) -> Result[(), std.json.Error] {
-        let mut value = string.new()
-        std.json.read_string(mut value, input, mut v)?
-        if key == "payload" {
-            e.payload = Some(take value)
-        }
-        Ok(())
-    })
+    std.json.record_of(
+        s,
+        mut cur,
+        Envelope(payload: None),
+        fn(
+            key: String,
+            input: String,
+            mut v: std.json.Cursor,
+            mut e: Envelope,
+        ) -> Result[(), std.json.Error] {
+            let mut value = string.new()
+            std.json.read_string(mut value, input, mut v)?
+            if key == "payload" {
+                e.payload = Some(take value)
+            }
+            Ok(())
+        },
+    )
 }
 
 // The payload of a flattened JWS (RFC 8555 section 6.2).
@@ -145,25 +175,34 @@ fn path(suffix: String) -> String {
 fn order_body(c: Ca, n: u64) -> String {
     let state = c.orders[n - 1u64]
     let mut out = string.from("{\"status\":\"")
-    string.push(mut out, match state {
-        Pending => "pending",
-        Ready => "ready",
-        Processing => "processing",
-        Valid => "valid",
-        Invalid => "invalid",
-    })
+    string.push(
+        mut out,
+        match state {
+            Pending => "pending",
+            Ready => "ready",
+            Processing => "processing",
+            Valid => "valid",
+            Invalid => "invalid",
+        },
+    )
     string.push(mut out, "\",\"identifiers\":[{\"type\":\"")
-    string.push(mut out, if c.short_start == None {
-        "dns"
-    } else {
-        "ip"
-    })
+    string.push(
+        mut out,
+        if c.short_start == None {
+            "dns"
+        } else {
+            "ip"
+        },
+    )
     string.push(mut out, "\",\"value\":\"")
-    string.push(mut out, if c.short_start == None {
-        NAME
-    } else {
-        IP_NAME
-    })
+    string.push(
+        mut out,
+        if c.short_start == None {
+            NAME
+        } else {
+            IP_NAME
+        },
+    )
     string.push(mut out, "\"}],\"authorizations\":[\"")
     string.push(mut out, numbered("/authz/", n))
     string.push(mut out, "\"],\"finalize\":\"")
@@ -175,8 +214,10 @@ fn order_body(c: Ca, n: u64) -> String {
         string.push(mut out, "\"")
     }
     if state == Invalid {
-        string.push(mut out,
-            ",\"error\":{\"type\":\"urn:ietf:params:acme:error:unauthorized\",\"detail\":\"model\"}")
+        string.push(
+            mut out,
+            ",\"error\":{\"type\":\"urn:ietf:params:acme:error:unauthorized\",\"detail\":\"model\"}",
+        )
     }
     string.push(mut out, "}")
     out
@@ -184,25 +225,32 @@ fn order_body(c: Ca, n: u64) -> String {
 
 fn challenge_body(c: Ca, n: u64) -> String {
     let state = c.authz[n - 1u64]
-    let mut out = string.from(if c.dns01 {
-        "{\"type\":\"dns-01\",\"url\":\""
-    } else {
-        "{\"type\":\"http-01\",\"url\":\""
-    })
+    let mut out = string.from(
+        if c.dns01 {
+            "{\"type\":\"dns-01\",\"url\":\""
+        } else {
+            "{\"type\":\"http-01\",\"url\":\""
+        },
+    )
     string.push(mut out, numbered("/chall/", n))
     string.push(mut out, "\",\"token\":\"")
     string.push(mut out, TOKEN)
     string.push(mut out, "\",\"status\":\"")
-    string.push(mut out, match state {
-        Waiting => "pending",
-        Checking => "processing",
-        Proved => "valid",
-        Refused => "invalid",
-    })
+    string.push(
+        mut out,
+        match state {
+            Waiting => "pending",
+            Checking => "processing",
+            Proved => "valid",
+            Refused => "invalid",
+        },
+    )
     string.push(mut out, "\"")
     if state == Refused {
-        string.push(mut out,
-            ",\"error\":{\"type\":\"urn:ietf:params:acme:error:unauthorized\",\"detail\":\"model\"}")
+        string.push(
+            mut out,
+            ",\"error\":{\"type\":\"urn:ietf:params:acme:error:unauthorized\",\"detail\":\"model\"}",
+        )
     }
     string.push(mut out, "}")
     out
@@ -210,24 +258,33 @@ fn challenge_body(c: Ca, n: u64) -> String {
 
 fn authz_body(c: Ca, n: u64) -> String {
     let mut out = string.from("{\"status\":\"")
-    string.push(mut out, match c.authz[n - 1u64] {
-        Waiting => "pending",
-        Checking => "pending",
-        Proved => "valid",
-        Refused => "invalid",
-    })
+    string.push(
+        mut out,
+        match c.authz[n - 1u64] {
+            Waiting => "pending",
+            Checking => "pending",
+            Proved => "valid",
+            Refused => "invalid",
+        },
+    )
     string.push(mut out, "\",\"identifier\":{\"type\":\"")
-    string.push(mut out, if c.short_start == None {
-        "dns"
-    } else {
-        "ip"
-    })
+    string.push(
+        mut out,
+        if c.short_start == None {
+            "dns"
+        } else {
+            "ip"
+        },
+    )
     string.push(mut out, "\",\"value\":\"")
-    string.push(mut out, if c.short_start == None {
-        NAME
-    } else {
-        IP_NAME
-    })
+    string.push(
+        mut out,
+        if c.short_start == None {
+            NAME
+        } else {
+            IP_NAME
+        },
+    )
     string.push(mut out, "\"},\"challenges\":[")
     string.push(mut out, challenge_body(c, n))
     string.push(mut out, "]}")
@@ -250,8 +307,11 @@ fn settle(mut c: Ca, n: u64) {
 
 // A leaf for NAME, valid from 2026 to 2036, as the PEM the CA serves.
 fn issue(c: Ca, r: Random, serial: u64) -> Bytes {
-    let issuer = std.x509_build.Issuer(key: secret.share(c.key), public: clone(c.public),
-        common_name: "model CA")
+    let issuer = std.x509_build.Issuer(
+        key: secret.share(c.key),
+        public: clone(c.public),
+        common_name: "model CA",
+    )
     let mut names: List[std.x509_build.San] = list.new()
     let (start_ms, end_ms, subject) = match c.short_start {
         Some(start) => {
@@ -266,8 +326,19 @@ fn issue(c: Ca, r: Random, serial: u64) -> Bytes {
     let from = option.unwrap(std.time.from_unix_ms(start_ms))
     let until = option.unwrap(std.time.from_unix_ms(end_ms))
     let mut der: Bytes = list.new()
-    if let Error(_) = std.x509_build.leaf_p256(mut der, issuer, r, c.public, serial, subject, names,
-        from, until) {
+    if let Error(
+        _,
+    ) = std.x509_build.leaf_p256(
+        mut der,
+        issuer,
+        r,
+        c.public,
+        serial,
+        subject,
+        names,
+        from,
+        until,
+    ) {
         fail("certs law: the model CA could not issue")
     }
     let mut pem: Bytes = list.new()
@@ -321,17 +392,25 @@ fn serve(mut c: Ca, x: certs.Exchange, r: Random, now: u64) -> certs.Reply {
             return violate(mut c, "GET of a resource that needs POST-as-GET")
         }
         let mut body = string.from(
-            "{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\"")
+            "{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\"",
+        )
         if c.ari {
             string.push(mut body, ",\"renewalInfo\":\"https://ca.test/renewal-info\"")
         }
         if c.short_start != None {
-            string.push(mut body,
-                ",\"meta\":{\"profiles\":{\"shortlived\":\"Short-lived certificates\"}}")
+            string.push(
+                mut body,
+                ",\"meta\":{\"profiles\":{\"shortlived\":\"Short-lived certificates\"}}",
+            )
         }
         string.push(mut body, "}")
-        return certs.Reply(status: 200u16, nonce: None, location: None, retry_after_ms: None,
-            body: string.into_bytes(take body))
+        return certs.Reply(
+            status: 200u16,
+            nonce: None,
+            location: None,
+            retry_after_ms: None,
+            body: string.into_bytes(take body),
+        )
     }
     if x.verb == Probe {
         if x.url != path("/nonce") {
@@ -413,8 +492,9 @@ fn serve(mut c: Ca, x: certs.Exchange, r: Random, now: u64) -> certs.Reply {
         if x.url == numbered("/finalize/", n) {
             settle(mut c, n)
             // Section 7.4: finalize is accepted only for a ready order, so only once.
-            if x.lookup || c.orders[n - 1u64] != Ready || !std.string.starts_with(payload,
-                "{\"csr\":\"") {
+            if x.lookup
+                || c.orders[n - 1u64] != Ready
+                || !std.string.starts_with(payload, "{\"csr\":\"") {
                 return violate(mut c, "finalize twice, by a lookup, or for an order not ready")
             }
             if c.short_start != None {
@@ -470,18 +550,26 @@ type Created {
 }
 
 fn read_created(s: String, mut cur: std.json.Cursor) -> Result[Created, std.json.Error] {
-    std.json.record_of(s, mut cur, Created(name: string.new(), content: string.new()), fn(
-        key: String, input: String, mut v: std.json.Cursor, mut r: Created) -> Result[(),
-        std.json.Error] {
-        if key == "name" {
-            std.json.read_string(mut r.name, input, mut v)?
-        } else if key == "content" {
-            std.json.read_string(mut r.content, input, mut v)?
-        } else {
-            std.json.skip_value(input, mut v)?
-        }
-        Ok(())
-    })
+    std.json.record_of(
+        s,
+        mut cur,
+        Created(name: string.new(), content: string.new()),
+        fn(
+            key: String,
+            input: String,
+            mut v: std.json.Cursor,
+            mut r: Created,
+        ) -> Result[(), std.json.Error] {
+            if key == "name" {
+                std.json.read_string(mut r.name, input, mut v)?
+            } else if key == "content" {
+                std.json.read_string(mut r.content, input, mut v)?
+            } else {
+                std.json.skip_value(input, mut v)?
+            }
+            Ok(())
+        },
+    )
 }
 
 fn record_json(mut out: String, r: Txt) {
@@ -495,8 +583,13 @@ fn record_json(mut out: String, r: Txt) {
 }
 
 fn dns_reply(status: u16, body: String) -> certs.Reply {
-    certs.Reply(status: status, nonce: None, location: None, retry_after_ms: None,
-        body: string.into_bytes(string.from(body)))
+    certs.Reply(
+        status: status,
+        nonce: None,
+        location: None,
+        retry_after_ms: None,
+        body: string.into_bytes(string.from(body)),
+    )
 }
 
 fn dns_violate(mut d: Dns, what: String) -> certs.Reply {
@@ -577,8 +670,10 @@ fn dns_serve(mut d: Dns, x: certs.DnsExchange) -> certs.Reply {
             if r.id == id {
                 gone = true
             } else {
-                list.push(mut kept,
-                    Txt(id: clone(r.id), name: clone(r.name), content: clone(r.content)))
+                list.push(
+                    mut kept,
+                    Txt(id: clone(r.id), name: clone(r.name), content: clone(r.content)),
+                )
             }
         }
         if !gone {
@@ -611,8 +706,12 @@ type Demo: send {
 }
 
 fn operate(take demo: Demo) -> Result[runner.Ended, runner.StartError] waits {
-    let Demo(config: take config, stop: take stop, status: take status, watch: take watch) =
-        take demo
+    let Demo(
+        config: take config,
+        stop: take stop,
+        status: take status,
+        watch: take watch,
+    ) = take demo
     runner.operate(take config, take stop, status, Some(take watch))
 }
 
@@ -622,18 +721,49 @@ type Running {
 }
 
 // The Place over `backing`, drawing its keys from the virtual stream `stream`.
-fn settings_over(take backing: runner.Backing, sizes: store.Settings, c: Clock, r: Random,
-    tasks: Tasks, n: Net, carrier: Sender[certs.Exchange], dns: Sender[certs.DnsExchange],
-    config: certs.Config, stream: u64, trace_sink: Telemetry) -> runner.PlaceConfig[certs.Grants,
-    certs.Tables, certs.Seed, ()] {
-    settings_with_dns(take backing, sizes, c, r, tasks, n, carrier, dns, config, stream, trace_sink,
-        false)
+fn settings_over(
+    take backing: runner.Backing,
+    sizes: store.Settings,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    carrier: Sender[certs.Exchange],
+    dns: Sender[certs.DnsExchange],
+    config: certs.Config,
+    stream: u64,
+    trace_sink: Telemetry,
+) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
+    settings_with_dns(
+        take backing,
+        sizes,
+        c,
+        r,
+        tasks,
+        n,
+        carrier,
+        dns,
+        config,
+        stream,
+        trace_sink,
+        false,
+    )
 }
 
-fn settings_with_dns(take backing: runner.Backing, sizes: store.Settings, c: Clock, r: Random,
-    tasks: Tasks, n: Net, carrier: Sender[certs.Exchange], dns: Sender[certs.DnsExchange],
-    config: certs.Config, stream: u64, trace_sink: Telemetry, advertise: bool) ->
-    runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
+fn settings_with_dns(
+    take backing: runner.Backing,
+    sizes: store.Settings,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    carrier: Sender[certs.Exchange],
+    dns: Sender[certs.DnsExchange],
+    config: certs.Config,
+    stream: u64,
+    trace_sink: Telemetry,
+    advertise: bool,
+) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
     let kek = match secret.seal(string.into_bytes("0123456789abcdef0123456789abcdef"), "wrap") {
         Ok(take sealed) => take sealed,
         Error(_) => fail("certs law: no KEK"),
@@ -645,19 +775,38 @@ fn settings_with_dns(take backing: runner.Backing, sizes: store.Settings, c: Clo
     // an entry grant and wraps keys drawn from the host.
     let token = result.unwrap(secret.seal(string.into_bytes("certs-law-token"), "redact(64)"))
     let mut grants: List[certs.DnsGrant] = list.new()
-    let api: certs.DnsApi = Cloudflare(
-        dns_cloudflare.Provider(zone_id: ZONE_ID, token: take token, ttl: 60u32))
+    let api: certs.DnsApi = Cloudflare(dns_cloudflare.Provider(
+        zone_id: ZONE_ID,
+        token: take token,
+        ttl: 60u32,
+    ))
     let entry = if advertise {
-        certs.https_grant("cf",
-            result.unwrap(certs.address_provider(take api, "example.org", channel.sender(dns), c)))
+        certs.https_grant(
+            "cf",
+            result.unwrap(certs.address_provider(take api, "example.org", channel.sender(dns), c)),
+        )
     } else {
         certs.txt_grant("cf", certs.txt_provider(take api, channel.sender(dns), c))
     }
     list.push(mut grants, take entry)
-    let seed = certs.Seed(carrier: channel.sender(carrier), dns: take grants, keks: take keks,
-        random: provide.random(stream), clock: c, config: clone(config))
-    let mut settings = match certs.place_config(take backing, sizes, take seed, c, r, tasks, n,
-        trace_sink) {
+    let seed = certs.Seed(
+        carrier: channel.sender(carrier),
+        dns: take grants,
+        keks: take keks,
+        random: provide.random(stream),
+        clock: c,
+        config: clone(config),
+    )
+    let mut settings = match certs.place_config(
+        take backing,
+        sizes,
+        take seed,
+        c,
+        r,
+        tasks,
+        n,
+        trace_sink,
+    ) {
         Ok(take made) => take made,
         Error(KekMissing()) => fail("certs law: the Place refused its KEK"),
     }
@@ -665,23 +814,50 @@ fn settings_with_dns(take backing: runner.Backing, sizes: store.Settings, c: Clo
     settings
 }
 
-fn settings_for(dir: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, carrier: Sender[
-    certs.Exchange], dns: Sender[certs.DnsExchange], config: certs.Config, trace_sink: Telemetry) ->
-    runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
+fn settings_for(
+    dir: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    carrier: Sender[certs.Exchange],
+    dns: Sender[certs.DnsExchange],
+    config: certs.Config,
+    trace_sink: Telemetry,
+) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
     let options = runner.triggers.law_options()
-    settings_over(runner.disk_backing(dir), options.settings, c, r, tasks, n, carrier, dns, config,
-        7u64, trace_sink)
+    settings_over(
+        runner.disk_backing(dir),
+        options.settings,
+        c,
+        r,
+        tasks,
+        n,
+        carrier,
+        dns,
+        config,
+        7u64,
+        trace_sink,
+    )
 }
 
-fn start_place(tasks: Tasks, take settings: runner.PlaceConfig[certs.Grants, certs.Tables,
-    certs.Seed, ()]) -> Running waits {
+fn start_place(
+    tasks: Tasks,
+    take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
+) -> Running waits {
     let (stop, stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
-    let (watch, watching): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) =
-        channel.new(1u64)
+    let (
+        watch,
+        watching,
+    ): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) = channel.new(1u64)
     let status = result.unwrap(runner.status_root())
     let allowance = result.unwrap(runner.operate_task_bytes(settings))
-    let demo = Demo(config: take settings, stop: take stopping, status: latest.handle(status),
-        watch: take watch)
+    let demo = Demo(
+        config: take settings,
+        stop: take stopping,
+        status: latest.handle(status),
+        watch: take watch,
+    )
     let running = task.spawn(tasks, bytes allowance, take demo, operate)
     let phases = result.unwrap(channel.receive(watching))
     loop {
@@ -724,8 +900,10 @@ fn receive_within[T: send](inbox: Receiver[T], c: Clock, within_ms: u64) -> Opti
     }
 }
 
-fn commit[R, E](mut db: store.Db, take attempted: Result[store.Outcome[R, E], store.Error]) ->
-    R waits {
+fn commit[R, E](
+    mut db: store.Db,
+    take attempted: Result[store.Outcome[R, E], store.Error],
+) -> R waits {
     match take attempted {
         Ok(Committed(store.Done(value: take value, ticket: ticket, ..))) => {
             result.unwrap(store.durable(mut db, ticket))
@@ -736,16 +914,21 @@ fn commit[R, E](mut db: store.Db, take attempted: Result[store.Outcome[R, E], st
 }
 
 // The Place creates its own Store: the Runner refuses one that a plain open created.
-fn found(tasks: Tasks, take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed,
-    ()]) -> () waits {
+fn found(
+    tasks: Tasks,
+    take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
+) -> () waits {
     stop_place(start_place(tasks, take settings))
 }
 
 // The catalog's write of the front group's names: NAME, answered over HTTP-01, or over
 // DNS-01 with example.org's zone row naming the granted entry "cf".
 fn name_it(dir: Dir, c: Clock, r: Random, tasks: Tasks, challenge: acme.Challenge) -> () waits {
-    name_in(result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())), NAME,
-        challenge)
+    name_in(
+        result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())),
+        NAME,
+        challenge,
+    )
 }
 
 fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> () waits {
@@ -759,19 +942,27 @@ fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> ()
     }
     list.push(mut names, runner.EdgeFeedName(name: string.from(name), challenge: method))
     let mut groups: List[runner.EdgeNameGroup] = list.new()
-    list.push(mut groups,
-        runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
-    let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
-        groups: take groups)
+    list.push(
+        mut groups,
+        runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names),
+    )
+    let arg = runner.EdgeNames(
+        catalog: store.StoreId(hi: 1u64, lo: 1u64),
+        position: 1u64,
+        groups: take groups,
+    )
     let zone = certs.SetDns(zone: "example.org", entry: Some("cf"))
-    let made = store.run(mut db, None,
-        (store.copy_env(h), store.copy_env(arg), store.copy_env(zone)), fn(mut tx, call_env) ->
-        Result[(), runner.EdgeNamesError] {
-        if let Error(_) = certs.write_dns(mut tx, call_env.0, call_env.2) {
-            return Error(StoreRefused)
-        }
-        certs.write_edge_names(mut tx, call_env.0, call_env.1)
-    })
+    let made = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(arg), store.copy_env(zone)),
+        fn(mut tx, call_env) -> Result[(), runner.EdgeNamesError] {
+            if let Error(_) = certs.write_dns(mut tx, call_env.0, call_env.2) {
+                return Error(StoreRefused)
+            }
+            certs.write_edge_names(mut tx, call_env.0, call_env.1)
+        },
+    )
     commit(mut db, take made)
     result.unwrap(store.close(take db))
 }
@@ -793,10 +984,14 @@ fn served_in(take opened: store.Db) -> Option[Bytes] waits {
 fn card_in(take opened: store.Db, name: String) -> Option[certs.CertRow] waits {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
-    let read = store.run(mut db, None, (store.copy_env(h), store.copy_env(string.from(name))), fn(
-        mut tx, call_env) -> Result[Option[certs.CertRow], store.Error] {
-        certs.certificate(tx, call_env.0, call_env.1)
-    })
+    let read = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(string.from(name))),
+        fn(mut tx, call_env) -> Result[Option[certs.CertRow], store.Error] {
+            certs.certificate(tx, call_env.0, call_env.1)
+        },
+    )
     let row = commit(mut db, take read)
     result.unwrap(store.close(take db))
     take row
@@ -812,10 +1007,14 @@ fn why(dir: Dir, c: Clock, r: Random, tasks: Tasks) -> String waits {
 fn why_in(take opened: store.Db) -> String waits {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
-    let read = store.run(mut db, None, store.copy_env(h), fn(mut tx, call_env) -> Result[Option[
-        certs.Pending], store.Error] {
-        certs.pending(tx, call_env, NAME)
-    })
+    let read = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, call_env) -> Result[Option[certs.Pending], store.Error] {
+            certs.pending(tx, call_env, NAME)
+        },
+    )
     let row = commit(mut db, take read)
     result.unwrap(store.close(take db))
     let mut out = string.from("certs law: the last order did not issue; ")
@@ -886,10 +1085,16 @@ fn carrying(take job: Carrying) waits {
 // ended.
 fn carried_by(take line: certs.Line, tasks: Tasks, take x: certs.Exchange) -> certs.Carried waits {
     let (to, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
-    let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
-    let running = task.spawn(tasks, bytes 33554432u64,
-        Carrying(line: take line, tasks: tasks, inbox: take inbox, dns: take dns_inbox), carrying)
+    let (
+        dns,
+        dns_inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+    let running = task.spawn(
+        tasks,
+        bytes 33554432u64,
+        Carrying(line: take line, tasks: tasks, inbox: take inbox, dns: take dns_inbox),
+        carrying,
+    )
     let (reply, back): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(1u64)
     let mut sent = take x
     sent.reply = take reply
@@ -921,8 +1126,13 @@ type Arrival = ToCa(certs.Exchange) | ToDns(certs.DnsExchange)
 
 // A quiet carrier can still have an issuance in flight. Once the CA's order is
 // valid, read the durable certificate row before stopping the Place.
-fn issuance_arrival(ca_inbox: Receiver[certs.Exchange], dns_inbox: Receiver[certs.DnsExchange],
-    dir: Dir, c: Clock, model: Ca) -> Option[Arrival] waits {
+fn issuance_arrival(
+    ca_inbox: Receiver[certs.Exchange],
+    dns_inbox: Receiver[certs.DnsExchange],
+    dir: Dir,
+    c: Clock,
+    model: Ca,
+) -> Option[Arrival] waits {
     let deadline = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
     let orders = list.len(model.orders)
     loop {
@@ -934,8 +1144,16 @@ fn issuance_arrival(ca_inbox: Receiver[certs.Exchange], dns_inbox: Receiver[cert
         }
         if orders != 0u64 && model.orders[orders - 1u64] == Valid {
             let capture = result.unwrap(store.open_read_only(dir, c, runner.triggers.law_options()))
-            let table: store.Table[String, certs.CertRow] = result.unwrap(store.read_only_table(
-                capture, "certs.certs", std.codec.key_string(), std.codec.of()))
+            let table: store.Table[
+                String,
+                certs.CertRow,
+            ] = result
+                .unwrap(store.read_only_table(
+                capture,
+                "certs.certs",
+                std.codec.key_string(),
+                std.codec.of(),
+            ))
             if let Some(_) = result.unwrap(store.read_only_get(capture, table, NAME)) {
                 return None
             }
@@ -953,19 +1171,31 @@ fn issuance_arrival(ca_inbox: Receiver[certs.Exchange], dns_inbox: Receiver[cert
 // request numbered `at` is outside it: `Started` is durable and no result is. A new
 // Place over the same Store then runs to issuance. Over DNS-01 the requests to the DNS
 // provider are numbered and cut alike. Returns how many requests the carriers saw.
-fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: acme.Challenge,
-    take cut: Option[Cut], trace_sink: Telemetry) -> u64 waits {
+fn issuance(
+    parent: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    challenge: acme.Challenge,
+    take cut: Option[Cut],
+    trace_sink: Telemetry,
+) -> u64 waits {
     let dir = fresh_dir(parent)
     name_it(dir, c, r, tasks, challenge)
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
-    let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        4u64)
+    let (
+        dns,
+        dns_inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(4u64)
     let config = law_config()
     let mut model = ca(r, true, None)
     model.dns01 = challenge == Dns01
     let mut zone = Dns(made: 0u64, records: list.new(), violation: None)
-    let mut place = start_place(tasks,
-        settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink))
+    let mut place = start_place(
+        tasks,
+        settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink),
+    )
     let mut pending = take cut
     let mut unsent: Option[Again] = None
     let mut seen = 0u64
@@ -989,15 +1219,34 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
                     fail("certs law: an unreached cut fell on a DNS request")
                 }
                 unsent = Some(Again(verb: x.verb, url: clone(x.url), payload: payload_of(x.body)))
-                let certs.Exchange(step: take step, id: take id, lookup: lookup, verb: verb,
-                    url: take url, body: take body, reply: take place_reply) = take x
-                let (unused, _): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(
-                    1u64)
-                let rebuilt = certs.Exchange(step: take step, id: take id, lookup: lookup,
-                    verb: verb, url: take url, body: take body, reply: take unused)
+                let certs.Exchange(
+                    step: take step,
+                    id: take id,
+                    lookup: lookup,
+                    verb: verb,
+                    url: take url,
+                    body: take body,
+                    reply: take place_reply,
+                ) = take x
+                let (
+                    unused,
+                    _,
+                ): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(1u64)
+                let rebuilt = certs.Exchange(
+                    step: take step,
+                    id: take id,
+                    lookup: lookup,
+                    verb: verb,
+                    url: take url,
+                    body: take body,
+                    reply: take unused,
+                )
                 let line = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
-                let carried = carried_by(take line, tasks,
-                    to_loopback(take rebuilt, refused_port(n)))
+                let carried = carried_by(
+                    take line,
+                    tasks,
+                    to_loopback(take rebuilt, refused_port(n)),
+                )
                 let Unsent = carried else {
                     fail("certs law: a refused connect was not Unsent")
                 }
@@ -1017,8 +1266,10 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
             }
             stop_place(take place)
             let _ = take arrived
-            let again = start_place(tasks,
-                settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink))
+            let again = start_place(
+                tasks,
+                settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink),
+            )
             place = take again
             continue
         }
@@ -1029,10 +1280,12 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
                 let wanted = take unsent
                 unsent = None
                 if let Some(want) = view wanted {
-                    if x.verb != want.verb || x.url != want.url || payload_of(x.body) !=
-                        want.payload {
+                    if x.verb != want.verb
+                        || x.url != want.url
+                        || payload_of(x.body) != want.payload {
                         let mut out = string.from(
-                            "certs law: after an unsent request the next one was not it again: ")
+                            "certs law: after an unsent request the next one was not it again: ",
+                        )
                         string.push(mut out, want.url)
                         string.push(mut out, " then ")
                         string.push(mut out, x.url)
@@ -1094,18 +1347,40 @@ fn issuance(parent: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, challenge: a
 // marked ready only while its record is at the provider, no record is created twice or
 // deleted when absent, and none is left once the authorisation settles.
 @test
-fn certs_one_sender(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Telemetry) ->
-    Result[(), ()] waits {
+fn certs_one_sender(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let mut kinds: List[acme.Challenge] = list.new()
     list.push(mut kinds, Http01)
     list.push(mut kinds, Dns01)
     for challenge in kinds {
         let requests = issuance(d, c, r, tasks, n, challenge, None, trace_sink)
         for at in 0u64 .. requests {
-            let _ = issuance(d, c, r, tasks, n, challenge, Some(Cut(at: at, loss: Request)),
-                trace_sink)
-            let _ = issuance(d, c, r, tasks, n, challenge, Some(Cut(at: at, loss: Reply)),
-                trace_sink)
+            let _ = issuance(
+                d,
+                c,
+                r,
+                tasks,
+                n,
+                challenge,
+                Some(Cut(at: at, loss: Request)),
+                trace_sink,
+            )
+            let _ = issuance(
+                d,
+                c,
+                r,
+                tasks,
+                n,
+                challenge,
+                Some(Cut(at: at, loss: Reply)),
+                trace_sink,
+            )
         }
     }
     Ok(())
@@ -1115,8 +1390,14 @@ fn certs_one_sender(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, trace_sin
 // refused, it answers Unsent, and the Place's next request to the CA is the same request,
 // not the lookup a doubtful one takes. The issuance then completes with one account.
 @test
-fn certs_unsent_sends_again(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
-    trace_sink: Telemetry) -> Result[(), ()] waits {
+fn certs_unsent_sends_again(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let requests = issuance(d, c, r, tasks, n, Http01, None, trace_sink)
     for at in 0u64 .. requests {
         let _ = issuance(d, c, r, tasks, n, Http01, Some(Cut(at: at, loss: Unreached)), trace_sink)
@@ -1131,14 +1412,23 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
     let mut names: List[runner.EdgeFeedName] = list.new()
     list.push(mut names, runner.EdgeFeedName(name: string.from(IP_NAME), challenge: Dns01))
     let mut groups: List[runner.EdgeNameGroup] = list.new()
-    list.push(mut groups,
-        runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
-    let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
-        groups: take groups)
-    let denied = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(mut tx, e) ->
-        Result[(), runner.EdgeNamesError] {
-        certs.write_edge_names(mut tx, e.0, e.1)
-    })
+    list.push(
+        mut groups,
+        runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names),
+    )
+    let arg = runner.EdgeNames(
+        catalog: store.StoreId(hi: 1u64, lo: 1u64),
+        position: 1u64,
+        groups: take groups,
+    )
+    let denied = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(arg)),
+        fn(mut tx, e) -> Result[(), runner.EdgeNamesError] {
+            certs.write_edge_names(mut tx, e.0, e.1)
+        },
+    )
     let Ok(Aborted(store.Undone(value: ChallengeForIp(name), ..))) = view denied else {
         fail("certs law: an IP declaration did not return the DNS-01 refusal")
     }
@@ -1151,21 +1441,32 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
 /// A shortlived IP issuance stores the IP chain and arms renewal in ARI's window,
 /// or around day four when the directory offers no ARI resource.
 @test
-fn shortlived_ip_renewal(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
-    trace_sink: Telemetry) -> Result[(), ()] waits {
+fn shortlived_ip_renewal(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     refuse_ip_dns(d, c, r, tasks)
     for ari in [false, true] {
         let dir = fresh_dir(d)
-        name_in(result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())), IP_NAME,
-            Http01)
+        name_in(
+            result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())),
+            IP_NAME,
+            Http01,
+        )
         let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
         let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
         let mut model = ca(r, true, None)
         let start = host.wall_ms(c) / 1000u64 * 1000u64
         model.short_start = Some(start)
         model.ari = ari
-        let place = start_place(tasks,
-            settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink))
+        let place = start_place(
+            tasks,
+            settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink),
+        )
         let mut received_chain = false
         let mut received_ari = false
         while !received_chain || (ari && !received_ari) {
@@ -1173,8 +1474,8 @@ fn shortlived_ip_renewal(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
                 fail("certs law: the IP order stopped before the CA issued a chain and schedule")
             }
             received_chain = received_chain || x.url == numbered("/cert/", 1u64)
-            received_ari = received_ari || std.string.starts_with(x.url,
-                "https://ca.test/renewal-info/")
+            received_ari = received_ari
+                || std.string.starts_with(x.url, "https://ca.test/renewal-info/")
             let replied = serve(mut model, x, r, host.mono_ns(c))
             let _ = channel.send(x.reply, Replied(take replied))
             if let Some(what) = view model.violation {
@@ -1185,8 +1486,9 @@ fn shortlived_ip_renewal(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
         stop_place(take place)
         let mut options = runner.triggers.law_options()
         options.settings.create = Some(false)
-        let Some(cert) = card_in(result.unwrap(store.open(tasks, dir, c, r, options)),
-            IP_NAME) else {
+        let Some(
+            cert,
+        ) = card_in(result.unwrap(store.open(tasks, dir, c, r, options)), IP_NAME) else {
             fail("certs law: the CA's IP chain was never installed")
         }
         let (first, last) = if ari {
@@ -1194,8 +1496,10 @@ fn shortlived_ip_renewal(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
         } else {
             (106u64, 115u64)
         }
-        if cert.chain != model.chains[0u64] || cert.not_after != start + 160u64 * HOUR ||
-            cert.renew_at < start + first * HOUR || cert.renew_at >= start + last * HOUR {
+        if cert.chain != model.chains[0u64]
+            || cert.not_after != start + 160u64 * HOUR
+            || cert.renew_at < start + first * HOUR
+            || cert.renew_at >= start + last * HOUR {
             fail("certs law: the IP chain or its renewal time is wrong")
         }
     }
@@ -1233,8 +1537,13 @@ fn bucket_sizes() -> store.Settings {
 }
 
 fn spot(endpoint: String) -> s3.Bucket {
-    s3.Bucket(endpoint: string.from(endpoint), aws_region: "us-east-1", bucket: "certs-law",
-        prefix: "", style: Path)
+    s3.Bucket(
+        endpoint: string.from(endpoint),
+        aws_region: "us-east-1",
+        bucket: "certs-law",
+        prefix: "",
+        style: Path,
+    )
 }
 
 // An opening that takes the Place's claim from whoever holds it.
@@ -1245,18 +1554,42 @@ fn takeover(r: Random) -> store.ClaimAuth {
 }
 
 fn bucket(n: Net, r: Random, endpoint: String, key: Secret) -> runner.Backing {
-    runner.bucket_backing(runner.BucketBacking(net: n, place: spot(endpoint),
-        credentials: std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), lanes: lanes(),
-        level: "bucket", op_ms: 15000u64, cache: None, checkpoint: None,
-        claim_auth: Some(takeover(r))))
+    runner
+        .bucket_backing(runner.BucketBacking(
+        net: n,
+        place: spot(endpoint),
+        credentials: std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""),
+        lanes: lanes(),
+        level: "bucket",
+        op_ms: 15000u64,
+        cache: None,
+        checkpoint: None,
+        claim_auth: Some(takeover(r)),
+    ))
 }
 
-fn open_bucket(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key: Secret) ->
-    store.Db waits {
+fn open_bucket(
+    n: Net,
+    tasks: Tasks,
+    c: Clock,
+    r: Random,
+    endpoint: String,
+    key: Secret,
+) -> store.Db waits {
     let due = std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)
-    let client = result.unwrap(s3.start(n, tasks, spot(endpoint),
-        std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(),
-        due))
+    let client = result
+        .unwrap(s3.start(
+        n,
+        tasks,
+        spot(endpoint),
+        std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""),
+        None,
+        System,
+        c,
+        r,
+        lanes(),
+        due,
+    ))
     let authority = store.object_authority(take client, "bucket", 15000u64)
     let mut opening = store.writer_opening(Bucket(Lanes(lanes())), 134217728u64, bucket_sizes())
     opening.settings.create = Some(false)
@@ -1268,8 +1601,12 @@ fn open_bucket(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key:
 }
 
 // The next request from either host: true marks the first host's.
-fn next_of(first: Receiver[certs.Exchange], second: Receiver[certs.Exchange], c: Clock,
-    within_ms: u64) -> Option[(bool, certs.Exchange)] waits {
+fn next_of(
+    first: Receiver[certs.Exchange],
+    second: Receiver[certs.Exchange],
+    c: Clock,
+    within_ms: u64,
+) -> Option[(bool, certs.Exchange)] waits {
     let deadline = int.saturating_add(host.mono_ns(c), within_ms * 1000000u64)
     loop {
         if let Ok(take x) = channel.try_receive(first) {
@@ -1293,34 +1630,87 @@ type Move: key = Unsent | Delivered
 
 // One issuance of NAME on one bucket by two hosts. Every request either host hands its
 // carrier reaches the model CA, except the one `Unsent` drops.
-fn moved(c: Clock, r: Random, tasks: Tasks, n: Net, at: u64, how: Move, trace_sink: Telemetry) ->
-    bool waits {
+fn moved(
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    at: u64,
+    how: Move,
+    trace_sink: Telemetry,
+) -> bool waits {
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 64u16))
-    let key = result.unwrap(
-        secret.seal(string.into_bytes(string.from("certs-law-bucket-secret-key-00000")), "kdf"))
-    let service = s3.sim.Loopback(bucket: "certs-law", access_key: "AKIACERTSLAW",
-        aws_region: "us-east-1", root: secret.share(key), exists_status: 412u16,
-        max_body: 16777216u64)
-    let s3 = task.spawn(tasks, bytes 16777216u64,
-        S3(listener: take listener, service: take service, clock: c), serve_s3)
+    let key = result
+        .unwrap(secret.seal(
+        string.into_bytes(string.from("certs-law-bucket-secret-key-00000")),
+        "kdf",
+    ))
+    let service = s3.sim.Loopback(
+        bucket: "certs-law",
+        access_key: "AKIACERTSLAW",
+        aws_region: "us-east-1",
+        root: secret.share(key),
+        exists_status: 412u16,
+        max_body: 16777216u64,
+    )
+    let s3 = task.spawn(
+        tasks,
+        bytes 16777216u64,
+        S3(listener: take listener, service: take service, clock: c),
+        serve_s3,
+    )
     let mut endpoint = string.from("http://127.0.0.1:")
     string.push_u64(mut endpoint, int.widen(addr.port))
     let (unused, closed): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     // The names here are answered over HTTP-01: the DNS provider hears nothing.
-    let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
-    found(tasks, settings_over(bucket(n, r, endpoint, key), bucket_sizes(), c, r, tasks, n, unused,
-        dns, law_config(), 7u64, trace_sink))
+    let (
+        dns,
+        dns_inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+    found(
+        tasks,
+        settings_over(
+            bucket(n, r, endpoint, key),
+            bucket_sizes(),
+            c,
+            r,
+            tasks,
+            n,
+            unused,
+            dns,
+            law_config(),
+            7u64,
+            trace_sink,
+        ),
+    )
     let _ = take closed
     name_in(open_bucket(n, tasks, c, r, endpoint, key), NAME, Http01)
-    let (to_first, from_first): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(
-        4u64)
-    let (to_second, from_second): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(
-        4u64)
+    let (
+        to_first,
+        from_first,
+    ): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+    let (
+        to_second,
+        from_second,
+    ): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
     let config = law_config()
     let mut model = ca(r, true, None)
-    let first = start_place(tasks, settings_over(bucket(n, r, endpoint, key), bucket_sizes(), c, r,
-        tasks, n, to_first, dns, config, 7u64, trace_sink))
+    let first = start_place(
+        tasks,
+        settings_over(
+            bucket(n, r, endpoint, key),
+            bucket_sizes(),
+            c,
+            r,
+            tasks,
+            n,
+            to_first,
+            dns,
+            config,
+            7u64,
+            trace_sink,
+        ),
+    )
     let mut seen = 0u64
     let mut outside: Option[certs.Exchange] = None
     loop {
@@ -1345,14 +1735,42 @@ fn moved(c: Clock, r: Random, tasks: Tasks, n: Net, at: u64, how: Move, trace_si
     let x = option.unwrap(take outside)
     let second = match how {
         Unsent => {
-            let opened = start_place(tasks, settings_over(bucket(n, r, endpoint, key),
-                bucket_sizes(), c, r, tasks, n, to_second, dns, config, 8u64, trace_sink))
+            let opened = start_place(
+                tasks,
+                settings_over(
+                    bucket(n, r, endpoint, key),
+                    bucket_sizes(),
+                    c,
+                    r,
+                    tasks,
+                    n,
+                    to_second,
+                    dns,
+                    config,
+                    8u64,
+                    trace_sink,
+                ),
+            )
             let _ = take x
             take opened
         },
         Delivered => {
-            let opened = start_place(tasks, settings_over(bucket(n, r, endpoint, key),
-                bucket_sizes(), c, r, tasks, n, to_second, dns, config, 8u64, trace_sink))
+            let opened = start_place(
+                tasks,
+                settings_over(
+                    bucket(n, r, endpoint, key),
+                    bucket_sizes(),
+                    c,
+                    r,
+                    tasks,
+                    n,
+                    to_second,
+                    dns,
+                    config,
+                    8u64,
+                    trace_sink,
+                ),
+            )
             let replied = serve(mut model, x, r, host.mono_ns(c))
             let _ = channel.send(x.reply, Replied(take replied))
             take opened
@@ -1416,8 +1834,14 @@ fn moved(c: Clock, r: Random, tasks: Tasks, n: Net, at: u64, how: Move, trace_si
 // each step at most once, no lookup changes the CA, the host that lost the claim hands
 // its carrier nothing more, and the order issues exactly the chain that is served.
 @test
-fn certs_one_sender_two_hosts(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
-    trace_sink: Telemetry) -> Result[(), ()] waits {
+fn certs_one_sender_two_hosts(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let _ = d
     for at in 0u64 .. 64u64 {
         if !moved(c, r, tasks, n, at, Unsent, trace_sink) {
@@ -1439,8 +1863,10 @@ const KEY_STREAM: u64 = 9038u64
 // it is wrapped: the scalar, then the uncompressed public point.
 fn p256_document(scalar: Bytes, public: Bytes) -> Bytes {
     let mut doc: Bytes = list.new()
-    let _ = std.hex.decode(mut doc,
-        b"308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420")
+    let _ = std.hex.decode(
+        mut doc,
+        b"308187020100301306072a8648ce3d020106082a8648ce3d030107046d306b0201010420",
+    )
     list.append(mut doc, scalar)
     let _ = std.hex.decode(mut doc, b"a144034200")
     list.append(mut doc, public)
@@ -1475,24 +1901,52 @@ fn one_key(scalar: Bytes, public: Bytes) -> bool {
         return false
     }
     let mut signature: Bytes = list.with_capacity(64u64)
-    match secret.sign(sealed, P256, provide.random(1u64), b"key_never_clear_at_rest",
-        mut signature) {
+    match secret.sign(
+        sealed,
+        P256,
+        provide.random(1u64),
+        b"key_never_clear_at_rest",
+        mut signature,
+    ) {
         Ok(_) => true,
         Error(_) => false,
     }
 }
 
-fn bucket_objects(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, key: Secret) -> List[
-    Bytes] waits {
-    let mut client = result.unwrap(s3.start(n, tasks, spot(endpoint),
-        std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""), None, System, c, r, lanes(),
-        std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)))
+fn bucket_objects(
+    n: Net,
+    tasks: Tasks,
+    c: Clock,
+    r: Random,
+    endpoint: String,
+    key: Secret,
+) -> List[Bytes] waits {
+    let mut client = result
+        .unwrap(s3.start(
+        n,
+        tasks,
+        spot(endpoint),
+        std.cred.from_secret("AKIACERTSLAW", secret.share(key), ""),
+        None,
+        System,
+        c,
+        r,
+        lanes(),
+        std.clock.deadline_after_ms(host.mono_ns(c), 15000u64),
+    ))
     let mut names: List[String] = list.new()
     let mut after = string.new()
     loop {
         let mut entries: List[s3.Entry] = list.with_capacity(64u64)
-        let page = result.unwrap(s3.list(mut client, mut entries, "", after, 64,
-            std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)))
+        let page = result
+            .unwrap(s3.list(
+            mut client,
+            mut entries,
+            "",
+            after,
+            64,
+            std.clock.deadline_after_ms(host.mono_ns(c), 15000u64),
+        ))
         for e in entries {
             let mut name = string.new()
             s3.push_key(mut name, e.key)
@@ -1506,8 +1960,15 @@ fn bucket_objects(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, k
     }
     let mut out: List[Bytes] = list.new()
     for name in names {
-        let (got, take body) = s3.fetch(mut client, name, list.with_capacity(1048576u64),
-            std.clock.deadline_after_ms(host.mono_ns(c), 15000u64))
+        let (
+            got,
+            take body,
+        ) = s3.fetch(
+            mut client,
+            name,
+            list.with_capacity(1048576u64),
+            std.clock.deadline_after_ms(host.mono_ns(c), 15000u64),
+        )
         if let Error(_) = got {
             fail("certs law: an object could not be read")
         }
@@ -1525,8 +1986,14 @@ fn bucket_objects(n: Net, tasks: Tasks, c: Clock, r: Random, endpoint: String, k
 // that shows the search reads what the Place wrote for these very keys. Catches a key
 // written unwrapped.
 @test
-fn key_never_clear_at_rest(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
-    trace_sink: Telemetry) -> Result[(), ()] waits {
+fn key_never_clear_at_rest(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let _ = d
     let mut drawn: Bytes = list.with_capacity(64u64)
     host.random(provide.random(KEY_STREAM), mut drawn)
@@ -1549,26 +2016,68 @@ fn key_never_clear_at_rest(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
         fail("certs law: the known bytes are not the scalars of the keys the stream draws")
     }
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 64u16))
-    let key = result.unwrap(
-        secret.seal(string.into_bytes(string.from("certs-law-bucket-secret-key-00000")), "kdf"))
-    let service = s3.sim.Loopback(bucket: "certs-law", access_key: "AKIACERTSLAW",
-        aws_region: "us-east-1", root: secret.share(key), exists_status: 412u16,
-        max_body: 16777216u64)
-    let s3 = task.spawn(tasks, bytes 16777216u64,
-        S3(listener: take listener, service: take service, clock: c), serve_s3)
+    let key = result
+        .unwrap(secret.seal(
+        string.into_bytes(string.from("certs-law-bucket-secret-key-00000")),
+        "kdf",
+    ))
+    let service = s3.sim.Loopback(
+        bucket: "certs-law",
+        access_key: "AKIACERTSLAW",
+        aws_region: "us-east-1",
+        root: secret.share(key),
+        exists_status: 412u16,
+        max_body: 16777216u64,
+    )
+    let s3 = task.spawn(
+        tasks,
+        bytes 16777216u64,
+        S3(listener: take listener, service: take service, clock: c),
+        serve_s3,
+    )
     let mut endpoint = string.from("http://127.0.0.1:")
     string.push_u64(mut endpoint, int.widen(addr.port))
     let (unused, closed): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     // The names here are answered over HTTP-01: the DNS provider hears nothing.
-    let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
-    found(tasks, settings_over(bucket(n, r, endpoint, key), bucket_sizes(), c, r, tasks, n, unused,
-        dns, law_config(), KEY_STREAM, trace_sink))
+    let (
+        dns,
+        dns_inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+    found(
+        tasks,
+        settings_over(
+            bucket(n, r, endpoint, key),
+            bucket_sizes(),
+            c,
+            r,
+            tasks,
+            n,
+            unused,
+            dns,
+            law_config(),
+            KEY_STREAM,
+            trace_sink,
+        ),
+    )
     let _ = take closed
     name_in(open_bucket(n, tasks, c, r, endpoint, key), NAME, Http01)
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
-    let running = start_place(tasks, settings_over(bucket(n, r, endpoint, key), bucket_sizes(), c,
-        r, tasks, n, carrier, dns, law_config(), KEY_STREAM, trace_sink))
+    let running = start_place(
+        tasks,
+        settings_over(
+            bucket(n, r, endpoint, key),
+            bucket_sizes(),
+            c,
+            r,
+            tasks,
+            n,
+            carrier,
+            dns,
+            law_config(),
+            KEY_STREAM,
+            trace_sink,
+        ),
+    )
     // The first request is handed over only after its `Started` is durable (CERT-2).
     let asked = receive_within(inbox, c, 20000u64)
     stop_place(take running)
@@ -1633,8 +2142,14 @@ const ORDERS: u64 = 5u64
 // oracle: nothing arrives before the Retry-After the CA gave, and the new orders it
 // counted fit the budget of PER_WINDOW per WINDOW_MS over the time the run took.
 @test
-fn renew_budget(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Telemetry) -> Result[
-    (), ()] waits {
+fn renew_budget(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let dir = fresh_dir(d)
     name_it(dir, c, r, tasks, Http01)
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
@@ -1644,8 +2159,10 @@ fn renew_budget(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: T
     config.failures = certs.Limit(count: 1000u64, window_ms: 3600000u64)
     let mut model = ca(r, false, Some(RETRY_AFTER_MS))
     let started = host.mono_ns(c)
-    let place = start_place(tasks,
-        settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink))
+    let place = start_place(
+        tasks,
+        settings_for(dir, c, r, tasks, n, carrier, dns, config, trace_sink),
+    )
     while list.len(model.order_times) < ORDERS {
         let Some(take x) = receive_within(inbox, c, 20000u64) else {
             fail("certs law: the Place stopped ordering")
@@ -1682,12 +2199,21 @@ fn identity() -> Identity {
     let v = provide.random(9050)
     let mut ca_public: Bytes = list.with_capacity(65)
     let ca_key = result.unwrap(secret.sign_key(P256, v, "sign(p256)", mut ca_public))
-    let issuer = std.x509_build.Issuer(key: take ca_key, public: take ca_public,
-        common_name: string.from("certs carrier law CA"))
+    let issuer = std.x509_build.Issuer(
+        key: take ca_key,
+        public: take ca_public,
+        common_name: string.from("certs carrier law CA"),
+    )
     let mut authority: Bytes = list.new()
-    result.unwrap(std.x509_build.ca_p256(mut authority, issuer, v, 1,
+    result
+        .unwrap(std.x509_build.ca_p256(
+        mut authority,
+        issuer,
+        v,
+        1,
         option.unwrap(std.time.from_unix_ms(0)),
-        option.unwrap(std.time.from_unix_ms(4102444800000))))
+        option.unwrap(std.time.from_unix_ms(4102444800000)),
+    ))
     let mut roots: Bytes = list.new()
     result.unwrap(std.pem.write(mut roots, Certificate, authority, 65536))
     let mut public: Bytes = list.with_capacity(65)
@@ -1695,9 +2221,18 @@ fn identity() -> Identity {
     let mut sans: List[std.x509_build.San] = list.new()
     list.push(mut sans, Address(std.net.LOCALHOST_V4))
     let mut leaf: Bytes = list.new()
-    result.unwrap(std.x509_build.leaf_p256(mut leaf, issuer, v, public, 2, string.from("127.0.0.1"),
-        sans, option.unwrap(std.time.from_unix_ms(0)),
-        option.unwrap(std.time.from_unix_ms(4102444800000))))
+    result
+        .unwrap(std.x509_build.leaf_p256(
+        mut leaf,
+        issuer,
+        v,
+        public,
+        2,
+        string.from("127.0.0.1"),
+        sans,
+        option.unwrap(std.time.from_unix_ms(0)),
+        option.unwrap(std.time.from_unix_ms(4102444800000)),
+    ))
     let mut chain: List[Bytes] = list.new()
     list.push(mut chain, take leaf)
     Identity(roots: take roots, chain: take chain, key: take key)
@@ -1716,8 +2251,15 @@ fn asking(take job: Asking) -> certs.Carried waits {
 
 fn exchange_to(verb: certs.Verb, url: String, body: Bytes) -> certs.Exchange {
     let (reply, _): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(1u64)
-    certs.Exchange(step: None, id: list.new(), lookup: false, verb: verb, url: string.from(url),
-        body: clone(body), reply: take reply)
+    certs.Exchange(
+        step: None,
+        id: list.new(),
+        lookup: false,
+        verb: verb,
+        url: string.from(url),
+        body: clone(body),
+        reply: take reply,
+    )
 }
 
 fn head_end(read: Bytes) -> Option[u64] {
@@ -1726,8 +2268,10 @@ fn head_end(read: Bytes) -> Option[u64] {
         return None
     }
     for i in 0u64 .. n - 3u64 {
-        if read[i] == b'\r' && read[i + 1u64] == b'\n' && read[i + 2u64] == b'\r' && read[i +
-            3u64] == b'\n' {
+        if read[i] == b'\r'
+            && read[i + 1u64] == b'\n'
+            && read[i + 2u64] == b'\r'
+            && read[i + 3u64] == b'\n' {
             return Some(i + 4u64)
         }
     }
@@ -1738,8 +2282,15 @@ fn head_end(read: Bytes) -> Option[u64] {
 // `at`) over `line`, the peer reads the whole request (its head and `body_len` body
 // bytes) and then writes `response`, or closes without a byte when it is None.
 // Returns the request bytes the peer read and what the carrier answered.
-fn against_peer(n: Net, tasks: Tasks, take line: certs.Line, verb: certs.Verb, at: String,
-    body: Bytes, response: Option[Bytes]) -> (Bytes, certs.Carried) waits {
+fn against_peer(
+    n: Net,
+    tasks: Tasks,
+    take line: certs.Line,
+    verb: certs.Verb,
+    at: String,
+    body: Bytes,
+    response: Option[Bytes],
+) -> (Bytes, certs.Carried) waits {
     let me = identity()
     let (take opened, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let mut listener = take opened
@@ -1748,8 +2299,12 @@ fn against_peer(n: Net, tasks: Tasks, take line: certs.Line, verb: certs.Verb, a
     string.push(mut url, at)
     let mut trusted = take line
     trusted.trust = Roots(clone(me.roots))
-    let client = task.spawn(tasks, bytes 67108864u64,
-        Asking(line: take trusted, tasks: tasks, x: exchange_to(verb, url, body)), asking)
+    let client = task.spawn(
+        tasks,
+        bytes 67108864u64,
+        Asking(line: take trusted, tasks: tasks, x: exchange_to(verb, url, body)),
+        asking,
+    )
     let (socket, _) = result.unwrap(host.accept(mut listener, Never))
     let hello = result.unwrap(tls.hello(take socket, Never))
     let mut alpn: List[String] = list.new()
@@ -1786,9 +2341,21 @@ fn certs_carrier_reads_retry_after_date(c: Clock, tasks: Tasks, n: Net) -> Resul
     let (fixed, hand) = provide.clock(0, 946684739000)
     let line = certs.Line(net: n, clock: fixed, trust: System, wait_ms: 10000u64)
     let empty: Bytes = list.new()
-    let (_, carried) = against_peer(n, tasks, take line, Fetch, "/directory", empty, Some(
-        string.into_bytes(string.from(
-        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: Fri, 31 Dec 1999 23:59:59 GMT\r\nContent-Length: 0\r\n\r\n"))))
+    let (
+        _,
+        carried,
+    ) = against_peer(
+        n,
+        tasks,
+        take line,
+        Fetch,
+        "/directory",
+        empty,
+        Some(string
+            .into_bytes(string.from(
+            "HTTP/1.1 503 Service Unavailable\r\nRetry-After: Fri, 31 Dec 1999 23:59:59 GMT\r\nContent-Length: 0\r\n\r\n",
+        ))),
+    )
     let _ = take hand
     let Replied(reply) = carried else {
         fail("certs law: a 503 with a Retry-After date was not a Reply")
@@ -1827,11 +2394,23 @@ fn certs_carrier_doubt_and_unsent(c: Clock, tasks: Tasks, n: Net) -> Result[(), 
 // application/jose+json.
 @test
 fn certs_carrier_submit_is_jose_post(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] waits {
-    let body = string.into_bytes(string.from(
-        "{\"protected\":\"eyJhbGciOiJFUzI1NiJ9\",\"payload\":\"\",\"signature\":\"c2ln\"}"))
+    let body = string
+        .into_bytes(string.from(
+        "{\"protected\":\"eyJhbGciOiJFUzI1NiJ9\",\"payload\":\"\",\"signature\":\"c2ln\"}",
+    ))
     let line = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
-    let (request, carried) = against_peer(n, tasks, take line, Submit, "/new-order", body,
-        Some(string.into_bytes(string.from("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"))))
+    let (
+        request,
+        carried,
+    ) = against_peer(
+        n,
+        tasks,
+        take line,
+        Submit,
+        "/new-order",
+        body,
+        Some(string.into_bytes(string.from("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"))),
+    )
     let Replied(reply) = carried else {
         fail("certs law: an answered Submit was not a Reply")
     }
@@ -1843,19 +2422,39 @@ fn certs_carrier_submit_is_jose_post(c: Clock, tasks: Tasks, n: Net) -> Result[(
     }
     let mut lowered = string.new()
     string.push_lower(mut lowered, head)
-    if reply.status != 201u16 || !string.starts_with(head, "POST /new-order HTTP/1.1\r\n") ||
-        !string.contains(lowered, "\r\ncontent-type: application/jose+json\r\n") || list.slice(
-        request, end, list.len(request)) != body {
+    if reply.status != 201u16
+        || !string.starts_with(head, "POST /new-order HTTP/1.1\r\n")
+        || !string.contains(lowered, "\r\ncontent-type: application/jose+json\r\n")
+        || list.slice(request, end, list.len(request)) != body {
         fail("certs law: a Submit did not arrive as a JOSE POST of its body")
     }
     Ok(())
 }
 
-fn https_settings(dir: Dir, c: Clock, r: Random, tasks: Tasks, n: Net, carrier: Sender[
-    certs.Exchange], dns: Sender[certs.DnsExchange], trace_sink: Telemetry) -> runner.PlaceConfig[
-    certs.Grants, certs.Tables, certs.Seed, ()] {
-    settings_with_dns(runner.disk_backing(dir), runner.triggers.law_options().settings, c, r, tasks,
-        n, carrier, dns, certs.defaults(), 7u64, trace_sink, true)
+fn https_settings(
+    dir: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    carrier: Sender[certs.Exchange],
+    dns: Sender[certs.DnsExchange],
+    trace_sink: Telemetry,
+) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
+    settings_with_dns(
+        runner.disk_backing(dir),
+        runner.triggers.law_options().settings,
+        c,
+        r,
+        tasks,
+        n,
+        carrier,
+        dns,
+        certs.defaults(),
+        7u64,
+        trace_sink,
+        true,
+    )
 }
 
 fn assert_https_request(request: std.http_client.Fetch, method: String, uri: String) {
@@ -1872,16 +2471,24 @@ fn assert_https_request(request: std.http_client.Fetch, method: String, uri: Str
     }
 }
 
-fn next_https_exchange(inbox: Receiver[certs.DnsExchange], until: Until) ->
-    certs.DnsExchange waits {
+fn next_https_exchange(
+    inbox: Receiver[certs.DnsExchange],
+    until: Until,
+) -> certs.DnsExchange waits {
     let Ok(take x) = channel.receive_until(inbox, until) else {
         fail("the certs Place never converged the served name's HTTPS record")
     }
     take x
 }
 
-fn https_exchange(inbox: Receiver[certs.DnsExchange], c: Clock, method: String, uri: String,
-    body: Bytes, response: String) waits {
+fn https_exchange(
+    inbox: Receiver[certs.DnsExchange],
+    c: Clock,
+    method: String,
+    uri: String,
+    body: Bytes,
+    response: String,
+) waits {
     let stop = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
     let x = next_https_exchange(inbox, At(c, stop))
     assert_https_request(x.request, method, uri)
@@ -1913,8 +2520,11 @@ fn withdraw_https(inbox: Receiver[certs.DnsExchange], c: Clock, query: String, l
         if !read {
             fail("certs deleted an HTTPS record before listing it")
         }
-        result.unwrap(
-            channel.send(x.reply, Replied(dns_reply(200u16, "{\"result\":{\"id\":\"owned\"}}"))))
+        result
+            .unwrap(channel.send(
+            x.reply,
+            Replied(dns_reply(200u16, "{\"result\":{\"id\":\"owned\"}}")),
+        ))
         break
     }
 }
@@ -1922,39 +2532,65 @@ fn withdraw_https(inbox: Receiver[certs.DnsExchange], c: Clock, query: String, l
 /// The catalog's desired name drives the granted carrier; removing it withdraws only
 /// the published binding, including when a new Place process handles the removal.
 @test
-fn catalog_converges_https(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
-    trace_sink: Telemetry) -> Result[(), ()] waits {
+fn catalog_converges_https(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let dir = fresh_dir(d)
-    let (ca_carrier, _unused): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(
-        1u64)
+    let (
+        ca_carrier,
+        _unused,
+    ): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     let (dns, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(4u64)
     found(tasks, https_settings(dir, c, r, tasks, n, ca_carrier, dns, trace_sink))
     name_it(dir, c, r, tasks, Http01)
-    let running = start_place(tasks,
-        https_settings(dir, c, r, tasks, n, ca_carrier, dns, trace_sink))
+    let running = start_place(
+        tasks,
+        https_settings(dir, c, r, tasks, n, ca_carrier, dns, trace_sink),
+    )
     let query = "/dns_records?type=HTTPS&name=www.example.org&per_page=5000000"
     let absent = "{\"success\":true,\"result\":[]}"
     let live =
         "{\"success\":true,\"result\":[{\"id\":\"owned\",\"name\":\"www.example.org\",\"type\":\"HTTPS\",\"data\":{\"target\":\".\",\"priority\":1,\"value\":\"alpn=h3,h2\"}}]}"
     https_exchange(inbox, c, "GET", query, b"", absent)
-    https_exchange(inbox, c, "POST", "/dns_records",
+    https_exchange(
+        inbox,
+        c,
+        "POST",
+        "/dns_records",
         b"{\"type\":\"HTTPS\",\"name\":\"www.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=\\\"h3,h2\\\"\"},\"ttl\":60}",
-        "{\"success\":true,\"result\":{}}")
+        "{\"success\":true,\"result\":{}}",
+    )
     stop_place(take running)
     let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
-    let empty = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 2u64,
-        groups: list.new())
-    let removed = store.run(mut db, None, (store.copy_env(h), store.copy_env(empty)), fn(mut tx,
-        e) -> Result[(), runner.EdgeNamesError] {
-        certs.write_edge_names(mut tx, e.0, e.1)
-    })
+    let empty = runner.EdgeNames(
+        catalog: store.StoreId(hi: 1u64, lo: 1u64),
+        position: 2u64,
+        groups: list.new(),
+    )
+    let removed = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(empty)),
+        fn(mut tx, e) -> Result[(), runner.EdgeNamesError] {
+            certs.write_edge_names(mut tx, e.0, e.1)
+        },
+    )
     commit(mut db, take removed)
     result.unwrap(store.close(take db))
-    let (to_dns, from_dns): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        4u64)
-    let resumed = start_place(tasks,
-        https_settings(dir, c, r, tasks, n, ca_carrier, to_dns, trace_sink))
+    let (
+        to_dns,
+        from_dns,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(4u64)
+    let resumed = start_place(
+        tasks,
+        https_settings(dir, c, r, tasks, n, ca_carrier, to_dns, trace_sink),
+    )
     withdraw_https(from_dns, c, query, live)
     https_exchange(from_dns, c, "GET", query, b"", absent)
     stop_place(take resumed)
@@ -1964,9 +2600,15 @@ fn catalog_converges_https(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
 fn identity_row(peer: Ca, r: Random, kek: certs.Kek, serial: u64) -> certs.CertRow {
     let mut wrapped: Bytes = list.with_capacity(512u64)
     result.unwrap(secret.wrap(kek.key, peer.key, mut wrapped))
-    certs.CertRow(chain: issue(peer, r, serial), key_wrap: take wrapped, kek_gen: kek.gen,
-        not_before: 1767225600000u64, not_after: 2082758400000u64, renew_at: 1850000000000u64,
-        ari: None)
+    certs.CertRow(
+        chain: issue(peer, r, serial),
+        key_wrap: take wrapped,
+        kek_gen: kek.gen,
+        not_before: 1767225600000u64,
+        not_after: 2082758400000u64,
+        renew_at: 1850000000000u64,
+        ari: None,
+    )
 }
 
 fn tls_identity_peer(r: Random) -> Ca {
@@ -1980,21 +2622,50 @@ fn tls_identity_peer(r: Random) -> Ca {
 fn quic_endpoint(r: Random) -> quic.Endpoint {
     let reset = result.unwrap(secret.seal(b"identity law reset", "mac"))
     let token = result.unwrap(secret.seal(b"identity law token", "kdf"))
-    let config = quic.EndpointConfig(member: 0, members: 1, cid: quic.cid_defaults(), max_mtu: 1200,
-        retry: quic.retry_defaults(Never), ack: quic.ack_defaults(), path: quic.path_defaults(),
-        reset_key: take reset, token_key: take token,
-        limits: quic.EndpointLimits(connections: 4, unvalidated: 4, datagram_bytes: 0))
-    let profiles: List[quic.ListenerProfile] = [quic.ListenerProfile(identity: None,
-        transport: quic.TransportConfig(max_idle_ms: 5000, initial_max_data: 0,
-        initial_max_stream_data: 0, max_streams_bidi: 0, max_streams_uni: 0, max_datagram_frame: 0,
-        send_bytes: 16384, flow: quic.flow_defaults(), alpn: ["h3"], client_pins: None))]
+    let config = quic.EndpointConfig(
+        member: 0,
+        members: 1,
+        cid: quic.cid_defaults(),
+        max_mtu: 1200,
+        retry: quic.retry_defaults(Never),
+        ack: quic.ack_defaults(),
+        path: quic.path_defaults(),
+        reset_key: take reset,
+        token_key: take token,
+        limits: quic.EndpointLimits(connections: 4, unvalidated: 4, datagram_bytes: 0),
+    )
+    let profiles: List[
+        quic.ListenerProfile,
+    ] = [
+        quic.ListenerProfile(
+            identity: None,
+            transport: quic.TransportConfig(
+                max_idle_ms: 5000,
+                initial_max_data: 0,
+                initial_max_stream_data: 0,
+                max_streams_bidi: 0,
+                max_streams_uni: 0,
+                max_datagram_frame: 0,
+                send_bytes: 16384,
+                flow: quic.flow_defaults(),
+                alpn: ["h3"],
+                client_pins: None,
+            ),
+        ),
+    ]
     result.unwrap(quic.endpoint(r, take config, take profiles))
 }
 
-fn verify_quic_identity(mut endpoint: quic.Endpoint, feed: Latest[Option[certs.IdentityMaterial]],
-    keks: List[certs.Kek], peer: Ca, r: Random) {
-    let Some(take current_id) = result.unwrap(certs.quic_identity(feed, keks,
-        1800000000000u64)) else {
+fn verify_quic_identity(
+    mut endpoint: quic.Endpoint,
+    feed: Latest[Option[certs.IdentityMaterial]],
+    keks: List[certs.Kek],
+    peer: Ca,
+    r: Random,
+) {
+    let Some(
+        take current_id,
+    ) = result.unwrap(certs.quic_identity(feed, keks, 1800000000000u64)) else {
         fail("the current certificate had no QUIC identity")
     }
     {
@@ -2028,16 +2699,19 @@ fn verify_quic_identity(mut endpoint: quic.Endpoint, feed: Latest[Option[certs.I
 @test
 fn latest_quic_identity_rotates() -> Result[(), ()] {
     let r = provide.random(711u64)
-    let kek = certs.Kek(gen: 9u32,
-        key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")))
+    let kek = certs.Kek(
+        gen: 9u32,
+        key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
+    )
     let mut keks: List[certs.Kek] = list.new()
     list.push(mut keks, certs.Kek(gen: kek.gen, key: secret.share(kek.key)))
     let older = tls_identity_peer(r)
     let newer = tls_identity_peer(r)
     let first = identity_row(older, r, kek, 1u64)
     let next = identity_row(newer, r, kek, 2u64)
-    let previous: Option[certs.IdentityMaterial] = Some(
-        result.unwrap(certs.identity_material(first)))
+    let previous: Option[
+        certs.IdentityMaterial,
+    ] = Some(result.unwrap(certs.identity_material(first)))
     let published: Option[certs.IdentityMaterial] = clone(previous)
     let feed = latest.new(arc.new(take published))
     let mut endpoint = quic_endpoint(r)
@@ -2052,13 +2726,31 @@ fn latest_quic_identity_rotates() -> Result[(), ()] {
 // CERT-5: a loopback client knows the exact entry key and sends a credential,
 // but only the supervised ingress can read the certificate and challenge rows.
 @test
-fn edge_feed_grant(c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Telemetry) -> Result[(),
-    ()] waits {
+fn edge_feed_grant(
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     let (to_ca, _calls): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
-    let (dns, _requests): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
-    let mut settings = settings_over(runner.memory_backing(), store.default_settings(), c, r, tasks,
-        n, to_ca, dns, law_config(), 7u64, trace_sink)
+    let (
+        dns,
+        _requests,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+    let mut settings = settings_over(
+        runner.memory_backing(),
+        store.default_settings(),
+        c,
+        r,
+        tasks,
+        n,
+        to_ca,
+        dns,
+        law_config(),
+        7u64,
+        trace_sink,
+    )
     settings.selection = Current(0u64)
     let fixture = result.unwrap(runner.fixture.start(take settings, 5000u64))
     let address = option.unwrap(runner.fixture.status(fixture).addr)
@@ -2066,9 +2758,26 @@ fn edge_feed_grant(c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Teleme
     list.push(mut keys, runner.client.view_entry_key(runner.client.edge_query_entry()))
     {
         let config = std.wsock.defaults(std.http_origin.native_origin())
-        let (take reader, take writer, take out, _, _, _, _) = result.unwrap(
-            runner.wire_client.open(n, address, b"127.0.0.1", c, r, keys, Some(b"edge ingress"),
-            config, 5000u64))
+        let (
+            take reader,
+            take writer,
+            take out,
+            _,
+            _,
+            _,
+            _,
+        ) = result
+            .unwrap(runner.wire_client.open(
+            n,
+            address,
+            b"127.0.0.1",
+            c,
+            r,
+            keys,
+            Some(b"edge ingress"),
+            config,
+            5000u64,
+        ))
         let mut input = take reader
         let mut output = take writer
         let mut send = take out
@@ -2078,8 +2787,8 @@ fn edge_feed_grant(c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Teleme
         result.unwrap(runner.wire_client.send(mut output, mut send, 2u8, payload, c))
         let until = At(c, std.clock.deadline_after_ms(host.mono_ns(c), 5000u64))
         loop {
-            match result.unwrap(
-                runner.wire_client.receive(mut input, mut output, mut send, c, until)) {
+            match result
+                .unwrap(runner.wire_client.receive(mut input, mut output, mut send, c, until)) {
                 Ended(1u32, Refused(NotAllowed)) => break,
                 Batch(_, _, _, groups, _, _) if list.len(groups) == 0u64 => (),
                 Credit(..) => (),
@@ -2096,45 +2805,73 @@ fn edge_feed_grant(c: Clock, r: Random, tasks: Tasks, n: Net, trace_sink: Teleme
 // rows keep longest-suffix precedence, zone-named multi-provider entries bind their zones,
 // and unconfigured hosts still report `NoDnsProvider`.
 @test
-fn host_dns_auto_resolves_single_provider_and_zone_names(d: Dir, c: Clock, r: Random, tasks: Tasks,
-    n: Net, trace_sink: Telemetry) -> Result[(), ()] waits {
+fn host_dns_auto_resolves_single_provider_and_zone_names(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
     // 1. Store-level unit checks for empty, single-entry, explicit override, and multi-entry.
     {
-        let mut db = result.unwrap(
-            store.open(tasks, fresh_dir(d), c, r, runner.triggers.law_options()))
+        let mut db = result
+            .unwrap(store.open(tasks, fresh_dir(d), c, r, runner.triggers.law_options()))
         let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
         let mut names: List[runner.EdgeFeedName] = list.new()
-        list.push(mut names,
-            runner.EdgeFeedName(name: string.from("*.deep.apps.example.org"), challenge: Dns01))
-        list.push(mut names,
-            runner.EdgeFeedName(name: string.from("*.app.example.net"), challenge: Dns01))
+        list.push(
+            mut names,
+            runner.EdgeFeedName(name: string.from("*.deep.apps.example.org"), challenge: Dns01),
+        )
+        list.push(
+            mut names,
+            runner.EdgeFeedName(name: string.from("*.app.example.net"), challenge: Dns01),
+        )
         let mut groups: List[runner.EdgeNameGroup] = list.new()
-        list.push(mut groups,
-            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
-        let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
-            groups: take groups)
-        let write_names = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(
-            mut tx, call_env) -> Result[(), runner.EdgeNamesError] {
-            certs.write_edge_names(mut tx, call_env.0, call_env.1)
-        })
+        list.push(
+            mut groups,
+            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names),
+        )
+        let arg = runner.EdgeNames(
+            catalog: store.StoreId(hi: 1u64, lo: 1u64),
+            position: 1u64,
+            groups: take groups,
+        )
+        let write_names = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(arg)),
+            fn(mut tx, call_env) -> Result[(), runner.EdgeNamesError] {
+                certs.write_edge_names(mut tx, call_env.0, call_env.1)
+            },
+        )
         commit(mut db, take write_names)
         // With zero host DNS entries, both wildcards stay unmapped and report NoDnsProvider.
         let empty_entries: List[String] = list.new()
-        let sync_empty = store.run(mut db, None, (store.copy_env(h), store.copy_env(empty_entries)),
-            fn(mut tx, call_env) -> Result[(Option[String], Option[certs.DeclarationRefusal]),
-            certs.Fault] {
-            certs.apply_host_dns(mut tx, call_env.0,
-                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
-            let z = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            let st = match certs.status_of(tx, call_env.0, "*.deep.apps.example.org", 0u64) {
-                Ok(Some(take v)) => take v,
-                _ => return Error(Store),
-            }
-            Ok((take z, clone(st.declaration)))
-        })
+        let sync_empty = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(empty_entries)),
+            fn(
+                mut tx,
+                call_env,
+            ) -> Result[(Option[String], Option[certs.DeclarationRefusal]), certs.Fault] {
+                certs.apply_host_dns(
+                    mut tx,
+                    call_env.0,
+                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                )?
+                let z = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                let st = match certs.status_of(tx, call_env.0, "*.deep.apps.example.org", 0u64) {
+                    Ok(Some(take v)) => take v,
+                    _ => return Error(Store),
+                }
+                Ok((take z, clone(st.declaration)))
+            },
+        )
         let (empty_zone, empty_decl) = commit(mut db, take sync_empty)
         let missing_ok = match empty_decl {
             Some(NoDnsProvider(n0)) => n0 == "*.deep.apps.example.org",
@@ -2146,25 +2883,37 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(d: Dir, c: Clock, r: Ra
         // Single non-zone entry ("cloudflare-primary") populates DEFAULT_DNS_ZONE ("*")
         // and clears NoDnsProvider for every wildcard name.
         let single_entries: List[String] = [string.from("cloudflare-primary")]
-        let sync_single = store.run(mut db, None,
-            (store.copy_env(h), store.copy_env(single_entries)), fn(mut tx, call_env) -> Result[(
-            Option[String], Option[String], Option[certs.DeclarationRefusal]), certs.Fault] {
-            certs.apply_host_dns(mut tx, call_env.0,
-                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
-            let z1 = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            let z2 = match certs.zone_entry(tx, call_env.0, "*.app.example.net") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            let st = match certs.status_of(tx, call_env.0, "*.deep.apps.example.org", 0u64) {
-                Ok(Some(take v)) => take v,
-                _ => return Error(Store),
-            }
-            Ok((take z1, take z2, clone(st.declaration)))
-        })
+        let sync_single = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(single_entries)),
+            fn(
+                mut tx,
+                call_env,
+            ) -> Result[
+                (Option[String], Option[String], Option[certs.DeclarationRefusal]),
+                certs.Fault,
+            ] {
+                certs.apply_host_dns(
+                    mut tx,
+                    call_env.0,
+                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                )?
+                let z1 = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                let z2 = match certs.zone_entry(tx, call_env.0, "*.app.example.net") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                let st = match certs.status_of(tx, call_env.0, "*.deep.apps.example.org", 0u64) {
+                    Ok(Some(take v)) => take v,
+                    _ => return Error(Store),
+                }
+                Ok((take z1, take z2, clone(st.declaration)))
+            },
+        )
         let (z1, z2, decl1) = commit(mut db, take sync_single)
         let decl1_none = match decl1 {
             None => true,
@@ -2175,60 +2924,83 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(d: Dir, c: Clock, r: Ra
         }
         // Explicit set_dns override beats DEFAULT_DNS_ZONE for its subtree.
         let override_req = certs.SetDns(zone: "deep.apps.example.org", entry: Some("override"))
-        let set_override = store.run(mut db, None, (store.copy_env(h), store.copy_env(
-            override_req)), fn(mut tx, call_env) -> Result[(Option[String], Option[String]),
-            store.Error] {
-            certs.write_dns(mut tx, call_env.0, call_env.1)?
-            let a = certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org")?
-            let b = certs.zone_entry(tx, call_env.0, "*.app.example.net")?
-            Ok((take a, take b))
-        })
+        let set_override = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(override_req)),
+            fn(mut tx, call_env) -> Result[(Option[String], Option[String]), store.Error] {
+                certs.write_dns(mut tx, call_env.0, call_env.1)?
+                let a = certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org")?
+                let b = certs.zone_entry(tx, call_env.0, "*.app.example.net")?
+                Ok((take a, take b))
+            },
+        )
         let (over_a, over_b) = commit(mut db, take set_override)
         if over_a != Some("override") || over_b != Some("cloudflare-primary") {
             fail("certs law: explicit set_dns override did not beat DEFAULT_DNS_ZONE")
         }
         // Multiple zone-named entries clear "*" and bind each zone without clobbering overrides.
         let multi_zones: List[String] = [string.from("example.org"), string.from("example.net")]
-        let sync_multi_zones = store.run(mut db, None,
-            (store.copy_env(h), store.copy_env(multi_zones)), fn(mut tx, call_env) -> Result[(
-            Option[String], Option[String], Option[String], Option[String]), certs.Fault] {
-            certs.apply_host_dns(mut tx, call_env.0,
-                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
-            let a = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            let b = match certs.zone_entry(tx, call_env.0, "*.other.example.org") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            let c0 = match certs.zone_entry(tx, call_env.0, "*.app.example.net") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            let d0 = match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
-                Ok(take v) => take v,
-                Error(_) => return Error(Store),
-            }
-            Ok((take a, take b, take c0, take d0))
-        })
+        let sync_multi_zones = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(multi_zones)),
+            fn(
+                mut tx,
+                call_env,
+            ) -> Result[
+                (Option[String], Option[String], Option[String], Option[String]),
+                certs.Fault,
+            ] {
+                certs.apply_host_dns(
+                    mut tx,
+                    call_env.0,
+                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                )?
+                let a = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                let b = match certs.zone_entry(tx, call_env.0, "*.other.example.org") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                let c0 = match certs.zone_entry(tx, call_env.0, "*.app.example.net") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                let d0 = match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
+                    Ok(take v) => take v,
+                    Error(_) => return Error(Store),
+                }
+                Ok((take a, take b, take c0, take d0))
+            },
+        )
         let (mz_a, mz_b, mz_c, mz_d) = commit(mut db, take sync_multi_zones)
-        if mz_a != Some("override") || mz_b != Some("example.org") || mz_c != Some("example.net") ||
-            mz_d != None {
+        if mz_a != Some("override")
+            || mz_b != Some("example.org")
+            || mz_c != Some("example.net")
+            || mz_d != None {
             fail("certs law: multi-provider zone-named binding failed")
         }
         // Multiple non-zone entries leave "*" cleared so unmatched zones stay NoDnsProvider.
         let multi_opaque: List[String] = [string.from("cf-a"), string.from("cf-b")]
-        let sync_multi_opaque = store.run(mut db, None,
-            (store.copy_env(h), store.copy_env(multi_opaque)), fn(mut tx, call_env) -> Result[
-            Option[String], certs.Fault] {
-            certs.apply_host_dns(mut tx, call_env.0,
-                certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)))?
-            match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
-                Ok(take v) => Ok(take v),
-                Error(_) => Error(Store),
-            }
-        })
+        let sync_multi_opaque = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(multi_opaque)),
+            fn(mut tx, call_env) -> Result[Option[String], certs.Fault] {
+                certs.apply_host_dns(
+                    mut tx,
+                    call_env.0,
+                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                )?
+                match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
+                    Ok(take v) => Ok(take v),
+                    Error(_) => Error(Store),
+                }
+            },
+        )
         if commit(mut db, take sync_multi_opaque) != None {
             fail("certs law: multiple non-zone providers must not set DEFAULT_DNS_ZONE")
         }
@@ -2244,25 +3016,38 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(d: Dir, c: Clock, r: Ra
         let mut names: List[runner.EdgeFeedName] = list.new()
         list.push(mut names, runner.EdgeFeedName(name: string.from(NAME), challenge: Dns01))
         let mut groups: List[runner.EdgeNameGroup] = list.new()
-        list.push(mut groups,
-            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
-        let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
-            groups: take groups)
-        let made = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(mut tx,
-            call_env) -> Result[(), runner.EdgeNamesError] {
-            certs.write_edge_names(mut tx, call_env.0, call_env.1)
-        })
+        list.push(
+            mut groups,
+            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names),
+        )
+        let arg = runner.EdgeNames(
+            catalog: store.StoreId(hi: 1u64, lo: 1u64),
+            position: 1u64,
+            groups: take groups,
+        )
+        let made = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(arg)),
+            fn(mut tx, call_env) -> Result[(), runner.EdgeNamesError] {
+                certs.write_edge_names(mut tx, call_env.0, call_env.1)
+            },
+        )
         commit(mut db, take made)
         result.unwrap(store.close(take db))
     }
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
-    let (dns, dns_inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        4u64)
+    let (
+        dns,
+        dns_inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(4u64)
     let mut model = ca(r, true, None)
     model.dns01 = true
     let mut zone = Dns(made: 0u64, records: list.new(), violation: None)
-    let place = start_place(tasks,
-        settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink))
+    let place = start_place(
+        tasks,
+        settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink),
+    )
     loop {
         let Some(take arrived) = issuance_arrival(inbox, dns_inbox, dir, c, model) else {
             break

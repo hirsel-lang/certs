@@ -1,19 +1,22 @@
 // Canonical DNS labels for PSL comparisons. RFC 3492 section 6.3 encodes each
 // non-ASCII label after case and NFC normalization.
 fn puny_digit(d: u64) -> char {
-    option.unwrap(char.from_u32(int.narrow(if d < 26 {
-        97 + d
-    } else {
-        48 + d - 26
-    })))
+    option.unwrap(char.from_u32(int.narrow(
+        if d < 26 {
+            97 + d
+        } else {
+            48 + d - 26
+        },
+    )))
 }
 
 fn puny_bias(delta: u64, points: u64, first: bool) -> u64 {
-    let mut d = delta / if first {
-        700
-    } else {
-        2
-    }
+    let mut d = delta
+        / if first {
+            700
+        } else {
+            2
+        }
     d += d / points
     let mut k: u64 = 0
     while d > 455 {

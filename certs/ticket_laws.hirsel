@@ -8,8 +8,8 @@ fn ticket_law_psk(r: Random) -> Secret {
         b"\xc9\x82\x88\x76\x11\x20\x95\xfe\x66\x76\x2b\xdb\xf7\xc6\x72\xe1\x56\xd6\xcc\x25\x3b\x83\x3d\xf1\xdd\x69\xb1\xb0\x4e\x75\x1f\x0f"
     let mut public: Bytes = list.with_capacity(32u64)
     let share = result.unwrap(secret.key_share(r, X25519, mut public))
-    let mut conn = result.unwrap(
-        schedule.tls13(Quic(Aes128GcmSha256), Client, take share, peer, peer))
+    let mut conn = result
+        .unwrap(schedule.tls13(Quic(Aes128GcmSha256), Client, take share, peer, peer))
     result.unwrap(schedule.application(mut conn, peer))
     let master = result.unwrap(tls.resumption_master_secret(mut conn, peer))
     result.unwrap(tls.ticket_psk(master, b"ticket-law"))
@@ -53,8 +53,13 @@ fn contains_bytes(haystack: Bytes, needle: Bytes) -> bool {
 // `ticket_open`. Virtual Random, wrong-use secrets, sealed KEKs, and narrowed broad KEKs
 // are all refused.
 @test
-fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, kek: Secret,
-    broad: Secret) -> Result[(), ()] waits {
+fn ticket_rotation_keeps_only_live_generations(
+    d: Dir,
+    r: Random,
+    tasks: Tasks,
+    kek: Secret,
+    broad: Secret,
+) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let (c, take wall) = provide.clock(0u64, epoch)
     let mut hand = take wall
@@ -73,8 +78,10 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, 
     if let Ok(_) = wrap_ticket(Kek(gen: 1u32, key: secret.share(kek)), wrong_secret) {
         fail("wrap_ticket accepted a non-tls_ticket secret")
     }
-    let sealed_kek = Kek(gen: 1u32,
-        key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")))
+    let sealed_kek = Kek(
+        gen: 1u32,
+        key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
+    )
     if let Ok(_) = mint_ticket(r, take sealed_kek) {
         fail("mint_ticket accepted a guest-sealed KEK")
     }
@@ -93,20 +100,25 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, 
             let now = epoch + i * hour + offset
             clock.set_wall(mut hand, now)
             let gen_idx = i / 12u64
-            let candidate = mint_ticket(r, Kek(gen: host_kek.gen, key: secret.share(
-                host_kek.key))) ?=> |_| ()
-            let attempted = store.run(mut db, None, (store.copy_env(h), store.copy_env(candidate)),
+            let candidate = mint_ticket(r, Kek(gen: host_kek.gen, key: secret.share(host_kek.key)))
+                ?=> |_| ()
+            let attempted = store.run(
+                mut db,
+                None,
+                (store.copy_env(h), store.copy_env(candidate)),
                 fn(mut tx, e) -> Result[TicketSnapshot, Fault] {
-                rotate_tickets(mut tx, e.0, Some(clone(e.1)))
-            })
-            let Ok(Committed(store.Done(value: take feed, ticket: durable, ..))) =
-                take attempted else {
+                    rotate_tickets(mut tx, e.0, Some(clone(e.1)))
+                },
+            )
+            let Ok(
+                Committed(store.Done(value: take feed, ticket: durable, ..)),
+            ) = take attempted else {
                 fail("ticket rotation did not commit")
             }
             result.unwrap(store.durable(mut db, durable))
             let latest_issued = epoch + gen_idx * 12u64 * hour
-            if feed.encrypt_at != Some(latest_issued) || next_ticket_at(feed) != Some(
-                latest_issued + 12u64 * hour) {
+            if feed.encrypt_at != Some(latest_issued)
+                || next_ticket_at(feed) != Some(latest_issued + 12u64 * hour) {
                 fail("the encryption key did not change at its 12-hour boundary")
             }
             let expected_len = if i < 12u64 {
@@ -115,15 +127,17 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, 
                 2u64
             }
             // Newest-first: index 0 is active primary, index 1 is retiring secondary.
-            if list.len(feed.rows) != expected_len || feed.rows[0u64].issued_at != latest_issued ||
-                (i >= 12u64 && feed.rows[1u64].issued_at != latest_issued - 12u64 * hour) {
+            if list.len(feed.rows) != expected_len
+                || feed.rows[0u64].issued_at != latest_issued
+                || (i >= 12u64 && feed.rows[1u64].issued_at != latest_issued - 12u64 * hour) {
                 fail("ticket rows were not newest-first or retained an expired key")
             }
             let mut keks: List[Kek] = list.new()
             list.push(mut keks, Kek(gen: 1u32, key: secret.share(kek)))
             let opened = open_tickets(feed, keks) ?=> |_| ()
-            if list.len(opened.keys) != expected_len || opened.keys[0u64].issued_at !=
-                latest_issued || opened.encrypt_at != Some(latest_issued) {
+            if list.len(opened.keys) != expected_len
+                || opened.keys[0u64].issued_at != latest_issued
+                || opened.encrypt_at != Some(latest_issued) {
                 fail("open_tickets did not preserve newest-first tls.TicketKey metadata")
             }
             // Narrowed broad KEK must never open fleet tickets either.
@@ -137,19 +151,34 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, 
                 // (index 1), and fail under the newly minted primary key (index 0).
                 if let Some(prior) = view prev_ticket {
                     let mut prior_meta: Bytes = list.with_capacity(64u64)
-                    let _ = result.unwrap(secret.ticket_open(opened.keys[1u64].key, prior,
-                        b"edge.test/h3", mut prior_meta))
+                    let _ = result
+                        .unwrap(secret.ticket_open(
+                        opened.keys[1u64].key,
+                        prior,
+                        b"edge.test/h3",
+                        mut prior_meta,
+                    ))
                     if prior_meta != b"gen-meta" {
                         fail("retiring secondary key failed to authenticate prior ticket")
                     }
                     let mut wrong_meta: Bytes = list.with_capacity(64u64)
-                    if let Ok(_) = secret.ticket_open(opened.keys[0u64].key, prior, b"edge.test/h3",
-                        mut wrong_meta) {
+                    if let Ok(
+                        _,
+                    ) = secret.ticket_open(
+                        opened.keys[0u64].key,
+                        prior,
+                        b"edge.test/h3",
+                        mut wrong_meta,
+                    ) {
                         fail("new primary key unexpectedly opened a prior generation ticket")
                     }
                 }
-                let sealed = verify_ticket_roundtrip(opened.keys[0u64].key, psk, b"edge.test/h3",
-                    b"gen-meta")
+                let sealed = verify_ticket_roundtrip(
+                    opened.keys[0u64].key,
+                    psk,
+                    b"edge.test/h3",
+                    b"gen-meta",
+                )
                 prev_ticket = Some(take sealed)
                 last_gen = gen_idx
             }
@@ -163,8 +192,12 @@ fn ticket_rotation_keeps_only_live_generations(d: Dir, r: Random, tasks: Tasks, 
 // omits expired rows, refuses wrong-use keys at `open_edge_tickets`, and never exposes raw
 // key bytes in serialized snapshots.
 @test
-fn read_edge_delivers_live_tickets_and_refuses_bad_rows(d: Dir, r: Random, tasks: Tasks,
-    kek: Secret) -> Result[(), ()] waits {
+fn read_edge_delivers_live_tickets_and_refuses_bad_rows(
+    d: Dir,
+    r: Random,
+    tasks: Tasks,
+    kek: Secret,
+) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let hour = 3600000u64
     let (c, take wall) = provide.clock(0u64, epoch)
@@ -183,18 +216,26 @@ fn read_edge_delivers_live_tickets_and_refuses_bad_rows(d: Dir, r: Random, tasks
         let now = epoch + step * 12u64 * hour
         clock.set_wall(mut hand, now)
         let candidate = mint_ticket(r, Kek(gen: 1u32, key: secret.share(kek))) ?=> |_| ()
-        let rot = store.run(mut db, None, (store.copy_env(h), store.copy_env(candidate)), fn(mut tx,
-            e) -> Result[TicketSnapshot, Fault] {
-            rotate_tickets(mut tx, e.0, Some(clone(e.1)))
-        })
+        let rot = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(candidate)),
+            fn(mut tx, e) -> Result[TicketSnapshot, Fault] {
+                rotate_tickets(mut tx, e.0, Some(clone(e.1)))
+            },
+        )
         let Ok(Committed(store.Done(ticket: durable, ..))) = take rot else {
             fail("rotation did not commit")
         }
         result.unwrap(store.durable(mut db, durable))
-        let edge_res = store.run(mut db, None, store.copy_env(h), fn(mut tx, tables) -> Result[
-            runner.EdgeRead, store.Error] {
-            read_edge(tx, tables)
-        })
+        let edge_res = store.run(
+            mut db,
+            None,
+            store.copy_env(h),
+            fn(mut tx, tables) -> Result[runner.EdgeRead, store.Error] {
+                read_edge(tx, tables)
+            },
+        )
         let Ok(Committed(store.Done(value: Snapshot(take snap), ..))) = take edge_res else {
             fail("read_edge did not return Snapshot")
         }
@@ -203,8 +244,9 @@ fn read_edge_delivers_live_tickets_and_refuses_bad_rows(d: Dir, r: Random, tasks
         } else {
             2u64
         }
-        if list.len(snap.tickets) != want_len || snap.tickets[0u64].issued_at != now ||
-            snap.tickets[0u64].kek_gen != 1u32 {
+        if list.len(snap.tickets) != want_len
+            || snap.tickets[0u64].issued_at != now
+            || snap.tickets[0u64].kek_gen != 1u32 {
             fail("read_edge did not deliver active ticket newest-first")
         }
         if step >= 1u64 && snap.tickets[1u64].issued_at != now - 12u64 * hour {
@@ -219,8 +261,8 @@ fn read_edge_delivers_live_tickets_and_refuses_bad_rows(d: Dir, r: Random, tasks
         } else if step == 1u64 {
             // T0 is retiring (index 1): still opens T0's ticket.
             let mut meta: Bytes = list.with_capacity(32u64)
-            let _ = result.unwrap(
-                secret.ticket_open(opened[1u64].key, ticket_t0, b"edge.test/tls", mut meta))
+            let _ = result
+                .unwrap(secret.ticket_open(opened[1u64].key, ticket_t0, b"edge.test/tls", mut meta))
             if meta != b"t0" {
                 fail("retiring edge ticket could not open T0 ticket")
             }
@@ -254,35 +296,51 @@ fn read_edge_delivers_live_tickets_and_refuses_bad_rows(d: Dir, r: Random, tasks
     let wrong_secret = result.unwrap(secret.seal(clone(raw_fixture), "kdf"))
     let mut wrong_blob: Bytes = list.with_capacity(WRAP_BYTES)
     let _ = result.unwrap(secret.wrap(kek, wrong_secret, mut wrong_blob))
-    let expired_row = TicketRow(wrapped: WrappedTicket(blob: clone(wrong_blob), kek_gen: 1u32),
-        issued_at: epoch)
-    let fresh_bad = TicketRow(wrapped: WrappedTicket(blob: take wrong_blob, kek_gen: 1u32),
-        issued_at: epoch + 24u64 * hour)
+    let expired_row = TicketRow(
+        wrapped: WrappedTicket(blob: clone(wrong_blob), kek_gen: 1u32),
+        issued_at: epoch,
+    )
+    let fresh_bad = TicketRow(
+        wrapped: WrappedTicket(blob: take wrong_blob, kek_gen: 1u32),
+        issued_at: epoch + 24u64 * hour,
+    )
     let mut bad_rows: List[TicketRow] = list.new()
     list.push(mut bad_rows, take expired_row)
     list.push(mut bad_rows, take fresh_bad)
-    let injected = store.run(mut db, None, (store.copy_env(h), store.copy_env(bad_rows)), fn(mut tx,
-        e) -> Result[(), store.Error] {
-        store.put(mut tx, e.0.ticket_keys, EDGE, clone(e.1))
-    })
+    let injected = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(bad_rows)),
+        fn(mut tx, e) -> Result[(), store.Error] {
+            store.put(mut tx, e.0.ticket_keys, EDGE, clone(e.1))
+        },
+    )
     let Ok(Committed(store.Done(ticket: inj_ticket, ..))) = take injected else {
         fail("failed to inject test rows")
     }
     result.unwrap(store.durable(mut db, inj_ticket))
-    let edge_bad = store.run(mut db, None, store.copy_env(h), fn(mut tx, tables) -> Result[
-        runner.EdgeRead, store.Error] {
-        read_edge(tx, tables)
-    })
+    let edge_bad = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[runner.EdgeRead, store.Error] {
+            read_edge(tx, tables)
+        },
+    )
     let Ok(Committed(store.Done(value: Snapshot(take bad_snap), ..))) = take edge_bad else {
         fail("read_edge failed on injected rows")
     }
-    if list.len(bad_snap.tickets) != 1u64 || bad_snap.tickets[0u64].issued_at != epoch + 24u64 *
-        hour {
+    if list.len(bad_snap.tickets) != 1u64
+        || bad_snap.tickets[0u64].issued_at != epoch + 24u64 * hour {
         fail("read_edge did not omit expired row relative to newest stored row")
     }
     let mut wire: Bytes = list.new()
-    result.unwrap(std.codec.encode((std.codec.of() : std.codec.Codec[runner.EdgeSnapshot]),
-        mut wire, bad_snap))
+    result
+        .unwrap(std.codec.encode(
+        (std.codec.of() : std.codec.Codec[runner.EdgeSnapshot]),
+        mut wire,
+        bad_snap,
+    ))
     if contains_bytes(wire, raw_fixture) {
         fail("plaintext secret bytes leaked into serialized EdgeSnapshot")
     }
@@ -301,8 +359,12 @@ type TicketPlaceJob: send {
 }
 
 fn run_ticket_place(take job: TicketPlaceJob) -> Result[runner.Ended, runner.StartError] waits {
-    let TicketPlaceJob(config: take cfg, stop: take st, status: take st_root, watch: take w) =
-        take job
+    let TicketPlaceJob(
+        config: take cfg,
+        stop: take st,
+        status: take st_root,
+        watch: take w,
+    ) = take job
     runner.operate(take cfg, take st, st_root, Some(take w))
 }
 
@@ -335,8 +397,15 @@ fn tick_sim_clock(take job: TicketClockTick) -> (ClockHand, u64) waits {
 // reconciled, rotates at 12 hours keeping `[active, retiring]` newest-first, and prunes
 // the expired key at 24 hours — all observable through `read_edge`.
 @test
-fn ticket_place_rotates_and_serves_edge_snapshot(d: Dir, c: Clock, r: Random, tasks: Tasks, n: Net,
-    trace_sink: Telemetry, kek: Secret) -> Result[(), ()] waits {
+fn ticket_place_rotates_and_serves_edge_snapshot(
+    d: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+    kek: Secret,
+) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let hour = 3600000u64
     let mut mono = 1000000u64
@@ -347,20 +416,29 @@ fn ticket_place_rotates_and_serves_edge_snapshot(d: Dir, c: Clock, r: Random, ta
     let dir = result.unwrap(host.mkdtemp(d, mut name))
     // Found the Place Store and reconcile one name (which arms TurnTickets AfterCommit).
     {
-        let mut db = result.unwrap(
-            store.open(tasks, dir, sim_clock, r, runner.triggers.law_options()))
+        let mut db = result
+            .unwrap(store.open(tasks, dir, sim_clock, r, runner.triggers.law_options()))
         let h = result.unwrap(store.bind_declaration(mut db, Migrate, schema))
         let mut names: List[runner.EdgeFeedName] = list.new()
         list.push(mut names, runner.EdgeFeedName(name: "edge.example.org", challenge: Http01))
         let mut groups: List[runner.EdgeNameGroup] = list.new()
-        list.push(mut groups,
-            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names))
-        let arg = runner.EdgeNames(catalog: store.StoreId(hi: 1u64, lo: 1u64), position: 1u64,
-            groups: take groups)
-        let res = store.run(mut db, None, (store.copy_env(h), store.copy_env(arg)), fn(mut tx, e) ->
-            Result[(), runner.EdgeNamesError] {
-            write_edge_names(mut tx, e.0, e.1)
-        })
+        list.push(
+            mut groups,
+            runner.EdgeNameGroup(group: "front", incarnation: 1u64, names: take names),
+        )
+        let arg = runner.EdgeNames(
+            catalog: store.StoreId(hi: 1u64, lo: 1u64),
+            position: 1u64,
+            groups: take groups,
+        )
+        let res = store.run(
+            mut db,
+            None,
+            (store.copy_env(h), store.copy_env(arg)),
+            fn(mut tx, e) -> Result[(), runner.EdgeNamesError] {
+                write_edge_names(mut tx, e.0, e.1)
+            },
+        )
         let Ok(Committed(store.Done(ticket: t, ..))) = take res else {
             fail("write_edge_names did not commit")
         }
@@ -376,26 +454,53 @@ fn ticket_place_rotates_and_serves_edge_snapshot(d: Dir, c: Clock, r: Random, ta
         let now = epoch + step * 12u64 * hour
         clock.set_wall(mut hand, now)
         let (tick_stop, tick_stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
-        let ticker = task.spawn(tasks, bytes 65536u64,
+        let ticker = task.spawn(
+            tasks,
+            bytes 65536u64,
             TicketClockTick(real: c, hand: take hand, mono: mono, stop: take tick_stopping),
-            tick_sim_clock)
+            tick_sim_clock,
+        )
         let (ca_s, _ca_r): (Sender[Exchange], Receiver[Exchange]) = channel.new(4u64)
         let mut step_keks: List[Kek] = list.new()
         list.push(mut step_keks, Kek(gen: 1u32, key: secret.share(kek)))
-        let step_seed = Seed(carrier: take ca_s, dns: list.new(), keks: take step_keks, random: r,
-            clock: sim_clock, config: defaults())
-        let mut step_cfg = result.unwrap(place_config(runner.disk_backing(dir),
-            runner.triggers.law_options().settings, take step_seed, sim_clock, r, tasks, n,
-            trace_sink))
+        let step_seed = Seed(
+            carrier: take ca_s,
+            dns: list.new(),
+            keks: take step_keks,
+            random: r,
+            clock: sim_clock,
+            config: defaults(),
+        )
+        let mut step_cfg = result
+            .unwrap(place_config(
+            runner.disk_backing(dir),
+            runner.triggers.law_options().settings,
+            take step_seed,
+            sim_clock,
+            r,
+            tasks,
+            n,
+            trace_sink,
+        ))
         step_cfg.stop = runner.Stop(lag_ms: 0u64, grace_ms: 100u64)
         let (stop, stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
-        let (watch, watching): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) =
-            channel.new(1u64)
+        let (
+            watch,
+            watching,
+        ): (Sender[Receiver[runner.Phase]], Receiver[Receiver[runner.Phase]]) = channel.new(1u64)
         let status = result.unwrap(runner.status_root())
         let allowance = result.unwrap(runner.operate_task_bytes(step_cfg))
-        let running = task.spawn(tasks, bytes allowance, TicketPlaceJob(config: take step_cfg,
-            stop: take stopping, status: latest.handle(status), watch: take watch),
-            run_ticket_place)
+        let running = task.spawn(
+            tasks,
+            bytes allowance,
+            TicketPlaceJob(
+                config: take step_cfg,
+                stop: take stopping,
+                status: latest.handle(status),
+                watch: take watch,
+            ),
+            run_ticket_place,
+        )
         let phases = result.unwrap(channel.receive(watching))
         loop {
             match channel.receive(phases) {
@@ -412,13 +517,17 @@ fn ticket_place_rotates_and_serves_edge_snapshot(d: Dir, c: Clock, r: Random, ta
         hand = take returned_hand
         mono = next_mono
         // Inspect `read_edge` on the durable Store.
-        let mut db = result.unwrap(
-            store.open(tasks, dir, sim_clock, r, runner.triggers.law_options()))
+        let mut db = result
+            .unwrap(store.open(tasks, dir, sim_clock, r, runner.triggers.law_options()))
         let h = result.unwrap(store.bind_declaration(mut db, Open, schema))
-        let edge_res = store.run(mut db, None, store.copy_env(h), fn(mut tx, tables) -> Result[
-            runner.EdgeRead, store.Error] {
-            read_edge(tx, tables)
-        })
+        let edge_res = store.run(
+            mut db,
+            None,
+            store.copy_env(h),
+            fn(mut tx, tables) -> Result[runner.EdgeRead, store.Error] {
+                read_edge(tx, tables)
+            },
+        )
         let Ok(Committed(store.Done(value: Snapshot(take snap), ..))) = take edge_res else {
             fail("read_edge failed after Place rotation")
         }
@@ -439,8 +548,13 @@ fn ticket_place_rotates_and_serves_edge_snapshot(d: Dir, c: Clock, r: Random, ta
             sealed_t0 = verify_ticket_roundtrip(opened[0u64].key, psk, b"place.test/tls", b"p0")
         } else if step == 1u64 {
             let mut meta: Bytes = list.with_capacity(32u64)
-            let _ = result.unwrap(
-                secret.ticket_open(opened[1u64].key, sealed_t0, b"place.test/tls", mut meta))
+            let _ = result
+                .unwrap(secret.ticket_open(
+                opened[1u64].key,
+                sealed_t0,
+                b"place.test/tls",
+                mut meta,
+            ))
             if meta != b"p0" {
                 fail("Place retiring ticket key did not authenticate T0 ticket")
             }

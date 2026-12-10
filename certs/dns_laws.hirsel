@@ -41,10 +41,22 @@ fn field(name: String, value: String) -> Field {
     Field(name: string.from(name), value: string.from(value), bearer: false)
 }
 
-fn exchange(method: String, url: String, take fields: List[Field], body: String, status: u16,
-    reply: String) -> Exchange {
-    Exchange(method: string.from(method), url: string.from(url), fields: take fields,
-        body: string.from(body), status: status, reply: string.from(reply))
+fn exchange(
+    method: String,
+    url: String,
+    take fields: List[Field],
+    body: String,
+    status: u16,
+    reply: String,
+) -> Exchange {
+    Exchange(
+        method: string.from(method),
+        url: string.from(url),
+        fields: take fields,
+        body: string.from(body),
+        status: status,
+        reply: string.from(reply),
+    )
 }
 
 type Act: key + send = Present | Clear | Lookup
@@ -120,10 +132,18 @@ fn differs(x: certs.DnsExchange, want: Exchange) -> String {
 
 // Runs one call against the script: each request must be the next exchange, and the call
 // must end once the script is spent.
-fn play(tasks: Tasks, c: Clock, take api: certs.DnsApi, what: Act, take script: List[Exchange],
-    case: String) -> Outcome waits {
-    let (carrier, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
+fn play(
+    tasks: Tasks,
+    c: Clock,
+    take api: certs.DnsApi,
+    what: Act,
+    take script: List[Exchange],
+    case: String,
+) -> Outcome waits {
+    let (
+        carrier,
+        inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
     let provider = certs.txt_provider(take api, take carrier, c)
     let running = task.spawn(tasks, bytes 1048576, Job(provider: take provider, act: what), act)
     for want in script {
@@ -140,8 +160,13 @@ fn play(tasks: Tasks, c: Clock, take api: certs.DnsApi, what: Act, take script: 
             string.push(mut out, wrong)
             fail(take out)
         }
-        let reply = certs.Reply(status: want.status, nonce: None, location: None,
-            retry_after_ms: None, body: string.into_bytes(clone(want.reply)))
+        let reply = certs.Reply(
+            status: want.status,
+            nonce: None,
+            location: None,
+            retry_after_ms: None,
+            body: string.into_bytes(clone(want.reply)),
+        )
         let _ = channel.send(x.reply, Replied(take reply))
     }
     let outcome = result.unwrap(task.join(take running))
@@ -200,26 +225,33 @@ fn signed(signature: String, xml: bool) -> List[Field] {
 
 fn change(action: String) -> String {
     let mut out = string.from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsRequest ")
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsRequest ",
+    )
     string.push(mut out, XMLNS)
     string.push(mut out, "><ChangeBatch><Changes><Change><Action>")
     string.push(mut out, action)
-    string.push(mut out,
-        "</Action><ResourceRecordSet><Name>_acme-challenge.www.example.org.</Name><Type>TXT</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>\"")
+    string.push(
+        mut out,
+        "</Action><ResourceRecordSet><Name>_acme-challenge.www.example.org.</Name><Type>TXT</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>\"",
+    )
     string.push(mut out, VALUE)
-    string.push(mut out,
-        "\"</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>")
+    string.push(
+        mut out,
+        "\"</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></Change></Changes></ChangeBatch></ChangeResourceRecordSetsRequest>",
+    )
     out
 }
 
 // A listing from the name: `held` puts the TXT set first; otherwise the next set in the
 // zone's order comes first, as ListResourceRecordSets returns it.
 fn listing(held: bool) -> String {
-    listing_of(if held {
-        VALUE
-    } else {
-        ""
-    })
+    listing_of(
+        if held {
+            VALUE
+        } else {
+            ""
+        },
+    )
 }
 
 // A listing whose first set is the name's TXT set holding `value`, or, for "", the next
@@ -227,31 +259,41 @@ fn listing(held: bool) -> String {
 fn listing_of(value: String) -> String {
     let held = value != ""
     let mut out = string.from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListResourceRecordSetsResponse ")
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ListResourceRecordSetsResponse ",
+    )
     string.push(mut out, XMLNS)
     string.push(mut out, "><ResourceRecordSets><ResourceRecordSet>")
     if held {
-        string.push(mut out,
-            "<Name>_acme-challenge.www.example.org.</Name><Type>TXT</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>\"")
+        string.push(
+            mut out,
+            "<Name>_acme-challenge.www.example.org.</Name><Type>TXT</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>\"",
+        )
         string.push(mut out, value)
         string.push(mut out, "\"</Value></ResourceRecord></ResourceRecords>")
     } else {
-        string.push(mut out,
-            "<Name>www.example.org.</Name><Type>A</Type><TTL>300</TTL><ResourceRecords><ResourceRecord><Value>192.0.2.1</Value></ResourceRecord></ResourceRecords>")
+        string.push(
+            mut out,
+            "<Name>www.example.org.</Name><Type>A</Type><TTL>300</TTL><ResourceRecords><ResourceRecord><Value>192.0.2.1</Value></ResourceRecord></ResourceRecords>",
+        )
     }
-    string.push(mut out,
-        "</ResourceRecordSet></ResourceRecordSets><IsTruncated>true</IsTruncated><MaxItems>1</MaxItems></ListResourceRecordSetsResponse>")
+    string.push(
+        mut out,
+        "</ResourceRecordSet></ResourceRecordSets><IsTruncated>true</IsTruncated><MaxItems>1</MaxItems></ListResourceRecordSetsResponse>",
+    )
     out
 }
 
 fn change_info(status: String) -> String {
     let mut out = string.from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsResponse ")
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsResponse ",
+    )
     string.push(mut out, XMLNS)
     string.push(mut out, "><ChangeInfo><Id>/change/C2682N5HXP0BZ4</Id><Status>")
     string.push(mut out, status)
-    string.push(mut out,
-        "</Status><SubmittedAt>2015-08-30T12:36:00.000Z</SubmittedAt></ChangeInfo></ChangeResourceRecordSetsResponse>")
+    string.push(
+        mut out,
+        "</Status><SubmittedAt>2015-08-30T12:36:00.000Z</SubmittedAt></ChangeInfo></ChangeResourceRecordSetsResponse>",
+    )
     out
 }
 
@@ -260,8 +302,10 @@ fn get_change(status: String) -> String {
     string.push(mut out, XMLNS)
     string.push(mut out, "><ChangeInfo><Id>/change/C2682N5HXP0BZ4</Id><Status>")
     string.push(mut out, status)
-    string.push(mut out,
-        "</Status><SubmittedAt>2015-08-30T12:36:00.000Z</SubmittedAt></ChangeInfo></GetChangeResponse>")
+    string.push(
+        mut out,
+        "</Status><SubmittedAt>2015-08-30T12:36:00.000Z</SubmittedAt></ChangeInfo></GetChangeResponse>",
+    )
     out
 }
 
@@ -282,11 +326,19 @@ fn route53(c: Clock) -> certs.DnsApi {
 }
 
 fn route53_polling(poll_ms: u64) -> certs.DnsApi {
-    let root = result.unwrap(
-        secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
-    Route53(dns_route53.Provider(hosted_zone: "Z1D633PJN98FT9", credentials: std.cred.Credentials(
-        access_key_id: "AKIDEXAMPLE", secret: take root, session_token: "",
-        expires_ns: 18446744073709551615u64), ttl: 60u32, poll_ms: poll_ms))
+    let root = result
+        .unwrap(secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
+    Route53(dns_route53.Provider(
+        hosted_zone: "Z1D633PJN98FT9",
+        credentials: std.cred.Credentials(
+            access_key_id: "AKIDEXAMPLE",
+            secret: take root,
+            session_token: "",
+            expires_ns: 18446744073709551615u64,
+        ),
+        ttl: 60u32,
+        poll_ms: poll_ms,
+    ))
 }
 
 // ---- Cloudflare ----
@@ -311,20 +363,26 @@ fn record() -> String {
 fn record_of(value: String) -> String {
     let mut out = string.from("{\"id\":\"")
     string.push(mut out, RECORD_ID)
-    string.push(mut out,
-        "\",\"name\":\"_acme-challenge.www.example.org\",\"type\":\"TXT\",\"content\":\"\\\"")
+    string.push(
+        mut out,
+        "\",\"name\":\"_acme-challenge.www.example.org\",\"type\":\"TXT\",\"content\":\"\\\"",
+    )
     string.push(mut out, value)
-    string.push(mut out,
-        "\\\"\",\"proxiable\":false,\"proxied\":false,\"ttl\":60,\"settings\":{},\"meta\":{},\"comment\":null,\"tags\":[],\"created_on\":\"2014-01-01T05:20:00.12345Z\",\"modified_on\":\"2014-01-01T05:20:00.12345Z\"}")
+    string.push(
+        mut out,
+        "\\\"\",\"proxiable\":false,\"proxied\":false,\"ttl\":60,\"settings\":{},\"meta\":{},\"comment\":null,\"tags\":[],\"created_on\":\"2014-01-01T05:20:00.12345Z\",\"modified_on\":\"2014-01-01T05:20:00.12345Z\"}",
+    )
     out
 }
 
 fn list_cloudflare(held: bool) -> Exchange {
-    list_cloudflare_of(if held {
-        VALUE
-    } else {
-        ""
-    })
+    list_cloudflare_of(
+        if held {
+            VALUE
+        } else {
+            ""
+        },
+    )
 }
 
 fn list_cloudflare_of(value: String) -> Exchange {
@@ -336,24 +394,31 @@ fn list_cloudflare_of(value: String) -> Exchange {
         string.push(mut reply, record_of(value))
     }
     string.push(mut reply, "],\"result_info\":{\"count\":")
-    string.push(mut reply, if held {
-        "1"
-    } else {
-        "0"
-    })
+    string.push(
+        mut reply,
+        if held {
+            "1"
+        } else {
+            "0"
+        },
+    )
     string.push(mut reply, ",\"page\":1,\"per_page\":5000000,\"total_count\":")
-    string.push(mut reply, if held {
-        "1"
-    } else {
-        "0"
-    })
+    string.push(
+        mut reply,
+        if held {
+            "1"
+        } else {
+            "0"
+        },
+    )
     string.push(mut reply, ",\"total_pages\":1}}")
     exchange("GET", url, bearer(false), "", 200u16, reply)
 }
 
 fn create_body() -> String {
     let mut out = string.from(
-        "{\"type\":\"TXT\",\"name\":\"_acme-challenge.www.example.org\",\"content\":\"")
+        "{\"type\":\"TXT\",\"name\":\"_acme-challenge.www.example.org\",\"content\":\"",
+    )
     string.push(mut out, VALUE)
     string.push(mut out, "\",\"ttl\":60}")
     out
@@ -361,8 +426,11 @@ fn create_body() -> String {
 
 fn cloudflare() -> certs.DnsApi {
     let token = result.unwrap(secret.seal(string.into_bytes("cloudflare-law-token"), "redact(64)"))
-    Cloudflare(dns_cloudflare.Provider(zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
-        token: take token, ttl: 60u32))
+    Cloudflare(dns_cloudflare.Provider(
+        zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
+        token: take token,
+        ttl: 60u32,
+    ))
 }
 
 // CERT-4 on the wire: present then lookup finds the record, clear then lookup finds none,
@@ -374,44 +442,97 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     // Route 53: present reads, upserts, and polls GetChange through PENDING to INSYNC.
     let mut present: List[Exchange] = list.new()
     list.push(mut present, list_route53(false))
-    list.push(mut present, exchange("POST", ZONE_POST, signed(UPSERT_SIG, true), change("UPSERT"),
-        200u16, change_info("PENDING")))
-    list.push(mut present,
-        exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16, get_change("PENDING")))
-    list.push(mut present,
-        exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16, get_change("INSYNC")))
-    expect(play(tasks, fixed, route53(fixed), Present, take present, "route53 present"), Done(true),
-        "route53 present")
+    list.push(
+        mut present,
+        exchange(
+            "POST",
+            ZONE_POST,
+            signed(UPSERT_SIG, true),
+            change("UPSERT"),
+            200u16,
+            change_info("PENDING"),
+        ),
+    )
+    list.push(
+        mut present,
+        exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16, get_change("PENDING")),
+    )
+    list.push(
+        mut present,
+        exchange("GET", CHANGE_URL, signed(CHANGE_SIG, false), "", 200u16, get_change("INSYNC")),
+    )
+    expect(
+        play(tasks, fixed, route53(fixed), Present, take present, "route53 present"),
+        Done(true),
+        "route53 present",
+    )
     let mut found: List[Exchange] = list.new()
     list.push(mut found, list_route53(true))
-    expect(play(tasks, fixed, route53(fixed), Lookup, take found, "route53 lookup"), Done(true),
-        "route53 lookup after present")
+    expect(
+        play(tasks, fixed, route53(fixed), Lookup, take found, "route53 lookup"),
+        Done(true),
+        "route53 lookup after present",
+    )
     let mut cleared: List[Exchange] = list.new()
     list.push(mut cleared, list_route53(true))
-    list.push(mut cleared, exchange("POST", ZONE_POST, signed(DELETE_SIG, true), change("DELETE"),
-        200u16, change_info("PENDING")))
-    expect(play(tasks, fixed, route53(fixed), Clear, take cleared, "route53 clear"), Done(false),
-        "route53 clear")
+    list.push(
+        mut cleared,
+        exchange(
+            "POST",
+            ZONE_POST,
+            signed(DELETE_SIG, true),
+            change("DELETE"),
+            200u16,
+            change_info("PENDING"),
+        ),
+    )
+    expect(
+        play(tasks, fixed, route53(fixed), Clear, take cleared, "route53 clear"),
+        Done(false),
+        "route53 clear",
+    )
     let mut gone: List[Exchange] = list.new()
     list.push(mut gone, list_route53(false))
-    expect(play(tasks, fixed, route53(fixed), Lookup, take gone, "route53 lookup"), Done(false),
-        "route53 lookup after clear")
+    expect(
+        play(tasks, fixed, route53(fixed), Lookup, take gone, "route53 lookup"),
+        Done(false),
+        "route53 lookup after clear",
+    )
     let mut refused: List[Exchange] = list.new()
     list.push(mut refused, list_route53(false))
-    list.push(mut refused, exchange("POST", ZONE_POST, signed(UPSERT_SIG, true), change("UPSERT"),
-        400u16,
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><Error><Type>Sender</Type><Code>InvalidChangeBatch</Code><Message>model</Message></Error><RequestId>b25f48e8-84fd-11e6-80d9-574e0c4664cb</RequestId></ErrorResponse>"))
-    expect(play(tasks, fixed, route53(fixed), Present, take refused, "route53 refused"),
-        Failed(Declined(400u16, "InvalidChangeBatch")), "route53 refused present")
+    list.push(
+        mut refused,
+        exchange(
+            "POST",
+            ZONE_POST,
+            signed(UPSERT_SIG, true),
+            change("UPSERT"),
+            400u16,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ErrorResponse xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\"><Error><Type>Sender</Type><Code>InvalidChangeBatch</Code><Message>model</Message></Error><RequestId>b25f48e8-84fd-11e6-80d9-574e0c4664cb</RequestId></ErrorResponse>",
+        ),
+    )
+    expect(
+        play(tasks, fixed, route53(fixed), Present, take refused, "route53 refused"),
+        Failed(Declined(400u16, "InvalidChangeBatch")),
+        "route53 refused present",
+    )
     let mut after: List[Exchange] = list.new()
     list.push(mut after, list_route53(false))
-    expect(play(tasks, fixed, route53(fixed), Lookup, take after, "route53 lookup"), Done(false),
-        "route53 lookup after a refusal")
+    expect(
+        play(tasks, fixed, route53(fixed), Lookup, take after, "route53 lookup"),
+        Done(false),
+        "route53 lookup after a refusal",
+    )
     let mut shared: List[Exchange] = list.new()
-    list.push(mut shared,
-        exchange("GET", LIST_URL, signed(LIST_SIG, false), "", 200u16, listing_of(OTHER)))
-    expect(play(tasks, fixed, route53(fixed), Lookup, take shared, "route53 lookup"), Done(false),
-        "route53 lookup of a name holding another value")
+    list.push(
+        mut shared,
+        exchange("GET", LIST_URL, signed(LIST_SIG, false), "", 200u16, listing_of(OTHER)),
+    )
+    expect(
+        play(tasks, fixed, route53(fixed), Lookup, take shared, "route53 lookup"),
+        Done(false),
+        "route53 lookup of a name holding another value",
+    )
     // Cloudflare: present lists, creates; clear lists, deletes by the listed id, lists again.
     let mut made: List[Exchange] = list.new()
     list.push(mut made, list_cloudflare(false))
@@ -419,12 +540,18 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     string.push(mut created, record())
     string.push(mut created, "}")
     list.push(mut made, exchange("POST", RECORDS, bearer(true), create_body(), 200u16, created))
-    expect(play(tasks, c, cloudflare(), Present, take made, "cloudflare present"), Done(true),
-        "cloudflare present")
+    expect(
+        play(tasks, c, cloudflare(), Present, take made, "cloudflare present"),
+        Done(true),
+        "cloudflare present",
+    )
     let mut seen: List[Exchange] = list.new()
     list.push(mut seen, list_cloudflare(true))
-    expect(play(tasks, c, cloudflare(), Lookup, take seen, "cloudflare lookup"), Done(true),
-        "cloudflare lookup after present")
+    expect(
+        play(tasks, c, cloudflare(), Lookup, take seen, "cloudflare lookup"),
+        Done(true),
+        "cloudflare lookup after present",
+    )
     let mut removed: List[Exchange] = list.new()
     list.push(mut removed, list_cloudflare(true))
     let mut one = string.from(RECORDS)
@@ -435,26 +562,50 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     string.push(mut deleted, "\"}}")
     list.push(mut removed, exchange("DELETE", one, bearer(false), "", 200u16, deleted))
     list.push(mut removed, list_cloudflare(false))
-    expect(play(tasks, c, cloudflare(), Clear, take removed, "cloudflare clear"), Done(false),
-        "cloudflare clear")
+    expect(
+        play(tasks, c, cloudflare(), Clear, take removed, "cloudflare clear"),
+        Done(false),
+        "cloudflare clear",
+    )
     let mut empty: List[Exchange] = list.new()
     list.push(mut empty, list_cloudflare(false))
-    expect(play(tasks, c, cloudflare(), Lookup, take empty, "cloudflare lookup"), Done(false),
-        "cloudflare lookup after clear")
+    expect(
+        play(tasks, c, cloudflare(), Lookup, take empty, "cloudflare lookup"),
+        Done(false),
+        "cloudflare lookup after clear",
+    )
     let mut denied: List[Exchange] = list.new()
     list.push(mut denied, list_cloudflare(false))
-    list.push(mut denied, exchange("POST", RECORDS, bearer(true), create_body(), 403u16,
-        "{\"result\":null,\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"messages\":[]}"))
-    expect(play(tasks, c, cloudflare(), Present, take denied, "cloudflare refused"),
-        Failed(Declined(403u16, "10000")), "cloudflare refused present")
+    list.push(
+        mut denied,
+        exchange(
+            "POST",
+            RECORDS,
+            bearer(true),
+            create_body(),
+            403u16,
+            "{\"result\":null,\"success\":false,\"errors\":[{\"code\":10000,\"message\":\"Authentication error\"}],\"messages\":[]}",
+        ),
+    )
+    expect(
+        play(tasks, c, cloudflare(), Present, take denied, "cloudflare refused"),
+        Failed(Declined(403u16, "10000")),
+        "cloudflare refused present",
+    )
     let mut none: List[Exchange] = list.new()
     list.push(mut none, list_cloudflare(false))
-    expect(play(tasks, c, cloudflare(), Lookup, take none, "cloudflare lookup"), Done(false),
-        "cloudflare lookup after a refusal")
+    expect(
+        play(tasks, c, cloudflare(), Lookup, take none, "cloudflare lookup"),
+        Done(false),
+        "cloudflare lookup after a refusal",
+    )
     let mut others: List[Exchange] = list.new()
     list.push(mut others, list_cloudflare_of(OTHER))
-    expect(play(tasks, c, cloudflare(), Lookup, take others, "cloudflare lookup"), Done(false),
-        "cloudflare lookup of a name holding another value")
+    expect(
+        play(tasks, c, cloudflare(), Lookup, take others, "cloudflare lookup"),
+        Done(false),
+        "cloudflare lookup of a name holding another value",
+    )
     Ok(())
 }
 
@@ -487,8 +638,13 @@ type ZoneChange {
     insync: bool
 }
 
-fn between(text: String, open: String, close: String, from: u64, end: u64) -> Option[(String,
-    u64)] {
+fn between(
+    text: String,
+    open: String,
+    close: String,
+    from: u64,
+    end: u64,
+) -> Option[(String, u64)] {
     let start = std.string.find(text, from, open)? + string.byte_len(open)
     let stop = std.string.find(text, start, close)?
     if stop > end {
@@ -521,8 +677,10 @@ fn same_set(a: List[Ip], b: List[Ip]) -> bool {
 fn edge_listing(set: List[Ip]) -> String {
     let mut body = string.from("<ListResourceRecordSetsResponse><ResourceRecordSets>")
     if list.len(set) != 0u64 {
-        string.push(mut body,
-            "<ResourceRecordSet><Name>edge.example.org.</Name><Type>A</Type><TTL>60</TTL><ResourceRecords>")
+        string.push(
+            mut body,
+            "<ResourceRecordSet><Name>edge.example.org.</Name><Type>A</Type><TTL>60</TTL><ResourceRecords>",
+        )
         for ip in set {
             string.push(mut body, "<ResourceRecord><Value>")
             std.net.push_ip(mut body, ip)
@@ -580,18 +738,29 @@ fn apply_batch(set: List[Ip], text: String) -> List[Ip] {
 }
 
 fn zone_reply(reply: Sender[certs.Carried], take body: String) waits {
-    let _ = channel.send(reply, Replied(certs.Reply(status: 200u16, nonce: None, location: None,
-        retry_after_ms: None, body: string.into_bytes(take body))))
+    let _ = channel.send(
+        reply,
+        Replied(certs.Reply(
+            status: 200u16,
+            nonce: None,
+            location: None,
+            retry_after_ms: None,
+            body: string.into_bytes(take body),
+        )),
+    )
 }
 
 fn change_info_of(mut body: String, id: u64, insync: bool) {
     string.push(mut body, "<ChangeInfo><Id>/change/CZ")
     string.push_u64(mut body, id)
-    string.push(mut body, if insync {
-        "</Id><Status>INSYNC</Status></ChangeInfo>"
-    } else {
-        "</Id><Status>PENDING</Status></ChangeInfo>"
-    })
+    string.push(
+        mut body,
+        if insync {
+            "</Id><Status>INSYNC</Status></ChangeInfo>"
+        } else {
+            "</Id><Status>PENDING</Status></ChangeInfo>"
+        },
+    )
 }
 
 fn run_zone(take zone: Zone) waits {
@@ -666,14 +835,23 @@ fn start_zone(tasks: Tasks) -> Harness {
     let (to, from): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
     let (commands, orders): (Sender[ZoneCommand], Receiver[ZoneCommand]) = channel.new(4u64)
     let (events, seen): (Sender[ZoneEvent], Receiver[ZoneEvent]) = channel.new(4096u64)
-    let zone = task.spawn(tasks, bytes 1048576u64,
-        Zone(from: take from, commands: take orders, events: take events), run_zone)
+    let zone = task.spawn(
+        tasks,
+        bytes 1048576u64,
+        Zone(from: take from, commands: take orders, events: take events),
+        run_zone,
+    )
     Harness(zone: take zone, to: take to, commands: take commands, seen: take seen)
 }
 
 fn edge_provider(h: Harness, c: Clock) -> certs.AddressDnsProvider {
-    result.unwrap(
-        certs.address_provider(route53_polling(20u64), "example.org", channel.sender(h.to), c))
+    result
+        .unwrap(certs.address_provider(
+        route53_polling(20u64),
+        "example.org",
+        channel.sender(h.to),
+        c,
+    ))
 }
 
 fn heard(h: Harness) -> List[ZoneEvent] {
@@ -745,8 +923,14 @@ fn answers(history: List[ZoneEvent], id: String) -> (u64, u64) {
     (pending, insync)
 }
 
-fn expect_pending(p: certs.AddressDnsProvider, h: Harness, token: certs.DnsChange, id: String,
-    c: Clock, case: String) waits {
+fn expect_pending(
+    p: certs.AddressDnsProvider,
+    h: Harness,
+    token: certs.DnsChange,
+    id: String,
+    c: Clock,
+    case: String,
+) waits {
     let Ok(Pending) = certs.await_change(p, token, within(c, 300u64)) else {
         let mut out = string.from("dns law: a held change was not Pending in ")
         string.push(mut out, case)
@@ -760,8 +944,14 @@ fn expect_pending(p: certs.AddressDnsProvider, h: Harness, token: certs.DnsChang
     }
 }
 
-fn expect_insync(p: certs.AddressDnsProvider, h: Harness, token: certs.DnsChange, id: String,
-    c: Clock, case: String) waits {
+fn expect_insync(
+    p: certs.AddressDnsProvider,
+    h: Harness,
+    token: certs.DnsChange,
+    id: String,
+    c: Clock,
+    case: String,
+) waits {
     let Ok(InSync) = certs.await_change(p, token, within(c, 5000u64)) else {
         let mut out = string.from("dns law: a released change was not InSync in ")
         string.push(mut out, case)
@@ -795,8 +985,10 @@ fn route53_address_change_awaits_insync(c: Clock, tasks: Tasks) -> Result[(), ()
         fail("dns law: a publish of a present address changed the zone")
     }
     let _ = channel.send(h.commands, Hold)
-    let removed = token_of(certs.set_address(p, EDGE, ADDRESS, false, within(c, 5000u64)),
-        "withdraw")
+    let removed = token_of(
+        certs.set_address(p, EDGE, ADDRESS, false, within(c, 5000u64)),
+        "withdraw",
+    )
     if removed != issued_once(heard(h), "withdraw") {
         fail("dns law: the withdrawal token names another change than the zone issued")
     }
@@ -843,8 +1035,10 @@ fn route53_stored_change_resumes_in_a_new_provider(c: Clock, tasks: Tasks) -> Re
             fail("dns law: a forged change id was awaited")
         }
     }
-    let (carrier, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
+    let (
+        carrier,
+        inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
     let other = result.unwrap(certs.address_provider(cloudflare(), "example.org", take carrier, c))
     let Error(UnknownChange) = certs.await_change(other, take token, within(c, 300u64)) else {
         fail("dns law: a Route 53 change was awaited at Cloudflare")
@@ -874,21 +1068,43 @@ fn set_edge(take job: AddressJob) -> Result[Option[certs.DnsChange], certs.DnsEr
 /// oracle: Cloudflare's API v4 reference: a created DNS record is answered with the record itself and has no change to poll. Publishing lists the name's A records, creates the record, and returns no token.
 @test
 fn cloudflare_address_change_has_no_token(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
-    let (carrier, inbox): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(
-        1u64)
-    let provider = result.unwrap(
-        certs.address_provider(cloudflare(), "example.org", take carrier, c))
-    let running = task.spawn(tasks, bytes 1048576,
-        AddressJob(provider: take provider, publish: true), set_edge)
+    let (
+        carrier,
+        inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+    let provider = result
+        .unwrap(certs.address_provider(cloudflare(), "example.org", take carrier, c))
+    let running = task.spawn(
+        tasks,
+        bytes 1048576,
+        AddressJob(provider: take provider, publish: true),
+        set_edge,
+    )
     let mut listed = string.from(RECORDS)
     string.push(mut listed, "?type=A&name=edge.example.org&per_page=5000000")
     let mut script: List[Exchange] = list.new()
-    list.push(mut script, exchange("GET", listed, bearer(false), "", 200u16,
-        "{\"errors\":[],\"messages\":[],\"success\":true,\"result\":[],\"result_info\":{\"count\":0,\"page\":1,\"per_page\":5000000,\"total_count\":0,\"total_pages\":1}}"))
-    list.push(mut script, exchange("POST", RECORDS, bearer(true),
-        "{\"type\":\"A\",\"name\":\"edge.example.org\",\"content\":\"203.0.113.9\",\"ttl\":60}",
-        200u16,
-        "{\"errors\":[],\"messages\":[],\"success\":true,\"result\":{\"id\":\"372e67954025e0ba6aaa6d586b9e0b59\",\"name\":\"edge.example.org\",\"type\":\"A\",\"content\":\"203.0.113.9\",\"proxiable\":true,\"proxied\":false,\"ttl\":60}}"))
+    list.push(
+        mut script,
+        exchange(
+            "GET",
+            listed,
+            bearer(false),
+            "",
+            200u16,
+            "{\"errors\":[],\"messages\":[],\"success\":true,\"result\":[],\"result_info\":{\"count\":0,\"page\":1,\"per_page\":5000000,\"total_count\":0,\"total_pages\":1}}",
+        ),
+    )
+    list.push(
+        mut script,
+        exchange(
+            "POST",
+            RECORDS,
+            bearer(true),
+            "{\"type\":\"A\",\"name\":\"edge.example.org\",\"content\":\"203.0.113.9\",\"ttl\":60}",
+            200u16,
+            "{\"errors\":[],\"messages\":[],\"success\":true,\"result\":{\"id\":\"372e67954025e0ba6aaa6d586b9e0b59\",\"name\":\"edge.example.org\",\"type\":\"A\",\"content\":\"203.0.113.9\",\"proxiable\":true,\"proxied\":false,\"ttl\":60}}",
+        ),
+    )
     for want in script {
         let Ok(take x) = channel.receive(inbox) else {
             fail("dns law: the Cloudflare address call stopped short")
@@ -899,8 +1115,16 @@ fn cloudflare_address_change_has_no_token(c: Clock, tasks: Tasks) -> Result[(), 
             string.push(mut out, wrong)
             fail(take out)
         }
-        let _ = channel.send(x.reply, Replied(certs.Reply(status: want.status, nonce: None,
-            location: None, retry_after_ms: None, body: string.into_bytes(clone(want.reply)))))
+        let _ = channel.send(
+            x.reply,
+            Replied(certs.Reply(
+                status: want.status,
+                nonce: None,
+                location: None,
+                retry_after_ms: None,
+                body: string.into_bytes(clone(want.reply)),
+            )),
+        )
     }
     let got = result.unwrap(task.join(take running))
     if let Ok(_) = channel.try_receive(inbox) {

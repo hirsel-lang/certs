@@ -28,8 +28,13 @@ pub fn identity_material(row: CertRow) -> Result[IdentityMaterial, Fault] {
     if list.len(chain) == 0u64 {
         return Error(Csr)
     }
-    Ok(IdentityMaterial(chain: take chain, key_wrap: clone(row.key_wrap), kek_gen: row.kek_gen,
-        not_before: row.not_before, not_after: row.not_after))
+    Ok(IdentityMaterial(
+        chain: take chain,
+        key_wrap: clone(row.key_wrap),
+        kek_gen: row.kek_gen,
+        not_before: row.not_before,
+        not_after: row.not_after,
+    ))
 }
 
 fn read_identity(row: Option[IdentityMaterial]) -> Option[View[IdentityMaterial]] in row {
@@ -40,8 +45,11 @@ fn read_identity(row: Option[IdentityMaterial]) -> Option[View[IdentityMaterial]
 }
 
 /// Read the current identity for new QUIC handshakes. Its key is opened only for TLS serving.
-pub fn quic_identity(feed: Latest[Option[IdentityMaterial]], keks: List[Kek], now: u64) -> Result[
-    Option[quic.handshake.Identity], Fault] {
+pub fn quic_identity(
+    feed: Latest[Option[IdentityMaterial]],
+    keks: List[Kek],
+    now: u64,
+) -> Result[Option[quic.handshake.Identity], Fault] {
     let current = latest.read(feed)
     let Some(row) = read_identity(current) else {
         return Ok(None)
@@ -52,8 +60,11 @@ pub fn quic_identity(feed: Latest[Option[IdentityMaterial]], keks: List[Kek], no
     for kek in keks {
         if kek.gen == row.kek_gen {
             let key = secret.unwrap(kek.key, row.key_wrap, "tls_serve") ?=> |_| Kek
-            let id: quic.handshake.Identity = Identity(chain: clone(row.chain), key: take key,
-                alg: P256)
+            let id: quic.handshake.Identity = Identity(
+                chain: clone(row.chain),
+                key: take key,
+                alg: P256,
+            )
             return Ok(Some(take id))
         }
     }

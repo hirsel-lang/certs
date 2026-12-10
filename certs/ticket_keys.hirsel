@@ -149,8 +149,11 @@ fn ticket_mint_due(latest_issued: Option[u64], now: u64) -> bool noalloc {
 /// Retire expired keys and install a prepared key when the encrypt window rolls over.
 /// Returns the full current set newest first, including the preceding key still usable for
 /// decryption. An absent candidate leaves encryption disabled when a key is due.
-pub fn rotate_tickets(mut tx: store.Tx, h: Tables, take candidate: Option[WrappedTicket]) -> Result[
-    TicketSnapshot, Fault] {
+pub fn rotate_tickets(
+    mut tx: store.Tx,
+    h: Tables,
+    take candidate: Option[WrappedTicket],
+) -> Result[TicketSnapshot, Fault] {
     let now = store.info(mut tx).at
     let mut rows = stored(ticket_rows(tx, h))?
     let (changed0, latest_issued) = prune_ticket_rows(mut rows, now)
@@ -222,8 +225,14 @@ fn edge_ticket_rows(tx: store.Tx, h: Tables) -> Result[List[runner.EdgeTicket], 
         if newest_at - row.issued_at >= TICKET_KEEP_MS {
             continue
         }
-        list.push(mut out, runner.EdgeTicket(key_wrap: clone(row.wrapped.blob),
-            kek_gen: row.wrapped.kek_gen, issued_at: row.issued_at))
+        list.push(
+            mut out,
+            runner.EdgeTicket(
+                key_wrap: clone(row.wrapped.blob),
+                kek_gen: row.wrapped.kek_gen,
+                issued_at: row.issued_at,
+            ),
+        )
     }
     Ok(take out)
 }
@@ -232,8 +241,11 @@ fn edge_ticket_rows(tx: store.Tx, h: Tables) -> Result[List[runner.EdgeTicket], 
 /// into `tls.TicketKey` handles ready for `tls.accept_with_tickets`. Expired and future rows
 /// are omitted; live rows are ordered newest first and unwrapped strictly as `tls_ticket`
 /// secrets under host-granted `wrap`-only edge KEKs.
-pub fn open_edge_tickets(tickets: List[runner.EdgeTicket], keks: List[Kek], now: u64) -> Result[
-    List[tls.TicketKey], Fault] {
+pub fn open_edge_tickets(
+    tickets: List[runner.EdgeTicket],
+    keks: List[Kek],
+    now: u64,
+) -> Result[List[tls.TicketKey], Fault] {
     let mut live: List[runner.EdgeTicket] = list.new()
     for row in tickets {
         if alive(row.issued_at, now, TICKET_KEEP_MS) {
@@ -283,13 +295,23 @@ fn arm_tickets(mut tx: store.Tx, h: Tables, due: runner.triggers.Due) -> Result[
         None => 1u64,
     }
     stored(store.put(mut tx, h.armed, TICKET_ARM_KEY, seq))?
-    let made: Result[runner.triggers.Entry[TurnTickets], std.codec.EncodeError] =
-        runner.triggers.granted(code.describe(turn_tickets))
+    let made: Result[
+        runner.triggers.Entry[TurnTickets],
+        std.codec.EncodeError,
+    ] = runner.triggers.granted(code.describe(turn_tickets))
     let target = (take made) ?=> |_| Trigger
     let mut entries = runner.triggers.empty_entries()
     runner.triggers.allow(mut entries, target) ?=> |_| Trigger
-    let _ = runner.steps.schedule(mut tx, h.steps, entries, target, TurnTickets(seq: seq),
-        TICKET_STEPS, due) ?=> |_| Trigger
+    let _ = runner.steps.schedule(
+        mut tx,
+        h.steps,
+        entries,
+        target,
+        TurnTickets(seq: seq),
+        TICKET_STEPS,
+        due,
+    )
+        ?=> |_| Trigger
     Ok(())
 }
 
@@ -298,8 +320,12 @@ pub fn write_rotate_tickets(mut tx: store.Tx, h: Tables) -> Result[(), Fault] {
     arm_tickets(mut tx, h, AfterCommit)
 }
 
-fn ask_rotate_tickets(mut tx: store.Tx, h: Tables, caller: store.Caller, take unused: ()) -> Result[
-    (), Fault] {
+fn ask_rotate_tickets(
+    mut tx: store.Tx,
+    h: Tables,
+    caller: store.Caller,
+    take unused: (),
+) -> Result[(), Fault] {
     write_rotate_tickets(mut tx, h)
 }
 
@@ -324,8 +350,11 @@ fn next_ticket_due(rows: List[TicketRow], now: u64) -> u64 noalloc {
     due
 }
 
-fn plan_ticket_rotation(mut tx: store.Tx, h: Tables, a: TicketPlanAsk) -> Result[TicketPlan,
-    Fault] {
+fn plan_ticket_rotation(
+    mut tx: store.Tx,
+    h: Tables,
+    a: TicketPlanAsk,
+) -> Result[TicketPlan, Fault] {
     if stored(store.fetch(tx, h.armed, TICKET_ARM_KEY))? != Some(a.seq) {
         return Ok(TicketSkip)
     }
@@ -380,15 +409,24 @@ fn defer_ticket_rotation(mut tx: store.Tx, h: Tables, a: TicketDefer) -> Result[
     arm_tickets(mut tx, h, At(int.saturating_add(now, a.wait_ms)))
 }
 
-fn ticket_rotation_run(mut ctx: runner.steps.Ctx[Seed], take job: TicketRun) -> Result[(),
-    runner.steps.StepError[Fault]] waits {
+fn ticket_rotation_run(
+    mut ctx: runner.steps.Ctx[Seed],
+    take job: TicketRun,
+) -> Result[(), runner.steps.StepError[Fault]] waits {
     let TicketRun(seq: seq, held: held, retry_ms: retry_ms) = take job
-    let plan: TicketPlan = match runner.steps.transaction(mut ctx,
-        TicketPlanAsk(seq: seq, held: held), code.describe(plan_ticket_rotation)) {
+    let plan: TicketPlan = match runner.steps.transaction(
+        mut ctx,
+        TicketPlanAsk(seq: seq, held: held),
+        code.describe(plan_ticket_rotation),
+    ) {
         Ok(take planned) => take planned,
-        Error(Callback(_)) => return runner.steps.transaction(mut ctx,
+        Error(
+            Callback(_),
+        ) => return runner.steps.transaction(
+            mut ctx,
             TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
-            code.describe(defer_ticket_rotation)),
+            code.describe(defer_ticket_rotation),
+        ),
         Error(take other) => return Error(take other),
     }
     let TicketMint(gen) = take plan else {
@@ -398,27 +436,46 @@ fn ticket_rotation_run(mut ctx: runner.steps.Ctx[Seed], take job: TicketRun) -> 
     let wrapped: WrappedTicket = match take minted {
         Ok(take made) => take made,
         // Minting reaches nothing outside this host: a doubtful draw is drawn again.
-        Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, gen,
-            code.describe(mint_ticket_step))?,
-        Error(Callback(Key)) => return runner.steps.transaction(mut ctx,
-            TicketDefer(seq: seq, wait_ms: TICKET_ISSUE_MS), code.describe(defer_ticket_rotation)),
-        Error(Callback(_)) => return runner.steps.transaction(mut ctx,
+        Error(
+            InDoubt(doubt),
+        ) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, gen, code.describe(mint_ticket_step))?,
+        Error(
+            Callback(Key),
+        ) => return runner.steps.transaction(
+            mut ctx,
+            TicketDefer(seq: seq, wait_ms: TICKET_ISSUE_MS),
+            code.describe(defer_ticket_rotation),
+        ),
+        Error(
+            Callback(_),
+        ) => return runner.steps.transaction(
+            mut ctx,
             TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
-            code.describe(defer_ticket_rotation)),
+            code.describe(defer_ticket_rotation),
+        ),
         Error(take other) => return Error(take other),
     }
-    runner.steps.transaction(mut ctx, TicketFinish(seq: seq, wrapped: take wrapped),
-        code.describe(finish_ticket_rotation))
+    runner.steps.transaction(
+        mut ctx,
+        TicketFinish(seq: seq, wrapped: take wrapped),
+        code.describe(finish_ticket_rotation),
+    )
 }
 
-fn turn_tickets(g: Grants, caller: runner.Caller, take arg: TurnTickets) -> Result[(),
-    Capacity] waits {
+fn turn_tickets(
+    g: Grants,
+    caller: runner.Caller,
+    take arg: TurnTickets,
+) -> Result[(), Capacity] waits {
     let mut allowed: Map[u64, Seed] = map.new()
     for index in 0u64 .. TICKET_STEPS {
         map.insert(mut allowed, index, seed_copy(g.seed))
     }
-    let _ = runner.steps.run(g.context, take allowed,
+    let _ = runner.steps.run(
+        g.context,
+        take allowed,
         TicketRun(seq: arg.seq, held: newest(g.seed), retry_ms: g.seed.config.retry_initial_ms),
-        ticket_rotation_run)
+        ticket_rotation_run,
+    )
     Ok(())
 }

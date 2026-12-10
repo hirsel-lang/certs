@@ -47,25 +47,46 @@ fn copy_trust(t: Trust) -> Trust {
 /// the TLS handshake); and `Doubt` after the first request byte was written without a
 /// whole response read: a write or read error, the line's wait passing, a truncated
 /// response, or a body past REPLY_MAX.
-pub fn carrier(take line: Line, tasks: Tasks, take ca: Receiver[Exchange], take dns: Receiver[
-    DnsExchange]) waits {
-    let lane = DnsLane(line: Line(net: line.net, clock: line.clock, trust: copy_trust(line.trust),
-        wait_ms: line.wait_ms), inbox: take dns)
+pub fn carrier(
+    take line: Line,
+    tasks: Tasks,
+    take ca: Receiver[Exchange],
+    take dns: Receiver[DnsExchange],
+) waits {
+    let lane = DnsLane(
+        line: Line(
+            net: line.net,
+            clock: line.clock,
+            trust: copy_trust(line.trust),
+            wait_ms: line.wait_ms,
+        ),
+        inbox: take dns,
+    )
     let dns_task = task.spawn(tasks, bytes LANE_BYTES, take lane, carry_dns_lane)
     loop {
         let Ok(take x) = channel.receive(ca) else {
             break
         }
         let mut headers: List[std.http_client.Header] = list.new()
-        list.push(mut headers, std.http_client.Header(name: "User-Agent",
-            value: Public(string.into_bytes(string.from(USER_AGENT)))))
+        list.push(
+            mut headers,
+            std.http_client.Header(
+                name: "User-Agent",
+                value: Public(string.into_bytes(string.from(USER_AGENT))),
+            ),
+        )
         let mut body: List[std.http_client.Segment] = list.new()
         let method = match x.verb {
             Fetch => "GET",
             Probe => "HEAD",
             Submit => {
-                list.push(mut headers, std.http_client.Header(name: "Content-Type",
-                    value: Public(string.into_bytes(string.from("application/jose+json")))))
+                list.push(
+                    mut headers,
+                    std.http_client.Header(
+                        name: "Content-Type",
+                        value: Public(string.into_bytes(string.from("application/jose+json"))),
+                    ),
+                )
                 list.push(mut body, Plain(clone(x.body)))
                 "POST"
             },
@@ -166,8 +187,17 @@ fn connect(line: Line, o: Origin, deadline: u64) -> Option[std.http_client.Conne
         },
     }
     for ip in peers {
-        if let Ok(take opened) = std.http_client.open_tls(line.net, Addr(ip: ip, port: o.port),
-            o.authority, o.host, line.trust, line.clock, deadline) {
+        if let Ok(
+            take opened,
+        ) = std.http_client.open_tls(
+            line.net,
+            Addr(ip: ip, port: o.port),
+            o.authority,
+            o.host,
+            line.trust,
+            line.clock,
+            deadline,
+        ) {
             return Some(take opened)
         }
     }
@@ -204,15 +234,27 @@ fn head_of(line: Line, conn: std.http_client.Connection) -> Reply {
             }
         }
     }
-    Reply(status: std.http_client.status(h), nonce: take nonce, location: take location,
-        retry_after_ms: retry_after_ms, body: list.new())
+    Reply(
+        status: std.http_client.status(h),
+        nonce: take nonce,
+        location: take location,
+        retry_after_ms: retry_after_ms,
+        body: list.new(),
+    )
 }
 
 // One exchange on a new connection, closed when it ends.
-fn over_https(line: Line, method: String, url: String, headers: List[std.http_client.Header],
-    body: List[std.http_client.Segment]) -> Carried waits {
-    let deadline = int.saturating_add(host.mono_ns(line.clock),
-        int.saturating_mul(line.wait_ms, 1000000u64))
+fn over_https(
+    line: Line,
+    method: String,
+    url: String,
+    headers: List[std.http_client.Header],
+    body: List[std.http_client.Segment],
+) -> Carried waits {
+    let deadline = int.saturating_add(
+        host.mono_ns(line.clock),
+        int.saturating_mul(line.wait_ms, 1000000u64),
+    )
     let Some(o) = origin_of(url) else {
         return Unsent
     }
@@ -220,8 +262,17 @@ fn over_https(line: Line, method: String, url: String, headers: List[std.http_cl
         return Unsent
     }
     let mut conn = take opened
-    if let Error(_) = std.http_client.start_fetch(mut conn, o.authority, method, o.target, headers,
-        body, deadline) {
+    if let Error(
+        _,
+    ) = std.http_client.start_fetch(
+        mut conn,
+        o.authority,
+        method,
+        o.target,
+        headers,
+        body,
+        deadline,
+    ) {
         return if std.http_client.request_started(conn) {
             Doubt
         } else {

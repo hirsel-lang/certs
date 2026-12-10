@@ -28,15 +28,29 @@ type HttpsResult: codec + send {
 
 const HTTPS_STEPS: u64 = 8u64
 
-fn schedule_https(mut tx: store.Tx, h: Tables, name: String, due: runner.triggers.Due) -> Result[(),
-    Fault] {
-    let entry: Result[runner.triggers.Entry[HttpsWork], std.codec.EncodeError] =
-        runner.triggers.granted(code.describe(advertise))
+fn schedule_https(
+    mut tx: store.Tx,
+    h: Tables,
+    name: String,
+    due: runner.triggers.Due,
+) -> Result[(), Fault] {
+    let entry: Result[
+        runner.triggers.Entry[HttpsWork],
+        std.codec.EncodeError,
+    ] = runner.triggers.granted(code.describe(advertise))
     let target = (take entry) ?=> |_| Trigger
     let mut entries = runner.triggers.empty_entries()
     runner.triggers.allow(mut entries, target) ?=> |_| Trigger
-    let _ = runner.steps.schedule(mut tx, h.steps, entries, target,
-        HttpsWork(name: string.from(name)), HTTPS_STEPS, due) ?=> |_| Trigger
+    let _ = runner.steps.schedule(
+        mut tx,
+        h.steps,
+        entries,
+        target,
+        HttpsWork(name: string.from(name)),
+        HTTPS_STEPS,
+        due,
+    )
+        ?=> |_| Trigger
     Ok(())
 }
 
@@ -72,17 +86,30 @@ fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[Htt
     }
     match view row.owner {
         Some(Published(entry)) if target == Some(clone(entry)) => {
-            stored(store.put(mut tx, h.https_records, a.name,
-                Advertisement(owner: clone(row.owner), armed: false)))?
+            stored(store.put(
+                mut tx,
+                h.https_records,
+                a.name,
+                Advertisement(owner: clone(row.owner), armed: false),
+            ))?
             return Ok(None)
         },
         Some(Published(entry)) => {
-            stored(store.put(mut tx, h.https_records, a.name,
-                Advertisement(owner: Some(Possible(clone(entry))), armed: true)))?
+            stored(store.put(
+                mut tx,
+                h.https_records,
+                a.name,
+                Advertisement(owner: Some(Possible(clone(entry))), armed: true),
+            ))?
             return Ok(Some(HttpsChange(name: clone(a.name), entry: clone(entry), publish: false)))
         },
-        Some(Possible(entry)) => return Ok(Some(HttpsChange(name: clone(a.name), entry: clone(
-            entry), publish: target == Some(clone(entry))))),
+        Some(
+            Possible(entry),
+        ) => return Ok(Some(HttpsChange(
+            name: clone(a.name),
+            entry: clone(entry),
+            publish: target == Some(clone(entry)),
+        ))),
         None => (),
     }
     let Some(take entry) = take target else {
@@ -91,8 +118,12 @@ fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[Htt
     }
     // Record a possible owner before the external write so a lost reply can still
     // be followed by a withdrawal if the name is removed.
-    stored(store.put(mut tx, h.https_records, a.name,
-        Advertisement(owner: Some(Possible(clone(entry))), armed: true)))?
+    stored(store.put(
+        mut tx,
+        h.https_records,
+        a.name,
+        Advertisement(owner: Some(Possible(clone(entry))), armed: true),
+    ))?
     Ok(Some(HttpsChange(name: clone(a.name), entry: take entry, publish: true)))
 }
 
@@ -110,10 +141,12 @@ fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] waits {
             Withdraw
         }
         let changed = drive(g.provider, op, a.name, Https(clone(zone)), txt_until(p))
-        return Ok(match changed {
-            Ok(driven) => found_after(driven) == a.publish,
-            Error(_) => false,
-        })
+        return Ok(
+            match changed {
+                Ok(driven) => found_after(driven) == a.publish,
+                Error(_) => false,
+            },
+        )
     }
     Ok(false)
 }
@@ -128,8 +161,12 @@ fn finish_https(mut tx: store.Tx, h: Tables, a: HttpsResult) -> Result[(), Fault
     } else {
         None
     }
-    stored(store.put(mut tx, h.https_records, a.change.name,
-        Advertisement(owner: take owner, armed: true)))?
+    stored(store.put(
+        mut tx,
+        h.https_records,
+        a.change.name,
+        Advertisement(owner: take owner, armed: true),
+    ))?
     schedule_https(mut tx, h, a.change.name, AfterCommit)
 }
 
@@ -140,24 +177,40 @@ fn https_owner(zone: AddressZone, name: String) -> bool {
     }
 }
 
-fn advertise_run(mut ctx: runner.steps.Ctx[Seed], take job: HttpsRun) -> Result[(),
-    runner.steps.StepError[Fault]] waits {
+fn advertise_run(
+    mut ctx: runner.steps.Ctx[Seed],
+    take job: HttpsRun,
+) -> Result[(), runner.steps.StepError[Fault]] waits {
     let HttpsRun(work: take work, granted: take granted, retry_ms: retry_ms) = take job
-    let planned: Option[HttpsChange] = runner.steps.transaction(mut ctx,
-        DesiredHttps(name: clone(work.name), granted: take granted), code.describe(plan_https))?
+    let planned: Option[
+        HttpsChange,
+    ] = runner.steps.transaction(
+        mut ctx,
+        DesiredHttps(name: clone(work.name), granted: take granted),
+        code.describe(plan_https),
+    )?
     let Some(take change) = take planned else {
         return Ok(())
     }
     let applied = runner.steps.step(mut ctx, clone(change), code.describe(change_https))
     let done: bool = match take applied {
         Ok(done) => done,
-        Error(InDoubt(doubt)) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, clone(change),
-            code.describe(change_https))?,
+        Error(
+            InDoubt(doubt),
+        ) => runner.steps.resend(
+            mut ctx,
+            doubt,
+            FOREVER_MS,
+            clone(change),
+            code.describe(change_https),
+        )?,
         Error(take other) => return Error(take other),
     }
-    runner.steps.transaction(mut ctx,
+    runner.steps.transaction(
+        mut ctx,
         HttpsResult(change: take change, settled: done, retry_ms: retry_ms),
-        code.describe(finish_https))
+        code.describe(finish_https),
+    )
 }
 
 type HttpsRun: codec + send {
@@ -179,8 +232,11 @@ fn advertise(g: Grants, caller: runner.Caller, take work: HttpsWork) -> Result[(
     for index in 0u64 .. HTTPS_STEPS {
         map.insert(mut allowed, index, seed_copy(g.seed))
     }
-    let _ = runner.steps.run(g.context, take allowed,
+    let _ = runner.steps.run(
+        g.context,
+        take allowed,
         HttpsRun(work: take work, granted: take granted, retry_ms: g.seed.config.retry_initial_ms),
-        advertise_run)
+        advertise_run,
+    )
     Ok(())
 }
