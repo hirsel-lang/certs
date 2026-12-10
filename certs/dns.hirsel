@@ -125,7 +125,6 @@ fn route53_error(e: dns_route53.Error) -> DnsError {
         Unreadable => Garbled,
         Signing => Unsigned,
         OutsideZone => OutsideZone,
-        InvalidHttps => InvalidHttps,
         UnsupportedSet => UnsupportedSet,
         UnknownChange => UnknownChange,
     }
@@ -137,7 +136,6 @@ fn cloudflare_error(e: dns_cloudflare.Error) -> DnsError {
         Unreadable => Garbled,
         Crowded => Crowded,
         OutsideZone => OutsideZone,
-        InvalidHttps => InvalidHttps,
     }
 }
 
@@ -242,7 +240,7 @@ fn drive(
                     zone,
                     route53_op(op),
                     name,
-                    dns_route53.https_record(1u16, ".", alpn()) ?=> |take e| route53_error(e),
+                    dns_records.https_record(1u16, ".", alpn()) ?=> |_| InvalidHttps,
                 ),
                 Text(value) => dns_route53.call(r, route53_op(op), name, value),
                 _ => return Error(OutsideZone),
@@ -266,7 +264,7 @@ fn drive(
                     zone,
                     cloudflare_op(op),
                     name,
-                    dns_cloudflare.https_record(1u16, ".", alpn()) ?=> |take e| cloudflare_error(e),
+                    dns_records.https_record(1u16, ".", alpn()) ?=> |_| InvalidHttps,
                 ),
                 Text(value) => dns_cloudflare.call(f, cloudflare_op(op), name, value),
                 _ => return Error(OutsideZone),

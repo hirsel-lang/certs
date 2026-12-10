@@ -1,10 +1,11 @@
 # Certificates for Hirsel
 
-This workspace contains four packages for ACME certificate issuance and renewal.
+This workspace contains five packages for ACME certificate issuance and renewal.
 
 | Package | Purpose |
 | --- | --- |
 | [`hirsel.ai/acme`](acme/) | ACME order state machine and renewal information |
+| [`hirsel.ai/dns_records`](dns_records/) | RFC 9460 HTTPS service bindings |
 | [`hirsel.ai/dns_cloudflare`](dns_cloudflare/) | DNS-01 challenge records through the Cloudflare DNS API |
 | [`hirsel.ai/dns_route53`](dns_route53/) | DNS-01 challenge records through the Amazon Route 53 API |
 | [`hirsel.ai/certs`](certs/) | Durable Place that obtains, renews and holds certificates |

@@ -1,0 +1,14 @@
+/// RFC 9460 §2.2 and §7.1.1 wire encoding for root and named targets.
+@test
+fn https_wire_encodes_target_and_alpn() -> Result[(), ()] {
+    let root = result.unwrap(dns_records.https_record(1u16, ".", [b"h3", b"h2"]))
+    if dns_records.https_wire(root) != b"\x00\x01\x00\x00\x01\x00\x06\x02h3\x02h2" {
+        fail("HTTPS RDATA has the wrong target, SvcParam key, length or ALPN order")
+    }
+    let named = result.unwrap(dns_records.https_record(2u16, "svc.example.org.", [b"h3", b"h2"]))
+    if dns_records.https_wire(named)
+        != b"\x00\x02\x03svc\x07example\x03org\x00\x00\x01\x00\x06\x02h3\x02h2" {
+        fail("HTTPS RDATA did not encode the uncompressed target and ALPN in wire order")
+    }
+    Ok(())
+}

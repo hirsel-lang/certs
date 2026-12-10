@@ -57,7 +57,7 @@ the name.
 
 ## HTTPS records
 
-Build a service-mode binding with `https_record(priority, target, alpn)`. The
+Build a service-mode binding with `dns_records.https_record(priority, target, alpn)`. The
 target is a DNS name or `.` for the owner. Pass the binding and the zone to
-`https` to present, clear or look it up. `https_wire` returns the RFC 9460
+`https` to present, clear or look it up. `dns_records.https_wire` returns the RFC 9460
 RDATA. The provider sends the corresponding values through its HTTP API.

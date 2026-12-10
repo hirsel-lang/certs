@@ -20,16 +20,18 @@ jobs:
     with:
       paths: |-
         acme
+        dns_records
         dns_cloudflare
         dns_route53
         certs
       add-paths: |-
         acme
         certs
+        dns_records
         dns_cloudflare
         dns_route53
       allow: '{"acme":"Random,Secret","certs":"Dir,Net,Clock,Random,Stderr,Process,Tasks,Args,Secret,Telemetry","dns_cloudflare":"Secret","dns_route53":"Clock,Secret"}'
       checks: |
-        for package in acme dns_cloudflare dns_route53 certs; do
+        for package in acme dns_records dns_cloudflare dns_route53 certs; do
           hirsel pack "$package" --frozen --output "$RUNNER_TEMP/$package.hpkg"
         done

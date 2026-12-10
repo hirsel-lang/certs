@@ -138,10 +138,7 @@ fn https_service_binding() -> Result[(), ()] {
         ttl: 60u32,
     )
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
-    let binding = result.unwrap(dns_cloudflare.https_record(1u16, ".", [b"h3", b"h2"]))
-    if dns_cloudflare.https_wire(binding) != b"\x00\x01\x00\x00\x01\x00\x06\x02h3\x02h2" {
-        fail("HTTPS RDATA has the wrong target, SvcParam key, length or ALPN order")
-    }
+    let binding = result.unwrap(dns_records.https_record(1u16, ".", [b"h3", b"h2"]))
     let denied = dns_cloudflare.https(p, zone, Present, "notexample.org", clone(binding))
     if let Failed(OutsideZone) = dns_cloudflare.next(p, denied) {
         ()

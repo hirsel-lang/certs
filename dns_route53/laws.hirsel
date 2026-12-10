@@ -208,11 +208,7 @@ fn https_service_binding(clock: Clock) -> Result[(), ()] {
         poll_ms: 20u64,
     )
     let zone = result.unwrap(dns_route53.address_zone("example.org"))
-    let binding = result.unwrap(dns_route53.https_record(2u16, "svc.example.org.", [b"h3", b"h2"]))
-    if dns_route53.https_wire(binding)
-        != b"\x00\x02\x03svc\x07example\x03org\x00\x00\x01\x00\x06\x02h3\x02h2" {
-        fail("HTTPS RDATA did not encode the uncompressed target and ALPN in wire order")
-    }
+    let binding = result.unwrap(dns_records.https_record(2u16, "svc.example.org.", [b"h3", b"h2"]))
     let denied = dns_route53.https(p, zone, Present, "notexample.org", clone(binding))
     if let Failed(OutsideZone) = dns_route53.next(p, denied, clock) {
         ()

@@ -6,132 +6,7 @@
 /// deletes every TXT record of the value at the name. Lookup only reads.
 pub type Op: codec + key + send = Present | Clear | Lookup
 
-/// A service-mode RFC 9460 HTTPS record with an optional ALPN SvcParam.
-pub opaque type HttpsRecord: send {
-    priority: u16,
-    target: std.dns.Name,
-    alpn: List[Bytes]
-}
-
-pub fn https_record(
-    priority: u16,
-    target: String,
-    take alpn: List[Bytes],
-) -> Result[HttpsRecord, Error] {
-    let parsed = std.dns.name(target) ?=> |_| InvalidHttps
-    if priority == 0u16 {
-        return Error(InvalidHttps)
-    }
-    let mut len = 0u64
-    for id in alpn {
-        let n = list.len(id)
-        if n == 0u64 || n > 255u64 {
-            return Error(InvalidHttps)
-        }
-        len += n + 1u64
-        if len + list.len(parsed.wire) + 6u64 > 65535u64 {
-            return Error(InvalidHttps)
-        }
-    }
-    Ok(HttpsRecord(priority: priority, target: take parsed, alpn: take alpn))
-}
-
-fn alpn_wire(record: HttpsRecord) -> Bytes {
-    let mut out: Bytes = list.new()
-    for id in record.alpn {
-        list.push(mut out, int.truncate(list.len(id)))
-        list.append(mut out, id)
-    }
-    take out
-}
-
-/// RFC 9460 sections 2.2 and 7.1.1. TargetName is uncompressed.
-pub fn https_wire(record: HttpsRecord) -> Bytes {
-    let mut out: Bytes = list.new()
-    list.put_word_be(mut out, record.priority)
-    list.append(mut out, record.target.wire)
-    if list.len(record.alpn) != 0u64 {
-        let encoded = alpn_wire(record)
-        list.put_word_be(mut out, 1u16)
-        let n: u16 = int.narrow(list.len(encoded))
-        list.put_word_be(mut out, n)
-        list.append(mut out, encoded)
-    }
-    take out
-}
-
-fn svcparams(record: HttpsRecord) -> String {
-    if list.len(record.alpn) == 0u64 {
-        return ""
-    }
-    let mut out = string.from("alpn=\"")
-    let mut first = true
-    for id in record.alpn {
-        if !first {
-            string.push(mut out, ",")
-        }
-        first = false
-        for b in id {
-            if b == b',' || b == b'\\' {
-                string.push(mut out, "\\\\")
-            }
-            if b < 33u8 || b > 126u8 || b == b'"' || b == b'\\' {
-                string.push(mut out, "\\")
-                let n: u64 = int.widen(b)
-                string.push_u64(mut out, n / 100u64)
-                string.push_u64(mut out, n / 10u64 % 10u64)
-                string.push_u64(mut out, n % 10u64)
-            } else {
-                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
-            }
-        }
-    }
-    string.push(mut out, "\"")
-    take out
-}
-
-fn https_params_match(record: HttpsRecord, value: String) -> bool {
-    let want = svcparams(record)
-    if value == want {
-        return true
-    }
-    let Some(quoted) = std.string.strip_prefix(want, "alpn=\"") else {
-        return false
-    }
-    let Some(ids) = std.string.strip_suffix(quoted, "\"") else {
-        return false
-    }
-    let Some(actual) = std.string.strip_prefix(value, "alpn=") else {
-        return false
-    }
-    actual == ids
-}
-
-fn https_matches(record: HttpsRecord, priority: u64, target: String, params: String) -> bool {
-    if priority != int.widen(record.priority) {
-        return false
-    }
-    match std.dns.name(target) {
-        Ok(actual) => actual.wire == record.target.wire && https_params_match(record, params),
-        Error(_) => false,
-    }
-}
-
-fn https_text_matches(record: HttpsRecord, text: String) -> bool {
-    let Some((number, tail)) = std.string.split_once(std.string.trim_ascii(text), " ") else {
-        return false
-    }
-    let Ok(priority) = int.parse_uint(number, 10u32) else {
-        return false
-    }
-    let rest = std.string.trim_ascii(tail)
-    if let Some((target, params)) = std.string.split_once(rest, " ") {
-        return https_matches(record, priority, target, std.string.trim_ascii(params))
-    }
-    https_matches(record, priority, rest, "")
-}
-
-type Record: send = Txt(String) | Addr(Ip) | Https(HttpsRecord)
+type Record: send = Txt(String) | Addr(Ip) | Https(dns_records.HttpsRecord)
 
 fn kind_text(record: Record) -> String {
     match record {
@@ -145,7 +20,7 @@ fn kind_text(record: Record) -> String {
 fn value_text(record: Record) -> String {
     match record {
         Txt(text) => string.from(text),
-        Https(binding) => svcparams(binding),
+        Https(binding) => dns_records.svcparams(binding),
         Addr(ip) => {
             let mut out = string.new()
             std.net.push_ip(mut out, ip)
@@ -157,12 +32,7 @@ fn value_text(record: Record) -> String {
 /// A Cloudflare refusal: the HTTP status and the first error's code, or "" when the body
 /// has none. Unreadable is a reply that is not the documented envelope. Crowded is a
 /// name whose TXT records span more than one page of the list.
-pub type Error: codec + send =
-    Refused(u16, String)
-    | Unreadable
-    | Crowded
-    | OutsideZone
-    | InvalidHttps
+pub type Error: codec + send = Refused(u16, String) | Unreadable | Crowded | OutsideZone
 
 /// The granted provider entry: the zone's identifier and an API token with DNS edit
 /// permission on it, as the operator's Secret grant.
@@ -259,7 +129,7 @@ pub fn https(
     zone: AddressZone,
     op: Op,
     name: String,
-    take record: HttpsRecord,
+    take record: dns_records.HttpsRecord,
 ) -> Call {
     let mut made = call(p, op, name, "")
     if !contains_https_name(zone, name) {
@@ -345,16 +215,13 @@ pub fn next(p: Provider, c: Call) -> Next {
             std.json.push_quoted(mut body, c.name)
             if let Https(record) = view c.record {
                 string.push(mut body, ",\"data\":{\"priority\":")
-                string.push_u64(mut body, int.widen(record.priority))
+                string.push_u64(mut body, int.widen(dns_records.https_priority(record)))
                 string.push(mut body, ",\"target\":")
                 let mut target = string.new()
-                let _ = std.dns.name_text(record.target, mut target)
-                if list.len(record.target.wire) > 1u64 {
-                    string.push(mut target, ".")
-                }
+                dns_records.push_https_target(mut target, record)
                 std.json.push_quoted(mut body, target)
                 string.push(mut body, ",\"value\":")
-                std.json.push_quoted(mut body, svcparams(record))
+                std.json.push_quoted(mut body, dns_records.svcparams(record))
                 string.push(mut body, "}")
             } else {
                 string.push(mut body, ",\"content\":")
@@ -562,8 +429,13 @@ fn holds(r: ListedRecord, c: Call) -> bool {
                 data,
             ) if data.priority != 0u64
                 && data.target
-                    != "" => https_matches(record, data.priority, data.target, data.params),
-            _ => https_text_matches(record, r.content),
+                    != "" => dns_records.https_matches(
+                record,
+                data.priority,
+                data.target,
+                data.params,
+            ),
+            _ => dns_records.https_text_matches(record, r.content),
         },
         Txt(value) => {
             if r.content == value {

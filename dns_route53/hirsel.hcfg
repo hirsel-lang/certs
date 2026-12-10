@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/dns_route53",
-    version: "1.1.1",
+    version: "1.2.0",
     min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [("route53.hirsel", "dns_route53")],
@@ -10,6 +10,7 @@ pkg_v1.Package(
             locator: Git(url: "https://github.com/hirsel-lang/aws_sigv4",
             rev: "b5f34680e67d5d5d4373b39bfc6e00a042dac919", reference: None, dir: None),
             authority: [])),
+        ("dns_records", Path(package: "hirsel.ai/dns_records", major: 1, path: "../dns_records", authority: [])),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
     ],
     tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(67108864), grants: [
