@@ -1,36 +1,19 @@
-pkg_v1.Workspace(
-    members: [],
-    root_package: Some(Package(
-        name: "hirsel.ai/dns_route53",
-        version: "1.2.1",
-        min_hirsel: "0.5.0",
-        charge: ChargeV1,
-        sources: [("route53.hirsel", "dns_route53")],
-        dependencies: [
-            ("aws_sigv4", Published(package: "hirsel.ai/aws_sigv4", major: 1,
-                root: "sha256:7bd7f2debcc7faa89cef24112518d6db5ff129a55c03c8b97c47d0c1b2d75ffa",
-                locator: Git(url: "https://github.com/hirsel-lang/aws_sigv4",
-                rev: "367d24634fbd731ceea36f2fc1f5454551c3f5cc", reference: None, dir: None),
-                authority: [])),
-            (
-                "dns_records",
-                Published(
-                    package: "hirsel.ai/dns_records",
-                    major: 1,
-                    root: "sha256:6ed363f11feb718d3dc287a130c3af2347c94e0e47e1e1a07fdad9aeda9fdd48",
-                    locator: Git(
-                        url: "https://github.com/hirsel-lang/certs",
-                        rev: "39c199279f980153ccc870533b935ccd38f55338",
-                        reference: None,
-                        dir: Some("dns_records"),
-                    ),
-                    authority: [],
-                ),
-            ),
-            ("std", Toolchain(package: "std", major: 1, authority: [])),
-        ],
-        tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(67108864), grants: [
-            Clock], runs: [], refusals: Some(["refusals/txt-address.hirsel",
-            "refusals/txt-https.hirsel"]))),
-    )),
+pkg_v1.Package(
+    name: "hirsel.ai/dns_route53",
+    version: "1.2.2",
+    min_hirsel: "0.5.0",
+    charge: ChargeV1,
+    sources: [("route53.hirsel", "dns_route53")],
+    dependencies: [
+        ("aws_sigv4", Published(package: "hirsel.ai/aws_sigv4", major: 1,
+            root: "sha256:7bd7f2debcc7faa89cef24112518d6db5ff129a55c03c8b97c47d0c1b2d75ffa",
+            locator: Git(url: "https://github.com/hirsel-lang/aws_sigv4",
+            rev: "367d24634fbd731ceea36f2fc1f5454551c3f5cc", reference: None, dir: None),
+            authority: [])),
+        ("dns_records", Path(package: "hirsel.ai/dns_records", major: 1, path: "../dns_records", authority: [])),
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+    ],
+    tests: Some(Tests(sources: [("laws.hirsel", "laws")], root_limit: Some(67108864), grants: [
+        Clock], runs: [], refusals: Some(["refusals/txt-address.hirsel",
+        "refusals/txt-https.hirsel"]))),
 )

@@ -752,7 +752,7 @@ fn zone_reply(reply: Sender[certs.Carried], take body: String) waits {
 
 fn change_info_of(mut body: String, id: u64, insync: bool) {
     string.push(mut body, "<ChangeInfo><Id>/change/CZ")
-    string.push_u64(mut body, id)
+    string.push(mut body, "\(id)")
     string.push(
         mut body,
         if insync {
@@ -868,7 +868,7 @@ fn within(c: Clock, ms: u64) -> Until {
 
 fn zone_id(id: u64) -> String {
     let mut out = string.from("CZ")
-    string.push_u64(mut out, id)
+    string.push(mut out, "\(id)")
     out
 }
 

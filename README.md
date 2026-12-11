@@ -1,7 +1,7 @@
 # Certificates for Hirsel
 
 This repository contains five packages for ACME certificate issuance and renewal.
-Route 53 has its own lock so it can use SigV4 1.0.2 while Certs uses Route 53 1.2.0 with the S3 bundled in the toolchain.
+Certs and its DNS providers share a workspace lock for the DNS record types and SigV4 binding.
 
 | Package | Purpose |
 | --- | --- |

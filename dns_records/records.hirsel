@@ -71,10 +71,7 @@ pub fn svcparams(record: HttpsRecord) -> String {
             }
             if b < 33u8 || b > 126u8 || b == b'"' || b == b'\\' {
                 string.push(mut out, "\\")
-                let n: u64 = int.widen(b)
-                string.push_u64(mut out, n / 100u64)
-                string.push_u64(mut out, n / 10u64 % 10u64)
-                string.push_u64(mut out, n % 10u64)
+                string.push(mut out, "\(b:03d)")
             } else {
                 string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
             }
@@ -97,7 +94,7 @@ pub fn push_https_target(mut out: String, record: HttpsRecord) {
 
 pub fn https_text(record: HttpsRecord) -> String {
     let mut out = string.new()
-    string.push_u64(mut out, int.widen(record.priority))
+    string.push(mut out, "\(record.priority)")
     string.push(mut out, " ")
     push_https_target(mut out, record)
     if list.len(record.alpn) != 0u64 {

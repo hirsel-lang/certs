@@ -88,7 +88,7 @@ fn ca(r: Random, proved: bool, limit_ms: Option[u64]) -> Ca {
 fn answer(mut c: Ca, status: u16, body: String, take location: Option[String]) -> certs.Reply {
     c.counter += 1u64
     let mut nonce = string.from("nonce-")
-    string.push_u64(mut nonce, c.counter)
+    string.push(mut nonce, "\(c.counter)")
     let mut raw: Bytes = list.new()
     list.append(mut raw, string.as_bytes(body))
     certs.Reply(
@@ -162,7 +162,7 @@ fn payload_of(body: Bytes) -> Option[String] {
 fn numbered(prefix: String, n: u64) -> String {
     let mut out = string.from(BASE)
     string.push(mut out, prefix)
-    string.push_u64(mut out, n)
+    string.push(mut out, "\(n)")
     out
 }
 
@@ -630,7 +630,7 @@ fn dns_serve(mut d: Dns, x: certs.DnsExchange) -> certs.Reply {
             }
         }
         string.push(mut out, "],\"result_info\":{\"page\":1,\"total_pages\":1,\"count\":")
-        string.push_u64(mut out, count)
+        string.push(mut out, "\(count)")
         string.push(mut out, "}}")
         return dns_reply(200u16, out)
     }
@@ -652,7 +652,7 @@ fn dns_serve(mut d: Dns, x: certs.DnsExchange) -> certs.Reply {
         }
         d.made += 1u64
         let mut id = string.from("rec")
-        string.push_u64(mut id, d.made)
+        string.push(mut id, "\(d.made)")
         let created = Txt(id: take id, name: clone(made.name), content: clone(made.content))
         let mut out = string.from("{\"errors\":[],\"messages\":[],\"success\":true,\"result\":")
         record_json(mut out, created)
@@ -1021,7 +1021,7 @@ fn why_in(take opened: store.Db) -> String waits {
     match take row {
         Some(take waiting) => {
             string.push(mut out, "attempt ")
-            string.push_u64(mut out, int.widen(waiting.attempt))
+            string.push(mut out, "\(waiting.attempt)")
             string.push(mut out, ", cause ")
             if let Some(cause) = view waiting.cause {
                 string.push(mut out, cause)
@@ -1109,7 +1109,7 @@ fn carried_by(take line: certs.Line, tasks: Tasks, take x: certs.Exchange) -> ce
 // `x` with its origin moved to the loopback port `port`.
 fn to_loopback(take x: certs.Exchange, port: u16) -> certs.Exchange {
     let mut url = string.from("https://127.0.0.1:")
-    string.push_u64(mut url, int.widen(port))
+    string.push(mut url, "\(port)")
     string.push(mut url, string.slice(x.url, string.byte_len(BASE), string.byte_len(x.url)))
     let mut there = take x
     there.url = take url
@@ -1319,9 +1319,9 @@ fn issuance(
     if orders == 0u64 || model.orders[orders - 1u64] != Valid {
         let mut out = why(dir, c, r, tasks)
         string.push(mut out, "; requests ")
-        string.push_u64(mut out, seen)
+        string.push(mut out, "\(seen)")
         string.push(mut out, ", orders ")
-        string.push_u64(mut out, orders)
+        string.push(mut out, "\(orders)")
         string.push(mut out, ", received")
         string.push(mut out, model.last)
         fail(take out)
@@ -1660,7 +1660,7 @@ fn moved(
         serve_s3,
     )
     let mut endpoint = string.from("http://127.0.0.1:")
-    string.push_u64(mut endpoint, int.widen(addr.port))
+    string.push(mut endpoint, "\(addr.port)")
     let (unused, closed): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     // The names here are answered over HTTP-01: the DNS provider hears nothing.
     let (
@@ -1806,9 +1806,9 @@ fn moved(
     if orders == 0u64 || model.orders[orders - 1u64] != Valid {
         let mut out = why_in(open_bucket(n, tasks, c, r, endpoint, key))
         string.push(mut out, "; moved at ")
-        string.push_u64(mut out, at)
+        string.push(mut out, "\(at)")
         string.push(mut out, ", orders ")
-        string.push_u64(mut out, orders)
+        string.push(mut out, "\(orders)")
         string.push(mut out, ", received")
         string.push(mut out, model.last)
         fail(take out)
@@ -2036,7 +2036,7 @@ fn key_never_clear_at_rest(
         serve_s3,
     )
     let mut endpoint = string.from("http://127.0.0.1:")
-    string.push_u64(mut endpoint, int.widen(addr.port))
+    string.push(mut endpoint, "\(addr.port)")
     let (unused, closed): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     // The names here are answered over HTTP-01: the DNS provider hears nothing.
     let (
@@ -2295,7 +2295,7 @@ fn against_peer(
     let (take opened, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let mut listener = take opened
     let mut url = string.from("https://127.0.0.1:")
-    string.push_u64(mut url, int.widen(addr.port))
+    string.push(mut url, "\(addr.port)")
     string.push(mut url, at)
     let mut trusted = take line
     trusted.trust = Roots(clone(me.roots))
@@ -2381,7 +2381,7 @@ fn certs_carrier_doubt_and_unsent(c: Clock, tasks: Tasks, n: Net) -> Result[(), 
         fail("certs law: a request read and never answered was not Doubt")
     }
     let mut url = string.from("https://127.0.0.1:")
-    string.push_u64(mut url, int.widen(refused_port(n)))
+    string.push(mut url, "\(refused_port(n))")
     string.push(mut url, "/finalize/1")
     let refused = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
     let Unsent = carried_by(take refused, tasks, exchange_to(Submit, url, body)) else {
@@ -2790,7 +2790,7 @@ fn edge_feed_grant(
             match result
                 .unwrap(runner.wire_client.receive(mut input, mut output, mut send, c, until)) {
                 Ended(1u32, Refused(NotAllowed)) => break,
-                Batch(_, _, _, groups, _, _) if list.len(groups) == 0u64 => (),
+                Batch(_, _, _, groups, ..) if list.len(groups) == 0u64 => (),
                 Credit(..) => (),
                 _ => fail("CERT-5: loopback edge subscription lacked the ingress refusal"),
             }

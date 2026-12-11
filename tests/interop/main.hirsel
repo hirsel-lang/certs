@@ -160,7 +160,7 @@ fn manage(r: Run, path: String, body: String) -> Result[(), String] waits {
         body: Segments(take segments),
     )
     let mut authority = string.from("127.0.0.1:")
-    string.push_u64(mut authority, int.widen(r.management))
+    string.push(mut authority, "\(r.management)")
     let Ok(
         take dialed,
     ) = std.http_client.dial(
@@ -181,7 +181,7 @@ fn manage(r: Run, path: String, body: String) -> Result[(), String] waits {
     std.http_client.close(take conn)
     if status != 200u16 {
         let mut text = string.from("challtestsrv status ")
-        string.push_u64(mut text, int.widen(status))
+        string.push(mut text, "\(status)")
         return Error(take text)
     }
     Ok(())
@@ -386,7 +386,7 @@ fn drive(mut r: Run, take order: acme.Order) -> Result[(Bytes, acme.Endpoints), 
                         let mut line = string.from("wait ")
                         string.push(mut line, step_name(at))
                         string.push_char(mut line, ' ')
-                        string.push_u64(mut line, ms)
+                        string.push(mut line, "\(ms)")
                         note(mut r, line)
                         clock.sleep_ns(r.c, int.saturating_mul(ms, 1000000u64))
                     },
@@ -444,9 +444,9 @@ fn renewal_info(mut r: Run, id: String) -> Result[(), String] waits {
     let reply = exchange(r, None, req)?
     let window = acme.renewal_window(take reply) ?=> |e| error_text(e)
     let mut line = string.from("ari ")
-    string.push_u64(mut line, window.start_ms)
+    string.push(mut line, "\(window.start_ms)")
     string.push_char(mut line, ' ')
-    string.push_u64(mut line, window.end_ms)
+    string.push(mut line, "\(window.end_ms)")
     note(mut r, line)
     Ok(())
 }
@@ -581,7 +581,7 @@ pub fn main(
     )
     let outcome = run_case(mut r, case_name, mode, name, challenge, prior, outputs)
     let mut tail = string.from("badnonce ")
-    string.push_u64(mut tail, r.bad_nonces)
+    string.push(mut tail, "\(r.bad_nonces)")
     note(mut r, tail)
     let mut handshakes = 0u64
     loop {
@@ -593,7 +593,7 @@ pub fn main(
         }
     }
     let mut seen = string.from("alpn-handshakes ")
-    string.push_u64(mut seen, handshakes)
+    string.push(mut seen, "\(handshakes)")
     note(mut r, seen)
     match view outcome {
         Ok(()) => note(mut r, "outcome issued"),

@@ -1,3 +1,3 @@
 pkg_v1.Workspace(
-    members: ["acme", "dns_records", "dns_cloudflare", "certs", "tests/interop"],
+    members: ["acme", "dns_records", "dns_cloudflare", "dns_route53", "certs", "tests/interop"],
 )

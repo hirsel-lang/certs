@@ -250,7 +250,7 @@ fn write_change(mut out: String, c: Call, action: String, values: List[String], 
     string.push(mut out, "</Name><Type>")
     string.push(mut out, kind_text(c.record))
     string.push(mut out, "</Type><TTL>")
-    string.push_u64(mut out, int.widen(ttl))
+    string.push(mut out, "\(ttl)")
     string.push(mut out, "</TTL><ResourceRecords>")
     for v in values {
         string.push(mut out, "<ResourceRecord><Value>")
