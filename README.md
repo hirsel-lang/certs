@@ -1,6 +1,7 @@
 # Certificates for Hirsel
 
-This workspace contains five packages for ACME certificate issuance and renewal.
+This repository contains five packages for ACME certificate issuance and renewal.
+Route 53 has its own lock so it can use SigV4 1.0.2 while Certs uses Route 53 1.2.0 with the S3 bundled in the toolchain.
 
 | Package | Purpose |
 | --- | --- |

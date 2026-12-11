@@ -16,7 +16,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.1",
                 root: "sha256:6e40c81926f8147f97abb4520c58da9fd9a798aebf1d8f8d91587afa3587e038",
-                source: Git(url: "https://github.com/hirsel-lang/aws_sigv4", rev: "b5f34680e67d5d5d4373b39bfc6e00a042dac919"),
+                source: Via("hirsel.ai/dns_route53@1"),
             ),
             edges: ["std@1"],
         )),
@@ -46,13 +46,15 @@ pkg_v1.Lock(
             kind: Member(
                 version: "1.0.0",
                 dir: "dns_records",
+                exact_root: Some("sha256:6ed363f11feb718d3dc287a130c3af2347c94e0e47e1e1a07fdad9aeda9fdd48"),
             ),
             edges: ["std@1"],
         )),
         ("hirsel.ai/dns_route53@1", LockRow(
-            kind: Member(
+            kind: Published(
                 version: "1.2.0",
-                dir: "dns_route53",
+                root: "sha256:243aeca385bf34206c01b08eeabbf01d0bceb6476002d9174dbf44ac2e05a239",
+                source: Git(url: "https://github.com/hirsel-lang/certs", rev: "39c199279f980153ccc870533b935ccd38f55338", dir: Some("dns_route53")),
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "hirsel.ai/dns_records@1", "std@1"],
         )),

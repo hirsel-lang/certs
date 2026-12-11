@@ -40,10 +40,16 @@ pkg_v1.Package(
         ),
         (
             "dns_route53",
-            Path(
+            Published(
                 package: "hirsel.ai/dns_route53",
                 major: 1,
-                path: "../dns_route53",
+                root: "sha256:243aeca385bf34206c01b08eeabbf01d0bceb6476002d9174dbf44ac2e05a239",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/certs",
+                    rev: "39c199279f980153ccc870533b935ccd38f55338",
+                    reference: None,
+                    dir: Some("dns_route53"),
+                ),
                 authority: [Clock, Secret],
             ),
         ),
