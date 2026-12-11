@@ -14,8 +14,8 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/aws_sigv4@1", LockRow(
             kind: Published(
-                version: "1.0.1",
-                root: "sha256:6e40c81926f8147f97abb4520c58da9fd9a798aebf1d8f8d91587afa3587e038",
+                version: "1.0.2",
+                root: "sha256:7bd7f2debcc7faa89cef24112518d6db5ff129a55c03c8b97c47d0c1b2d75ffa",
                 source: Via("hirsel.ai/dns_route53@1"),
             ),
             edges: ["std@1"],
@@ -30,7 +30,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/certs@1", LockRow(
             kind: Member(
-                version: "1.1.2",
+                version: "1.1.3",
                 dir: "certs",
             ),
             edges: ["hirsel.ai/acme@1", "hirsel.ai/dns_cloudflare@1", "hirsel.ai/dns_records@1", "hirsel.ai/dns_route53@1", "hirsel.ai/quic@1", "runner@1", "std@1", "store@1"],
@@ -39,6 +39,7 @@ pkg_v1.Lock(
             kind: Member(
                 version: "1.1.0",
                 dir: "dns_cloudflare",
+                exact_root: Some("sha256:8355b97668b2db058f74f709e14eb7dd2f32f6d7d8ac7d77f1216aacc69597d2"),
             ),
             edges: ["hirsel.ai/dns_records@1", "std@1"],
         )),
@@ -52,9 +53,9 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/dns_route53@1", LockRow(
             kind: Published(
-                version: "1.2.0",
-                root: "sha256:243aeca385bf34206c01b08eeabbf01d0bceb6476002d9174dbf44ac2e05a239",
-                source: Git(url: "https://github.com/hirsel-lang/certs", rev: "39c199279f980153ccc870533b935ccd38f55338", dir: Some("dns_route53")),
+                version: "1.2.1",
+                root: "sha256:da72b61677cb756cb270c2fe5a1deb561c900bd575ce0fe0eafa3236f94a3002",
+                source: Git(url: "https://github.com/hirsel-lang/certs", rev: "0e64ec889c8986d7c902aa0f9d91809fc17b2570", dir: Some("dns_route53")),
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "hirsel.ai/dns_records@1", "std@1"],
         )),
@@ -84,9 +85,9 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/s3@1", LockRow(
             kind: Published(
-                version: "1.5.0",
-                root: "sha256:2936bd971e12ca01f743232e7615f99bf24c2311644b678aa273b716ac9559a6",
-                source: Via("runner@1"),
+                version: "1.7.0",
+                root: "sha256:9dbfb4a336c67d3a90c2af23158a4817b88500f63ea58ce945548a21348d1098",
+                source: Store,
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
         )),

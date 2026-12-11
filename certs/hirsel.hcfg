@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/certs",
-    version: "1.1.2",
+    version: "1.1.3",
     min_hirsel: "0.5.0",
     charge: ChargeV1,
     sources: [
@@ -43,10 +43,10 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/dns_route53",
                 major: 1,
-                root: "sha256:243aeca385bf34206c01b08eeabbf01d0bceb6476002d9174dbf44ac2e05a239",
+                root: "sha256:da72b61677cb756cb270c2fe5a1deb561c900bd575ce0fe0eafa3236f94a3002",
                 locator: Git(
                     url: "https://github.com/hirsel-lang/certs",
-                    rev: "39c199279f980153ccc870533b935ccd38f55338",
+                    rev: "0e64ec889c8986d7c902aa0f9d91809fc17b2570",
                     reference: None,
                     dir: Some("dns_route53"),
                 ),
@@ -55,10 +55,16 @@ pkg_v1.Package(
         ),
         (
             "dns_cloudflare",
-            Path(
+            Published(
                 package: "hirsel.ai/dns_cloudflare",
                 major: 1,
-                path: "../dns_cloudflare",
+                root: "sha256:8355b97668b2db058f74f709e14eb7dd2f32f6d7d8ac7d77f1216aacc69597d2",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/certs",
+                    rev: "39c199279f980153ccc870533b935ccd38f55338",
+                    reference: None,
+                    dir: Some("dns_cloudflare"),
+                ),
                 authority: [Secret],
             ),
         ),
@@ -72,10 +78,10 @@ pkg_v1.Package(
                 Published(
                     package: "hirsel.ai/s3",
                     major: 1,
-                    root: "sha256:2936bd971e12ca01f743232e7615f99bf24c2311644b678aa273b716ac9559a6",
+                    root: "sha256:9dbfb4a336c67d3a90c2af23158a4817b88500f63ea58ce945548a21348d1098",
                     locator: Git(
                         url: "https://github.com/hirsel-lang/s3",
-                        rev: "46c15d6ec1301a90eeb1321a12c3870a17c5cd51",
+                        rev: "36a1de587244906da1c4f9486c468cd12259fba7",
                         reference: None,
                         dir: None,
                     ),
