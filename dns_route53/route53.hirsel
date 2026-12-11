@@ -1,3 +1,5 @@
+//! Pure step-function DNS-01 ACME challenge provider for Amazon Route 53.
+
 // Amazon Route 53 as a DNS-01 provider of certs@1 (docs/spec/certs.md, CERT-4): one TXT
 // record set per name, written with ChangeResourceRecordSets and read with
 // ListResourceRecordSets, signed with aws_sigv4 (hirsel.ai/aws_sigv4). Like `acme`, this is a pure step

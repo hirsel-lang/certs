@@ -1,3 +1,5 @@
+//! Serving host entrypoint supervising the certificate Place and its HTTPS/DNS carrier.
+
 // The host of certs@1 (CERT-9): the entry the catalog host starts as
 // the group's serving child. It takes the edge KEK generations and the DNS credentials
 // as the launcher's secret rights, and supervises the carrier beside the Place.

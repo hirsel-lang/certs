@@ -1,3 +1,5 @@
+//! Pure ACME (RFC 8555) order state machine and renewal information (ARI).
+
 // ACME (RFC 8555) as a step function over an order value: no clock, no I/O and no state
 // of its own. README.md states the step contract and how a caller records a step before
 // it sends.

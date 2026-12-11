@@ -1,7 +1,9 @@
 pkg_v1.Package(
     name: "hirsel.ai/acme",
-    version: "1.0.1",
+    version: "1.0.2",
     min_hirsel: "0.5.0",
+    description: Some("Pure ACME (RFC 8555) order state machine and renewal information (ARI)."),
+    topics: Some(["acme", "tls", "certificates", "pki", "rfc8555"]),
     charge: ChargeV1,
     sources: [("acme.hirsel", "acme"), ("ari.hirsel", "acme")],
     dependencies: [("std", Toolchain(package: "std", major: 1, authority: []))],
