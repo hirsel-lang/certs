@@ -68,7 +68,7 @@ pkg_v1.Lock(
             kind: Published(
                 version: "1.0.7",
                 root: "sha256:3dcf264aab905708b5ebe38b0b3fe3c245aebac85a67ba338eb034ca5ee672b2",
-                source: Store,
+                source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/bitpack@1", "hirsel.ai/http_wire@1", "hirsel.ai/quic@1", "std@1"],
         )),
