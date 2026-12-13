@@ -1,8 +1,10 @@
 pkg_v1.Package(
     name: "hirsel.ai/certs",
-    version: "1.1.5",
-    min_hirsel: "0.5.1",
-    description: Some("Durable ACME certificate issuance, renewal, and TLS ticket-key management Place."),
+    version: "1.1.6",
+    min_hirsel: "0.5.2",
+    description: Some(
+        "Durable ACME certificate issuance, renewal, and TLS ticket-key management Place.",
+    ),
     topics: Some(["tls", "certificates", "acme", "pki", "security"]),
     charge: ChargeV1,
     sources: [
@@ -29,14 +31,33 @@ pkg_v1.Package(
                 authority: [Net, Clock, Random, Secret],
             ),
         ),
-        ("dns_records", Path(package: "hirsel.ai/dns_records", major: 1, path: "../dns_records", authority: [])),
+        (
+            "dns_records",
+            Path(package: "hirsel.ai/dns_records", major: 1, path: "../dns_records", authority: []),
+        ),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
         (
             "acme",
             Path(package: "hirsel.ai/acme", major: 1, path: "../acme", authority: [Random, Secret]),
         ),
-        ("dns_route53", Path(package: "hirsel.ai/dns_route53", major: 1, path: "../dns_route53", authority: [Clock, Secret])),
-        ("dns_cloudflare", Path(package: "hirsel.ai/dns_cloudflare", major: 1, path: "../dns_cloudflare", authority: [Secret])),
+        (
+            "dns_route53",
+            Path(
+                package: "hirsel.ai/dns_route53",
+                major: 1,
+                path: "../dns_route53",
+                authority: [Clock, Secret],
+            ),
+        ),
+        (
+            "dns_cloudflare",
+            Path(
+                package: "hirsel.ai/dns_cloudflare",
+                major: 1,
+                path: "../dns_cloudflare",
+                authority: [Secret],
+            ),
+        ),
         ("store", Toolchain(package: "store", major: 1, authority: [])),
         ("runner", Toolchain(package: "runner", major: 1, authority: [])),
     ],
@@ -47,13 +68,8 @@ pkg_v1.Package(
                 Published(
                     package: "hirsel.ai/s3",
                     major: 1,
-                    root: "sha256:9dbfb4a336c67d3a90c2af23158a4817b88500f63ea58ce945548a21348d1098",
-                    locator: Git(
-                        url: "https://github.com/hirsel-lang/s3",
-                        rev: "36a1de587244906da1c4f9486c468cd12259fba7",
-                        reference: None,
-                        dir: None,
-                    ),
+                    root: "sha256:fd0a6b0fd6f66086d18f5b023f518642077c882a6ab86e58f63fb94efd1d819f",
+                    locator: Registry("https://pkg.hirsel.ai"),
                     authority: [Net, Clock, Random, Tasks, Secret, Cred],
                 ),
             ),

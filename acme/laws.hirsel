@@ -100,8 +100,7 @@ fn ca() -> Ca {
 
 fn fresh(mut c: Ca) -> String {
     c.counter += 1
-    let mut nonce = string.from("nonce-")
-    string.push_u64(mut nonce, c.counter)
+    let nonce = "nonce-\(c.counter)"
     list.push(mut c.live, clone(nonce))
     nonce
 }
