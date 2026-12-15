@@ -2488,7 +2488,6 @@ pub fn place_setup(
     wire.n_pool = PLACE_BYTES
     // The local holder can serve the rows while committing a routes declaration.
     runner.PlaceSetup(
-        startup: None,
         backing: take backing,
         sizes: clone(sizes),
         selection: Reopen,
