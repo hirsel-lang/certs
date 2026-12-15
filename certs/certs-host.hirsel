@@ -156,6 +156,7 @@ fn grants_of(
 }
 
 pub fn serve(
+    entry: places.ServingEntry,
     n: Net,
     directory: Dir,
     c: Clock,
@@ -216,6 +217,7 @@ pub fn serve(
                 relay,
             )
             let ended = runner.serve_installed(
+                entry,
                 a,
                 take configured,
                 take halting,
