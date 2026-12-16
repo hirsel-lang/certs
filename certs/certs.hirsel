@@ -203,6 +203,10 @@ const ENTRY_BYTES: u64 = 262144u64
 
 const PLACE_BYTES: u64 = 4194304u64
 
+const MAX_SESSIONS: u64 = 2u64
+
+const MINT_BYTES: u64 = 65536u64
+
 // Steps one run may take: an order is about a dozen requests, each one outside step and
 // one transaction, with room for polls.
 const STEP_CAP: u64 = 96u64
@@ -2444,19 +2448,7 @@ pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner
 /// Why this host cannot run the Place.
 pub type Unfit: codec + send = KekMissing()
 
-/// What an install and serving share over `backing`: the host's own Store on one host
-/// (`runner.disk_backing`), and in a Fleet its bucket on `objects@1`
-/// (`runner.bucket_backing`), where every commit is a conditional head write under the
-/// opening's claim.
-pub fn place_setup(
-    take backing: runner.Backing,
-    sizes: store.Settings,
-    c: Clock,
-    r: Random,
-    tasks: Tasks,
-    n: Net,
-    trace_sink: Telemetry,
-) -> runner.PlaceSetup[Grants, Tables, ()] {
+fn trigger_entries() -> runner.triggers.Entries {
     let made: Result[
         runner.triggers.Entry[Renew],
         std.codec.EncodeError,
@@ -2484,8 +2476,107 @@ pub fn place_setup(
         std.codec.EncodeError,
     ] = runner.triggers.granted(code.describe(sync_host_dns))
     result.unwrap(runner.triggers.allow(mut entries, result.unwrap(take host_dns_sync)))
+    take entries
+}
+
+fn session_config() -> runner.WireConfig {
     let mut wire = runner.wire_defaults(65536u64, std.http_origin.native_origin())
     wire.n_pool = PLACE_BYTES
+    take wire
+}
+
+/// Checked startup facts for the certificate Place: its memory and session limits,
+/// granted trigger entries, attempt grant mint, and caller-declared provider needs.
+pub fn startup_closed(
+    take needs: List[runner.ProviderNeed],
+    take attempt_slots: List[u32],
+) -> runner.Closed {
+    let mut plan = runner.empty_startup(PLACE_BYTES, MAX_SESSIONS, Some(PLACE_BYTES))
+    plan.needs = take needs
+    plan
+        .triggers = Some(runner.GroupFact(
+        mode: "Triggers",
+        identities: list.new(),
+        routes: list.new(),
+        entries: runner.triggers.entry_facts(trigger_entries()),
+        limits: list.new(),
+        slots: list.new(),
+    ))
+    plan
+        .attempt = Some(runner.MintFact(
+        identity: clone(code.identity(code.describe(make_grants))),
+        mint_bytes: MINT_BYTES,
+        mint_steps: runner.DEFAULT_STEPS,
+        slots: take attempt_slots,
+    ))
+    take plan
+}
+
+/// Live serving startup parts for `seed`. A seed with no generation of the edge KEK is
+/// refused `KekMissing` here, before the Store is opened or claimed.
+pub fn startup_live(
+    _plan: runner.Closed,
+    take seed: Seed,
+) -> Result[runner.StartupLive[Grants, Tables, Seed, ()], Unfit] {
+    if list.len(seed.keks) == 0u64 {
+        return Error(KekMissing())
+    }
+    Ok(runner.StartupLive(
+        wire: None,
+        http: None,
+        author: Some(store.Caller(issuer: 0u8, subject: list.new())),
+        members: None,
+        attempt: Some(runner.LiveMint(seed: take seed, mint: code.describe(make_grants))),
+        bind: None,
+        claim: None,
+        call: None,
+    ))
+}
+
+/// The installed serving base over `backing`, paired with `startup_closed` and
+/// `startup_live` for `runner.serve_installed` and
+/// `runner.serve_installed_reattaching_front`.
+pub fn installed_base(
+    take backing: runner.Backing,
+    sizes: store.Settings,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> runner.InstalledBase[Grants, Tables] {
+    runner.InstalledBase(
+        backing: take backing,
+        sizes: clone(sizes),
+        selection: Reopen,
+        place: code.describe(place),
+        schema: code.describe(schema),
+        session: session_config(),
+        proxies: list.new(),
+        listen: Network(std.net.localhost(0u16)),
+        net: n,
+        tasks: tasks,
+        clock: c,
+        random: r,
+        telemetry: trace_sink,
+        stop: runner.Stop(lag_ms: 0u64, grace_ms: 1000u64),
+        idle: None,
+    )
+}
+
+/// What an install and local operation share over `backing`: the host's own Store on one
+/// host (`runner.disk_backing`), and in a Fleet its bucket on `objects@1`
+/// (`runner.bucket_backing`), where every commit is a conditional head write under the
+/// opening's claim.
+pub fn place_setup(
+    take backing: runner.Backing,
+    sizes: store.Settings,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> runner.PlaceSetup[Grants, Tables, ()] {
     // The local holder can serve the rows while committing a routes declaration.
     runner.PlaceSetup(
         backing: take backing,
@@ -2494,8 +2585,8 @@ pub fn place_setup(
         place: code.describe(place),
         n_place: PLACE_BYTES,
         schema: code.describe(schema),
-        session: wire,
-        max_sessions: 2u64,
+        session: session_config(),
+        max_sessions: MAX_SESSIONS,
         proxies: list.new(),
         publisher_bytes: Some(PLACE_BYTES),
         listen: Network(std.net.localhost(0u16)),
@@ -2505,19 +2596,25 @@ pub fn place_setup(
         random: r,
         telemetry: trace_sink,
         stop: runner.Stop(lag_ms: 0u64, grace_ms: 1000u64),
-        trigger_entries: take entries,
+        trigger_entries: trigger_entries(),
         idle: None,
         http: None,
         members: None,
     )
 }
 
-/// The serving configuration of `setup` with the `seed` every run is granted. A seed with
-/// no generation of the edge KEK is refused `KekMissing` here, so before the Store is
-/// opened or claimed.
-pub fn serve_config(
-    take setup: runner.PlaceSetup[Grants, Tables, ()],
+/// The Place's local `runner.operate` configuration over `backing` with the `seed` every
+/// run is granted. A seed with no generation of the edge KEK is refused `KekMissing` here,
+/// before the Store is opened or claimed.
+pub fn place_config(
+    take backing: runner.Backing,
+    sizes: store.Settings,
     take seed: Seed,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
 ) -> Result[runner.PlaceConfig[Grants, Tables, Seed, ()], Unfit] {
     if list.len(seed.keks) == 0u64 {
         return Error(KekMissing())
@@ -2530,7 +2627,7 @@ pub fn serve_config(
         attempt: Some(runner.Mint(
             seed: take seed,
             mint: make_grants,
-            mint_bytes: 65536u64,
+            mint_bytes: MINT_BYTES,
             mint_steps: runner.DEFAULT_STEPS,
         )),
         call: None,
@@ -2538,19 +2635,6 @@ pub fn serve_config(
         bind: None,
     )
     let author = store.Caller(issuer: 0u8, subject: list.new())
+    let setup = place_setup(take backing, sizes, c, r, tasks, n, trace_sink)
     Ok(result.unwrap(runner.place_config(take setup, None, Some(take granted), Some(take author))))
-}
-
-/// The Place's configuration over `backing`: `place_setup` plus `serve_config` for `seed`.
-pub fn place_config(
-    take backing: runner.Backing,
-    sizes: store.Settings,
-    take seed: Seed,
-    c: Clock,
-    r: Random,
-    tasks: Tasks,
-    n: Net,
-    trace_sink: Telemetry,
-) -> Result[runner.PlaceConfig[Grants, Tables, Seed, ()], Unfit] {
-    serve_config(place_setup(take backing, sizes, c, r, tasks, n, trace_sink), take seed)
 }

@@ -155,6 +155,19 @@ fn grants_of(
     Ok(take grants)
 }
 
+/// Frozen checked startup plan matching `serve`. Callers of `serve` pass
+/// `code.describe(certs.certs_host.startup)` to `runner.launch_factory`.
+pub fn startup() -> FrozenBytes {
+    runner.freeze_startup(Fixed(certs.startup_closed(list.new(), list.new())))
+}
+
+fn provide(
+    plan: runner.Closed,
+    take seed: certs.Seed,
+) -> Result[runner.StartupLive[certs.Grants, certs.Tables, certs.Seed, ()], Exit] {
+    Ok(certs.startup_live(plan, take seed) ?=> |_| Exit(status: 78u8))
+}
+
 pub fn serve(
     entry: places.ServingEntry,
     n: Net,
@@ -186,10 +199,10 @@ pub fn serve(
         errors,
         tasks,
         scoped fn(take stop: Receiver[()]) -> Result[runner.Ended, runner.MainError] waits {
-            let mut made = setup(n, directory, c, random, tasks, a, errors, trace_sink)?
-            made.place = place
-            made.schema = schema
-            let configured = serving_config(take made, c, random, a, clone(config), to_ca, to_dns)?
+            let mut base = installed_base(n, directory, c, random, tasks, a, errors, trace_sink)?
+            base.place = place
+            base.schema = schema
+            let seed = serving_seed(c, random, a, clone(config), to_ca, to_dns)?
             let Some(take held) = replace(mut ends, None) else {
                 return Error(Usage(Exit(status: 70u8)))
             }
@@ -219,7 +232,10 @@ pub fn serve(
             let ended = runner.serve_installed(
                 entry,
                 a,
-                take configured,
+                take base,
+                code.describe(startup),
+                code.describe(provide),
+                take seed,
                 take halting,
                 result.unwrap(runner.status_root()),
                 errors,
@@ -238,8 +254,16 @@ pub fn serve(
     )
 }
 
-// What an install and serving share. A host without a generation of the edge KEK runs
-// neither: it exits 78 before the Store is opened.
+fn require_kek(errors: Stderr) -> Result[(), runner.MainError] waits {
+    if list.len(kek_of(runner.secret_rights())) == 0u64 {
+        let _ = stderr.write(errors, "certs: KekMissing\n")
+        return Error(Usage(Exit(status: 78u8)))
+    }
+    Ok(())
+}
+
+// What an install and local store setup share. A host without a generation of the edge KEK
+// runs neither: it exits 78 before the Store is opened.
 pub fn setup(
     n: Net,
     directory: Dir,
@@ -250,10 +274,7 @@ pub fn setup(
     errors: Stderr,
     trace_sink: Telemetry,
 ) -> Result[runner.PlaceSetup[certs.Grants, certs.Tables, ()], runner.MainError] waits {
-    if list.len(kek_of(runner.secret_rights())) == 0u64 {
-        let _ = stderr.write(errors, "certs: KekMissing\n")
-        return Error(Usage(Exit(status: 78u8)))
-    }
+    require_kek(errors)?
     let mut made = certs.place_setup(
         runner.disk_backing(directory),
         store.default_settings(),
@@ -267,26 +288,54 @@ pub fn setup(
     Ok(take made)
 }
 
-// The serving mints, over the carrier's exchanges and the launch's DNS credentials.
-fn serving_config(
-    take made: runner.PlaceSetup[certs.Grants, certs.Tables, ()],
+// What an installed serving host builds before opening or claiming the Store. A host
+// without a generation of the edge KEK exits 78 before the Store is opened.
+pub fn installed_base(
+    n: Net,
+    directory: Dir,
+    c: Clock,
+    random: Random,
+    tasks: Tasks,
+    a: Args,
+    errors: Stderr,
+    trace_sink: Telemetry,
+) -> Result[runner.InstalledBase[certs.Grants, certs.Tables], runner.MainError] waits {
+    require_kek(errors)?
+    let mut made = certs.installed_base(
+        runner.disk_backing(directory),
+        store.default_settings(),
+        c,
+        random,
+        tasks,
+        n,
+        trace_sink,
+    )
+    made.selection = runner.launch_selection(a) ?=> Usage
+    Ok(take made)
+}
+
+// The serving seed over the carrier's exchanges and the launch's DNS credentials.
+fn serving_seed(
     c: Clock,
     random: Random,
     a: Args,
     take base: certs.Config,
     to_ca: Sender[certs.Exchange],
     to_dns: Sender[certs.DnsExchange],
-) -> Result[runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()], runner.MainError] {
+) -> Result[certs.Seed, runner.MainError] {
     let rights = runner.secret_rights()
+    let keks = kek_of(rights)
+    if list.len(keks) == 0u64 {
+        return Error(Usage(Exit(status: 78u8)))
+    }
     let mut config = take base
     let dns = grants_of(a, rights, to_dns, c, mut config) ?=> Usage
-    let seed = certs.Seed(
+    Ok(certs.Seed(
         carrier: channel.sender(to_ca),
         dns: take dns,
-        keks: kek_of(rights),
+        keks: take keks,
         random: random,
         clock: c,
         config: take config,
-    )
-    Ok(certs.serve_config(take made, take seed) ?=> |_| Usage(Exit(status: 78u8)))
+    ))
 }
