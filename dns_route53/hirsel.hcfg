@@ -1,7 +1,7 @@
 pkg_v1.Package(
     name: "hirsel.ai/dns_route53",
     version: "1.2.3",
-    min_hirsel: "0.5.0",
+    min_hirsel: "0.6.0",
     description: Some("Pure step-function DNS-01 ACME challenge provider for Amazon Route 53."),
     topics: Some(["dns", "route53", "aws", "acme", "dns-01"]),
     charge: ChargeV1,
@@ -12,13 +12,8 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/aws_sigv4",
                 major: 1,
-                root: "sha256:7bd7f2debcc7faa89cef24112518d6db5ff129a55c03c8b97c47d0c1b2d75ffa",
-                locator: Git(
-                    url: "https://github.com/hirsel-lang/aws_sigv4",
-                    rev: "367d24634fbd731ceea36f2fc1f5454551c3f5cc",
-                    reference: None,
-                    dir: None,
-                ),
+                root: "sha256:4e79542b4c45da24971c688e4890801366a44d995a2105aec1bcfbdbf49a6e91",
+                locator: Store,
                 authority: [],
             ),
         ),
