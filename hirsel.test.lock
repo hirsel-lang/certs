@@ -96,6 +96,13 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
+        ("hirsel.ai/pki@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "pki",
+            ),
+            edges: ["std@1"],
+        )),
         ("hirsel.ai/quic@1", LockRow(
             kind: Published(
                 version: "1.8.0",
@@ -118,6 +125,13 @@ pkg_v1.Lock(
                 dir: "tests/interop",
             ),
             edges: ["hirsel.ai/acme@1", "hirsel.ai/certs@1", "std@1"],
+        )),
+        ("local/pki_openssl@1", LockRow(
+            kind: Member(
+                version: "1.0.0",
+                dir: "tests/pki_openssl",
+            ),
+            edges: ["hirsel.ai/pki@1", "std@1"],
         )),
         ("runner@1", LockRow(
             kind: Toolchain,

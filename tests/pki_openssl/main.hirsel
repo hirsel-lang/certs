@@ -1,0 +1,147 @@
+// Prints the certificates and requests run.py hands to OpenSSL. Everything is derived
+// from fixed seeds, so the output is the same on every run.
+
+fn exts(take e: List[pki.Extension]) -> List[pki.Extension] {
+    take e
+}
+
+fn attrs(take a: List[pki.Attr]) -> List[pki.Attr] {
+    take a
+}
+
+fn at(secs: i64) -> std.time.Timestamp {
+    option.unwrap(std.time.from_unix(secs, 0))
+}
+
+// 2024-01-01T00:00:00Z, 2049-12-31T23:59:59Z and 2050-01-01T00:00:00Z.
+const JAN_2024: i64 = 1704067200
+
+const LAST_UTC: i64 = 2524607999
+
+const FIRST_GENERALIZED: i64 = 2524608000
+
+fn p256_key(r: Random) -> (Secret[Bytes], pki.Key) {
+    let mut point: Bytes = list.with_capacity(65)
+    let key = result.unwrap(secret.sign_key(P256, r, "sign(p256)", mut point))
+    (take key, P256Key(take point))
+}
+
+fn ed_key(r: Random) -> (Secret[Bytes], pki.Key) {
+    let mut bits: Bytes = list.with_capacity(32)
+    let key = result.unwrap(secret.sign_key(Ed25519, r, "sign(ed25519)", mut bits))
+    (take key, Ed25519Key(take bits))
+}
+
+fn params(serial: Bytes, subject: List[pki.Attr], extensions: List[pki.Extension]) -> pki.Params {
+    pki.Params(
+        serial: clone(serial),
+        subject: clone(subject),
+        not_before: at(JAN_2024),
+        not_after: at(FIRST_GENERALIZED),
+        extensions: clone(extensions),
+    )
+}
+
+fn emit(out: Stdout, label: String, pem: Bytes) waits {
+    let mut head = string.from("# ")
+    string.push(mut head, label)
+    string.push_char(mut head, '\n')
+    let _ = stdout.write(out, head)
+    let _ = stdout.write_bytes(out, pem)
+}
+
+fn certificate(out: Stdout, label: String, der: Bytes) waits {
+    let mut pem: Bytes = list.new()
+    assert(pki.certificate_pem(mut pem, der))
+    emit(out, label, pem)
+}
+
+fn request(out: Stdout, label: String, der: Bytes) waits {
+    let mut pem: Bytes = list.new()
+    assert(pki.request_pem(mut pem, der))
+    emit(out, label, pem)
+}
+
+/// Writes, as labelled PEM blocks: an Ed25519 root, a P-256 intermediate with
+/// pathLenConstraint 0, a P-256 leaf with every GeneralName form and a high-bit serial,
+/// a self-signed certificate valid from 2049-12-31T23:59:59Z to 2050-01-01T00:00:00Z, and
+/// P-256 and Ed25519 certification requests.
+pub fn main(out: Stdout) -> Result[(), Exit] waits {
+    let r = provide.random(5280)
+    let (root_key, root_public) = ed_key(r)
+    let root_subject = attrs([Country("NL"), Organization("Example"), CommonName("Example Root")])
+    let ca_usage = exts([Constraints(Ca(None)), Usage([KeyCertSign, CrlSign]), SubjectKeyId])
+    let root_params = params(b"\x01", root_subject, ca_usage)
+    let mut root: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut root, root_params, root_key, root_public, r))
+    certificate(out, string.from("root"), root)
+
+    let root_issuer = pki.Issuer(
+        authority: result.unwrap(pki.authority(root_subject, root_public)),
+        key: root_key,
+    )
+    let (mid_key, mid_public) = p256_key(r)
+    let mid_subject = attrs([Organization("Example"), OrgUnit("Ops"), CommonName("Issuing CA")])
+    let mid_usage = exts([
+        Constraints(Ca(Some(0))),
+        Usage([DigitalSignature, KeyCertSign, CrlSign]),
+        SubjectKeyId,
+        AuthorityKeyId,
+    ])
+    let mid_params = params(b"\x02", mid_subject, mid_usage)
+    let mut intermediate: Bytes = list.new()
+    result.unwrap(pki.issue(mut intermediate, mid_params, mid_public, root_issuer, r))
+    certificate(out, string.from("intermediate"), intermediate)
+
+    let mid_issuer = pki.Issuer(
+        authority: pki.authority_of(result.unwrap(pki.parse_certificate(intermediate))),
+        key: mid_key,
+    )
+    let (_, leaf_public) = p256_key(r)
+    let leaf_subject = attrs([
+        Country("NL"),
+        State("Noord-Holland"),
+        Locality("Amsterdam"),
+        Organization("Example"),
+        CommonName("svc.example.test"),
+    ])
+    let leaf_usage = exts([
+        Constraints(EndEntity),
+        Usage([DigitalSignature]),
+        ExtendedUsage([ServerAuth, ClientAuth]),
+        AltNames([
+            DnsName("svc.example.test"),
+            IpAddress(V4(192, 0, 2, 7)),
+            IpAddress(V6(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
+            Uri("spiffe://example.test/svc"),
+            Email("ops@example.test"),
+        ]),
+        SubjectKeyId,
+        AuthorityKeyId,
+    ])
+    let leaf_params = params(b"\x80", leaf_subject, leaf_usage)
+    let mut leaf: Bytes = list.new()
+    result.unwrap(pki.issue(mut leaf, leaf_params, leaf_public, mid_issuer, r))
+    certificate(out, string.from("leaf"), leaf)
+
+    let (edge_key, edge_public) = p256_key(r)
+    let mut boundary = params(b"\x03", attrs([CommonName("boundary")]), exts([]))
+    boundary.not_before = at(LAST_UTC)
+    boundary.not_after = at(FIRST_GENERALIZED)
+    let mut edge: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut edge, boundary, edge_key, edge_public, r))
+    certificate(out, string.from("boundary"), edge)
+
+    let (key, public) = p256_key(r)
+    let names = exts([AltNames([DnsName("csr.example.test"), IpAddress(V4(198, 51, 100, 9))])])
+    let mut csr: Bytes = list.new()
+    result.unwrap(pki.signed_request(mut csr, leaf_subject, names, key, public, r))
+    request(out, string.from("request-p256"), csr)
+
+    let (ed_secret, ed_public) = ed_key(r)
+    let ed_names = exts([AltNames([DnsName("ed.example.test")])])
+    let mut ed_csr: Bytes = list.new()
+    result.unwrap(pki.signed_request(mut ed_csr, [], ed_names, ed_secret, ed_public, r))
+    request(out, string.from("request-ed25519"), ed_csr)
+    Ok(())
+}

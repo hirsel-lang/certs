@@ -1,17 +1,19 @@
 # Certificates for Hirsel
 
-This repository contains five packages for ACME certificate issuance and renewal.
+This repository contains six packages for ACME certificate issuance and renewal and for
+building X.509 certificates and requests.
 Certs and its DNS providers share a workspace lock for the DNS record types and SigV4 binding.
 
 | Package | Purpose |
 | --- | --- |
 | [`hirsel.ai/acme`](acme/) | ACME order state machine and renewal information |
+| [`hirsel.ai/pki`](pki/) | X.509 v3 certificates and PKCS #10 requests for P-256 and Ed25519: build, parse, verify |
 | [`hirsel.ai/dns_records`](dns_records/) | RFC 9460 HTTPS service bindings |
 | [`hirsel.ai/dns_cloudflare`](dns_cloudflare/) | DNS-01 challenge records through the Cloudflare DNS API |
 | [`hirsel.ai/dns_route53`](dns_route53/) | DNS-01 challenge records through the Amazon Route 53 API |
 | [`hirsel.ai/certs`](certs/) | Durable Place that obtains, renews and holds certificates |
 
-Use Hirsel 0.4.4 or newer. From a consumer package, run
+Use Hirsel 0.6.0 or newer. From a consumer package, run
 `hirsel add github:hirsel-lang/certs/certs@<commit> --plan` to inspect the
 binding and its authority. Run the same command without `--plan` and with
 `--allow` set to the capability kinds you grant. Replace `certs` in the member

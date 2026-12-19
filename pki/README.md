@@ -1,0 +1,90 @@
+# pki
+
+X.509 v3 certificates ([RFC 5280](https://www.rfc-editor.org/rfc/rfc5280)) and PKCS #10
+certification requests ([RFC 2986](https://www.rfc-editor.org/rfc/rfc2986)) for ECDSA
+P-256 with SHA-256 and Ed25519 ([RFC 8410](https://www.rfc-editor.org/rfc/rfc8410)) keys.
+It has deterministic DER and PEM builders and strict DER parsers.
+
+Nothing in the package reads a clock or draws its own randomness. The caller supplies the
+serial, the validity window and the keys. Only `self_signed`, `issue` and `signed_request`
+sign, so a dependent grants `Random` and `Secret` to use them. A caller whose key lives
+elsewhere uses the two-phase path instead, which needs no authority:
+`tbs_certificate` or `tbs_request`, then its own signer, then `certificate` or `request`.
+
+## Building
+
+```hirsel
+let root_subject = [Country("NL"), Organization("Example"), CommonName("Example Root")]
+let root_params = pki.Params(
+    serial: b"\x01",
+    subject: clone(root_subject),
+    not_before: not_before,
+    not_after: not_after,
+    extensions: [Constraints(Ca(Some(0))), Usage([KeyCertSign, CrlSign]), SubjectKeyId],
+)
+let mut root: Bytes = list.new()
+pki.self_signed(mut root, root_params, root_key, root_public, r)?
+let issuer = pki.Issuer(authority: pki.authority(root_subject, root_public)?, key: root_key)
+let mut leaf: Bytes = list.new()
+pki.issue(mut leaf, leaf_params, leaf_public, issuer, r)?
+```
+
+- **Names.** Use `Country`, `State`, `Locality`, `Organization`, `OrgUnit` and
+  `CommonName`, one RDN each, in list order. `Country` is a two-letter PrintableString
+  and the others are UTF8Strings.
+- **Subject alternative names.** Use `DnsName` (an optional leading `*.`), `IpAddress`
+  (IPv4 or IPv6, written as 4 or 16 octets), `Uri` and `Email`. The extension is
+  critical exactly when the subject is empty, which only an issued certificate may have.
+- **Extensions.**
+  - `Constraints(EndEntity | Ca(path_len))`, critical.
+  - `Usage`, critical. The named BIT STRING drops its trailing zero bits.
+  - `ExtendedUsage` with `ServerAuth`, `ClientAuth`, `CodeSigning`, `EmailProtection`,
+    `TimeStamping` and `OcspSigning`.
+  - `SubjectKeyId` (the SHA-1 of the key bits) and `AuthorityKeyId`.
+
+  Extensions are written in list order, each kind at most once.
+- **Serials.** A serial is unsigned big-endian bytes. Leading zeros are dropped, and a
+  set high bit gains a `00` sign octet. A zero serial, or one longer than 20 encoded
+  octets, is refused.
+- **Validity.** Times must be whole seconds. Dates in 1950–2049 are written as UTCTime
+  and all others as GeneralizedTime.
+- **Refusals.** The builder refuses what RFC 5280 forbids: keyCertSign without a CA, an
+  empty subject without alternative names, a CA with an empty subject, a repeated or
+  empty extension, and a reversed validity window. A refused build leaves `out`
+  unchanged.
+
+`signed_request` builds a CSR. Its extensions go into one `extensionRequest` attribute;
+`AuthorityKeyId` is refused there. `certificate_pem` and `request_pem` write PEM.
+
+## Parsing
+
+`parse_certificate`, `parse_request`, `certificate_from_pem` and `request_from_pem` read
+strict DER: minimal lengths, no trailing bytes, a positive minimal serial of at most 20
+octets, matching inner and outer algorithms, and the RFC 5280 time forms. They return the
+raw issuer and subject Names, the known subject attributes, the key, the extensions in
+order and the signature. Parse errors:
+
+- `Malformed`: input that is not DER, or a repeated extension.
+- `Unsupported`: unknown key or signature algorithms, unique identifiers, or an unknown
+  critical extension.
+- `BadSignature` (requests only): the self-signature does not verify. `parse_request`
+  checks it.
+
+`verify_certificate(cert, by)` checks a certificate's signature under an issuer key, and
+`authority_of(cert)` turns a parsed CA certificate into the `Authority` that issues under
+it. Chain building and path validation belong to `std.x509_key.verify_chain`.
+
+## Checks
+
+`hirsel test pki --locked` runs the laws. Every expected value comes from outside the
+package:
+
+- the OpenSSL and Python `cryptography` reference vectors of Hirsel's std `x509_build`
+  laws;
+- DER written out by hand from RFC 5280 and X.690;
+- `std.x509_key.verify_chain`, which shares no code with this package.
+
+[`tests/pki_openssl`](../tests/pki_openssl/) is a local cross-check against the
+`openssl` command line. It verifies a chain under `-x509_strict` by DNS name, IP address
+and email; prints every extension; checks the 2049/2050 time forms; and verifies both CSR
+self-signatures.

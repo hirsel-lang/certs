@@ -1,0 +1,1806 @@
+//! X.509 v3 certificates (RFC 5280) and PKCS #10 certification requests (RFC 2986) for
+//! ECDSA P-256 with SHA-256 and Ed25519 (RFC 8410) keys: deterministic DER builders and
+//! strict DER parsers. Nothing reads a clock or draws randomness of its own: the caller
+//! passes the serial, the validity window, the keys and, for the signing helpers, the
+//! Random that `secret.sign` takes. Only self_signed, issue and signed_request sign, so
+//! only they reach Random and Secret. A caller whose key lives elsewhere builds the
+//! to-be-signed bytes, signs them itself and attaches the signature.
+
+// ---- types ----
+
+/// One attribute of a distinguished name. Each becomes its own relative distinguished
+/// name, in list order. Country is two letters A to Z, written as a PrintableString;
+/// the others are UTF8Strings of 1 to 64 bytes (State and Locality: 1 to 128).
+pub type Attr: key =
+    Country(String)
+    | State(String)
+    | Locality(String)
+    | Organization(String)
+    | OrgUnit(String)
+    | CommonName(String)
+
+/// A subjectAltName entry (RFC 5280 section 4.2.1.6). A DnsName is 1 to 253 bytes of
+/// dot-separated labels of 1 to 63 letters, digits and hyphens, the first of which may be
+/// a lone "*". An IpAddress is written as its 4 or 16 octets. A Uri is an absolute URI of
+/// printable ASCII and an Email an RFC 822 mailbox `local@domain`.
+pub type GeneralName: key = DnsName(String) | IpAddress(Ip) | Uri(String) | Email(String)
+
+/// keyUsage bits (RFC 5280 section 4.2.1.3), in bit order.
+pub type KeyUsage: key =
+    DigitalSignature
+    | ContentCommitment
+    | KeyEncipherment
+    | DataEncipherment
+    | KeyAgreement
+    | KeyCertSign
+    | CrlSign
+    | EncipherOnly
+    | DecipherOnly
+
+/// extKeyUsage purposes (RFC 5280 section 4.2.1.12).
+pub type ExtKeyUsage: key =
+    ServerAuth
+    | ClientAuth
+    | CodeSigning
+    | EmailProtection
+    | TimeStamping
+    | OcspSigning
+
+/// basicConstraints (RFC 5280 section 4.2.1.9). Ca carries the optional pathLenConstraint.
+pub type Basic: key = EndEntity | Ca(Option[u64])
+
+/// A certificate or request extension. Builders write them in list order, each kind at
+/// most once. Constraints and Usage are critical. AltNames is critical exactly when the
+/// certificate subject is empty. SubjectKeyId writes the SHA-1 of the subject key's bits
+/// (RFC 5280 section 4.2.1.2, method 1) and AuthorityKeyId the issuer's key identifier.
+pub type Extension: key =
+    Constraints(Basic)
+    | Usage(List[KeyUsage])
+    | ExtendedUsage(List[ExtKeyUsage])
+    | AltNames(List[GeneralName])
+    | SubjectKeyId
+    | AuthorityKeyId
+
+/// A public key: a 32-byte Ed25519 key or a 65-byte uncompressed SEC 1 P-256 point.
+pub type Key: key = Ed25519Key(Bytes) | P256Key(Bytes)
+
+/// The signature algorithm of a parsed certificate or request.
+pub type Signature: key = EcdsaP256Sha256 | PureEd25519
+
+/// What a certificate's serial, subject, validity and extensions say. The serial is a
+/// big-endian unsigned integer: nonzero, and at most 20 octets once DER-encoded. Times are
+/// whole UTC seconds with not_before at or before not_after.
+pub type Params {
+    serial: Bytes,
+    subject: List[Attr],
+    not_before: std.time.Timestamp,
+    not_after: std.time.Timestamp,
+    extensions: List[Extension]
+}
+
+/// What a certificate names as its issuer: the issuer's DER subject Name, its public key
+/// and the key identifier written as authorityKeyIdentifier.
+pub type Authority: key {
+    name: Bytes,
+    public: Key,
+    key_id: Bytes
+}
+
+/// An Authority with the signing key for its public key.
+pub type Issuer {
+    authority: Authority,
+    key: Secret[Bytes]
+}
+
+/// A certificate as parse_certificate read it. tbs is the signed TBSCertificate. issuer
+/// and subject are DER Names; subject_attrs holds the attributes of the subject this
+/// package knows, in order. Times are Unix seconds. extensions holds the known extensions
+/// in order; the key identifiers' values are in subject_key_id and authority_key_id.
+/// signature is the DER ECDSA-Sig-Value or the 64-byte Ed25519 signature.
+pub type ParsedCertificate {
+    tbs: Bytes,
+    serial: Bytes,
+    signature_algorithm: Signature,
+    issuer: Bytes,
+    subject: Bytes,
+    subject_attrs: List[Attr],
+    not_before: i64,
+    not_after: i64,
+    public: Key,
+    extensions: List[Extension],
+    subject_key_id: Option[Bytes],
+    authority_key_id: Option[Bytes],
+    signature: Bytes
+}
+
+/// A certification request as parse_request read it, its self-signature checked. info is
+/// the signed CertificationRequestInfo; extensions holds the known extensions of its
+/// extensionRequest attribute, in order.
+pub type ParsedRequest {
+    info: Bytes,
+    subject: Bytes,
+    subject_attrs: List[Attr],
+    public: Key,
+    extensions: List[Extension],
+    signature_algorithm: Signature,
+    signature: Bytes
+}
+
+/// Invalid covers a bad argument or a signature that does not verify under the signer's
+/// public key. Sign carries a refusal from `secret.sign`.
+pub type BuildError = Invalid | Sign(KeyError)
+
+/// Malformed covers framing that is not DER or breaks RFC 5280 / RFC 2986. Unsupported
+/// covers a key or signature algorithm other than P-256 and Ed25519, unique identifiers
+/// and an unknown critical extension. BadSignature is a request whose self-signature does
+/// not verify.
+pub type ParseError: key = Malformed | Unsupported | BadSignature
+
+// ---- DER writing ----
+
+fn head(mut out: Bytes, tag: u8, len: u64) {
+    list.push(mut out, tag)
+    if len < 128 {
+        list.push(mut out, int.truncate(len))
+        return
+    }
+    let mut width = 8u64
+    while (len >> ((width - 1) * 8)) == 0 {
+        width -= 1
+    }
+    let count: u8 = int.truncate(width)
+    list.push(mut out, 128u8 | count)
+    for i in 0 .. width {
+        list.push(mut out, int.truncate(len >> ((width - i - 1) * 8)))
+    }
+}
+
+fn field(mut out: Bytes, tag: u8, body: Bytes) {
+    head(mut out, tag, list.len(body))
+    list.append(mut out, body)
+}
+
+// A positive DER INTEGER needs one leading zero exactly when its high bit is set. Leading
+// zero bytes of data are dropped first; data must hold a nonzero byte.
+fn unsigned(mut out: Bytes, data: Bytes) {
+    let end = list.len(data)
+    let mut at = 0u64
+    while at + 1 < end && data[at] == 0 {
+        at += 1
+    }
+    let prefix = data[at] >= 128u8
+    let sign: u64 = if prefix {
+        1
+    } else {
+        0
+    }
+    head(mut out, 0x02, end - at + sign)
+    if prefix {
+        list.push(mut out, 0u8)
+    }
+    list.append(mut out, list.slice(data, at, end))
+}
+
+fn small(mut out: Bytes, value: u64) {
+    let mut word: Bytes = list.with_capacity(8)
+    list.put_word_be(mut word, value)
+    unsigned(mut out, word)
+}
+
+/// Appends the DER ECDSA-Sig-Value of a 64-byte fixed-width P-256 signature r || s.
+/// false (raw is not 64 bytes) leaves out unchanged.
+pub fn p256_signature_der(mut out: Bytes, raw: Bytes) -> bool {
+    if list.len(raw) != 64 {
+        return false
+    }
+    let mut integers: Bytes = list.with_capacity(70)
+    unsigned(mut integers, list.slice(raw, 0, 32))
+    unsigned(mut integers, list.slice(raw, 32, 64))
+    field(mut out, 0x30, integers)
+    true
+}
+
+fn digits(mut out: Bytes, value: u16) {
+    list.push(mut out, b'0' + int.truncate(value / 10))
+    list.push(mut out, b'0' + int.truncate(value % 10))
+}
+
+// RFC 5280 section 4.1.2.5: UTCTime through 2049 and GeneralizedTime from 2050 (and
+// before 1950), both in Zulu with seconds.
+fn validity_time(mut out: Bytes, civil: std.time.Civil) {
+    let date = std.time.date_of(civil)
+    let year = std.time.year(date)
+    if year >= 1950 && year < 2050 {
+        head(mut out, 0x17, 13)
+    } else {
+        head(mut out, 0x18, 15)
+        digits(mut out, year / 100)
+    }
+    digits(mut out, year % 100)
+    digits(mut out, int.widen(std.time.month(date)))
+    digits(mut out, int.widen(std.time.day(date)))
+    digits(mut out, int.widen(std.time.hour(civil)))
+    digits(mut out, int.widen(std.time.minute(civil)))
+    digits(mut out, int.widen(std.time.second(civil)))
+    list.push(mut out, b'Z')
+}
+
+fn algorithm(public: Key) -> Bytes {
+    match public {
+        P256Key(_) => b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02",
+        Ed25519Key(_) => b"\x30\x05\x06\x03\x2b\x65\x70",
+    }
+}
+
+fn key_ok(public: Key) -> bool noalloc {
+    match public {
+        P256Key(point) => list.len(point) == 65 && point[0] == 4u8,
+        Ed25519Key(bits) => !ed25519.weak_point(bits),
+    }
+}
+
+// The SubjectPublicKeyInfo: id-ecPublicKey with secp256r1 or id-Ed25519.
+fn public_key_info(mut out: Bytes, public: Key) {
+    match public {
+        P256Key(point) => {
+            list.append(
+                mut out,
+                b"\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00",
+            )
+            list.append(mut out, point)
+        },
+        Ed25519Key(bits) => {
+            list.append(mut out, b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00")
+            list.append(mut out, bits)
+        },
+    }
+}
+
+/// The SHA-1 of the subjectPublicKey bits (RFC 5280 section 4.2.1.2, method 1).
+pub fn key_id(public: Key) -> Bytes {
+    let digest = match public {
+        P256Key(point) => sha1.hash(point),
+        Ed25519Key(bits) => sha1.hash(bits),
+    }
+    let mut id: Bytes = list.with_capacity(20)
+    list.append(mut id, bytebuf.view_inline(digest, 0, 20))
+    take id
+}
+
+// ---- names ----
+
+fn printable_country(text: Bytes) -> bool noalloc {
+    list.len(text) == 2 && text[0] >= b'A' && text[0] <= b'Z' && text[1] >= b'A' && text[1] <= b'Z'
+}
+
+// One AttributeTypeAndValue under id-at (2.5.4) in a SET of its own.
+fn attribute(mut out: Bytes, arc: u8, text: String, limit: u64) -> Result[(), BuildError] {
+    let value = string.as_bytes(text)
+    let size = list.len(value)
+    let tag = if arc == 6u8 {
+        if !printable_country(value) {
+            return Error(Invalid)
+        }
+        0x13u8
+    } else {
+        if size == 0 || size > limit {
+            return Error(Invalid)
+        }
+        0x0cu8
+    }
+    let mut pair: Bytes = list.with_capacity(8 + size)
+    list.append(mut pair, b"\x06\x03\x55\x04")
+    list.push(mut pair, arc)
+    field(mut pair, tag, value)
+    let mut sequence: Bytes = list.with_capacity(4 + list.len(pair))
+    field(mut sequence, 0x30, pair)
+    field(mut out, 0x31, sequence)
+    Ok(())
+}
+
+/// The DER Name (RFC 5280 section 4.1.2.4) of attrs, one attribute per RDN in list order.
+/// An empty list is the empty Name.
+pub fn name(attrs: List[Attr]) -> Result[Bytes, BuildError] {
+    let mut rdns: Bytes = list.with_capacity(64)
+    for a in attrs {
+        match a {
+            Country(text) => attribute(mut rdns, 6u8, text, 2)?,
+            State(text) => attribute(mut rdns, 8u8, text, 128)?,
+            Locality(text) => attribute(mut rdns, 7u8, text, 128)?,
+            Organization(text) => attribute(mut rdns, 10u8, text, 64)?,
+            OrgUnit(text) => attribute(mut rdns, 11u8, text, 64)?,
+            CommonName(text) => attribute(mut rdns, 3u8, text, 64)?,
+        }
+    }
+    let mut der: Bytes = list.with_capacity(4 + list.len(rdns))
+    field(mut der, 0x30, rdns)
+    Ok(take der)
+}
+
+// A DNS name of 1 to 253 bytes: dot-separated labels of 1 to 63 ASCII letters, digits and
+// hyphens, the first of which may be a lone "*".
+fn dns_name(b: Bytes) -> bool noalloc {
+    let end = list.len(b)
+    if end == 0 || end > 253 {
+        return false
+    }
+    let mut label = 0u64
+    let mut at = 0u64
+    if end > 2 && b[0] == b'*' && b[1] == b'.' {
+        at = 2
+    }
+    while at < end {
+        let c = b[at]
+        if c == b'.' {
+            if label == 0 {
+                return false
+            }
+            label = 0
+        } else if (c >= b'a' && c <= b'z')
+            || (c >= b'A' && c <= b'Z')
+            || (c >= b'0' && c <= b'9')
+            || c == b'-' {
+            label += 1
+            if label > 63 {
+                return false
+            }
+        } else {
+            return false
+        }
+        at += 1
+    }
+    label > 0
+}
+
+fn visible_ascii(b: Bytes) -> bool noalloc {
+    for c in b {
+        if c < 0x21u8 || c > 0x7eu8 {
+            return false
+        }
+    }
+    true
+}
+
+// An absolute URI: a scheme of a letter followed by letters, digits, "+", "-" or ".", a
+// colon and a nonempty rest, all printable ASCII without spaces (RFC 3986 section 3).
+fn uri(b: Bytes) -> bool noalloc {
+    let end = list.len(b)
+    if end < 3 || !visible_ascii(b) {
+        return false
+    }
+    let first = b[0]
+    if !((first >= b'a' && first <= b'z') || (first >= b'A' && first <= b'Z')) {
+        return false
+    }
+    let mut at = 1u64
+    while at < end && b[at] != b':' {
+        let c = b[at]
+        if !(
+            (c >= b'a' && c <= b'z')
+                || (c >= b'A' && c <= b'Z')
+                || (c >= b'0' && c <= b'9')
+                || c == b'+'
+                || c == b'-'
+                || c == b'.'
+        ) {
+            return false
+        }
+        at += 1
+    }
+    at < end - 1
+}
+
+// local@domain with exactly one "@", a nonempty local part and a DNS domain.
+fn mailbox(b: Bytes) -> bool noalloc {
+    let end = list.len(b)
+    if end == 0 || !visible_ascii(b) {
+        return false
+    }
+    let mut at_sign = end
+    for i in 0 .. end {
+        if b[i] == b'@' {
+            if at_sign != end {
+                return false
+            }
+            at_sign = i
+        }
+    }
+    at_sign > 0 && at_sign < end && dns_name(list.slice(b, at_sign + 1, end))
+}
+
+// The GeneralNames value of a subjectAltName extension.
+fn alternative_names(names: List[GeneralName]) -> Result[Bytes, BuildError] {
+    if list.len(names) == 0 {
+        return Error(Invalid)
+    }
+    let mut general: Bytes = list.with_capacity(64)
+    for entry in names {
+        match entry {
+            DnsName(text) => {
+                let encoded = string.as_bytes(text)
+                if !dns_name(encoded) {
+                    return Error(Invalid)
+                }
+                field(mut general, 0x82, encoded)
+            },
+            IpAddress(V4(a, b, c, d)) => {
+                list.append(mut general, b"\x87\x04")
+                for octet in [a, b, c, d] {
+                    list.push(mut general, octet)
+                }
+            },
+            IpAddress(V6(a, b, c, d, e, f, g, h)) => {
+                list.append(mut general, b"\x87\x10")
+                for word in [a, b, c, d, e, f, g, h] {
+                    list.put_word_be(mut general, word)
+                }
+            },
+            Uri(text) => {
+                let encoded = string.as_bytes(text)
+                if !uri(encoded) {
+                    return Error(Invalid)
+                }
+                field(mut general, 0x86, encoded)
+            },
+            Email(text) => {
+                let encoded = string.as_bytes(text)
+                if !mailbox(encoded) {
+                    return Error(Invalid)
+                }
+                field(mut general, 0x81, encoded)
+            },
+        }
+    }
+    let mut sequence: Bytes = list.with_capacity(4 + list.len(general))
+    field(mut sequence, 0x30, general)
+    Ok(take sequence)
+}
+
+// ---- extensions ----
+
+fn usage_bit(u: KeyUsage) -> u64 noalloc {
+    match u {
+        DigitalSignature => 0,
+        ContentCommitment => 1,
+        KeyEncipherment => 2,
+        DataEncipherment => 3,
+        KeyAgreement => 4,
+        KeyCertSign => 5,
+        CrlSign => 6,
+        EncipherOnly => 7,
+        DecipherOnly => 8,
+    }
+}
+
+fn usage_of(bit: u64) -> KeyUsage noalloc {
+    if bit == 0 {
+        DigitalSignature
+    } else if bit == 1 {
+        ContentCommitment
+    } else if bit == 2 {
+        KeyEncipherment
+    } else if bit == 3 {
+        DataEncipherment
+    } else if bit == 4 {
+        KeyAgreement
+    } else if bit == 5 {
+        KeyCertSign
+    } else if bit == 6 {
+        CrlSign
+    } else if bit == 7 {
+        EncipherOnly
+    } else {
+        DecipherOnly
+    }
+}
+
+fn trailing_zeros(byte: u8) -> u8 noalloc {
+    let mut count = 0u8
+    let mut rest = byte
+    while count < 8u8 && (rest & 1u8) == 0u8 {
+        rest = rest >> 1u8
+        count += 1u8
+    }
+    count
+}
+
+// A DER named BIT STRING: trailing zero bits are dropped (X.690 section 11.2.2).
+fn key_usage_value(usages: List[KeyUsage]) -> Result[Bytes, BuildError] {
+    let mut mask = 0u64
+    for u in usages {
+        let bit = 1u64 << usage_bit(u)
+        if (mask & bit) != 0 {
+            return Error(Invalid)
+        }
+        mask = mask | bit
+    }
+    if mask == 0 {
+        return Error(Invalid)
+    }
+    let mut first = 0u8
+    for i in 0 .. 8u64 {
+        if (mask & (1u64 << i)) != 0 {
+            first = first | (128u8 >> int.truncate(i))
+        }
+    }
+    let mut value: Bytes = list.with_capacity(5)
+    if (mask & 256u64) != 0 {
+        list.append(mut value, b"\x03\x03\x07")
+        list.push(mut value, first)
+        list.push(mut value, 128u8)
+    } else {
+        list.append(mut value, b"\x03\x02")
+        list.push(mut value, trailing_zeros(first))
+        list.push(mut value, first)
+    }
+    Ok(take value)
+}
+
+fn purpose_arc(p: ExtKeyUsage) -> u8 noalloc {
+    match p {
+        ServerAuth => 1u8,
+        ClientAuth => 2u8,
+        CodeSigning => 3u8,
+        EmailProtection => 4u8,
+        TimeStamping => 8u8,
+        OcspSigning => 9u8,
+    }
+}
+
+fn ext_key_usage_value(purposes: List[ExtKeyUsage]) -> Result[Bytes, BuildError] {
+    if list.len(purposes) == 0 {
+        return Error(Invalid)
+    }
+    let mut seen = 0u64
+    let mut oids: Bytes = list.with_capacity(10 * list.len(purposes))
+    for p in purposes {
+        let arc = purpose_arc(p)
+        let bit = 1u64 << int.widen(arc)
+        if (seen & bit) != 0 {
+            return Error(Invalid)
+        }
+        seen = seen | bit
+        // id-kp, 1.3.6.1.5.5.7.3.
+        list.append(mut oids, b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03")
+        list.push(mut oids, arc)
+    }
+    let mut value: Bytes = list.with_capacity(4 + list.len(oids))
+    field(mut value, 0x30, oids)
+    Ok(take value)
+}
+
+fn basic_value(basic: Basic) -> Bytes {
+    let mut body: Bytes = list.with_capacity(16)
+    match basic {
+        EndEntity => (),
+        Ca(path_len) => {
+            list.append(mut body, b"\x01\x01\xff")
+            if let Some(limit) = path_len {
+                small(mut body, limit)
+            }
+        },
+    }
+    let mut value: Bytes = list.with_capacity(4 + list.len(body))
+    field(mut value, 0x30, body)
+    take value
+}
+
+// One Extension: the OID's body, criticality and the DER value it wraps.
+fn extension(mut out: Bytes, oid: Bytes, critical: bool, value: Bytes) {
+    let mut body: Bytes = list.with_capacity(12 + list.len(oid) + list.len(value))
+    field(mut body, 0x06, oid)
+    if critical {
+        list.append(mut body, b"\x01\x01\xff")
+    }
+    field(mut body, 0x04, value)
+    field(mut out, 0x30, body)
+}
+
+fn kind(e: Extension) -> u64 noalloc {
+    match e {
+        Constraints(_) => 1,
+        Usage(_) => 2,
+        ExtendedUsage(_) => 4,
+        AltNames(_) => 8,
+        SubjectKeyId => 16,
+        AuthorityKeyId => 32,
+    }
+}
+
+// The DER Extension list; an empty list of extensions writes nothing. authority is the
+// issuer's key identifier, which AuthorityKeyId requires; alt_critical marks the
+// subjectAltName critical.
+fn extensions_der(
+    extensions: List[Extension],
+    subject: Key,
+    authority: Option[Bytes],
+    alt_critical: bool,
+) -> Result[Bytes, BuildError] {
+    let mut seen = 0u64
+    let mut ca = false
+    let mut cert_sign = false
+    let mut out: Bytes = list.with_capacity(256)
+    for e in extensions {
+        let k = kind(e)
+        if (seen & k) != 0 {
+            return Error(Invalid)
+        }
+        seen = seen | k
+        match e {
+            Constraints(basic) => {
+                if let Ca(_) = basic {
+                    ca = true
+                }
+                extension(mut out, b"\x55\x1d\x13", true, basic_value(basic))
+            },
+            Usage(usages) => {
+                cert_sign = list.contains(usages, KeyCertSign)
+                extension(mut out, b"\x55\x1d\x0f", true, key_usage_value(usages)?)
+            },
+            ExtendedUsage(purposes) => {
+                extension(mut out, b"\x55\x1d\x25", false, ext_key_usage_value(purposes)?)
+            },
+            AltNames(names) => {
+                extension(mut out, b"\x55\x1d\x11", alt_critical, alternative_names(names)?)
+            },
+            SubjectKeyId => {
+                let mut value: Bytes = list.with_capacity(22)
+                field(mut value, 0x04, key_id(subject))
+                extension(mut out, b"\x55\x1d\x0e", false, value)
+            },
+            AuthorityKeyId => {
+                let Some(id) = authority else {
+                    return Error(Invalid)
+                }
+                let mut identifier: Bytes = list.with_capacity(4 + list.len(id))
+                field(mut identifier, 0x80, id)
+                let mut value: Bytes = list.with_capacity(4 + list.len(identifier))
+                field(mut value, 0x30, identifier)
+                extension(mut out, b"\x55\x1d\x23", false, value)
+            },
+        }
+    }
+    // RFC 5280 section 4.2.1.3: keyCertSign only in a CA certificate.
+    if cert_sign && !ca {
+        return Error(Invalid)
+    }
+    Ok(take out)
+}
+
+fn has_names(extensions: List[Extension]) -> bool noalloc {
+    for e in extensions {
+        if let AltNames(names) = e {
+            return list.len(names) > 0
+        }
+    }
+    false
+}
+
+fn is_ca(extensions: List[Extension]) -> bool noalloc {
+    for e in extensions {
+        if let Constraints(Ca(_)) = e {
+            return true
+        }
+    }
+    false
+}
+
+// ---- certificates ----
+
+fn serial_ok(serial: Bytes) -> bool noalloc {
+    let end = list.len(serial)
+    let mut at = 0u64
+    while at < end && serial[at] == 0 {
+        at += 1
+    }
+    if at == end {
+        return false
+    }
+    let width = end - at
+    width < 20 || (width == 20 && serial[at] < 128u8)
+}
+
+fn whole_civil(t: std.time.Timestamp) -> Result[std.time.Civil, BuildError] noalloc {
+    if std.time.subsec_nanos(t) != 0 {
+        return Error(Invalid)
+    }
+    match std.time.civil(t, 0) {
+        Some(value) => Ok(value),
+        None => Error(Invalid),
+    }
+}
+
+/// An Authority for a CA whose subject is attrs and whose key is public, with the key
+/// identifier SubjectKeyId writes. Fails: Invalid for a bad attribute, empty attrs or a
+/// bad key.
+pub fn authority(attrs: List[Attr], public: Key) -> Result[Authority, BuildError] {
+    if list.len(attrs) == 0 || !key_ok(public) {
+        return Error(Invalid)
+    }
+    Ok(Authority(name: name(attrs)?, public: clone(public), key_id: key_id(public)))
+}
+
+/// The Authority a parsed CA certificate stands for: its subject Name and key, and its
+/// subjectKeyIdentifier, or the SHA-1 key identifier when it carries none.
+pub fn authority_of(cert: ParsedCertificate) -> Authority {
+    let id = match view cert.subject_key_id {
+        Some(value) => clone(value),
+        None => key_id(cert.public),
+    }
+    Authority(name: clone(cert.subject), public: clone(cert.public), key_id: take id)
+}
+
+/// The DER TBSCertificate of a version 3 certificate for subject, issued by `by` and
+/// signed with by's key algorithm. Fails: Invalid for a zero or oversized serial,
+/// fractional or reversed times, a bad attribute, name or key, an extension listed twice,
+/// an empty Usage, ExtendedUsage or AltNames, keyCertSign without Ca, an empty subject
+/// without subjectAltName, a Ca with an empty subject, or an empty issuer name.
+pub fn tbs_certificate(params: Params, subject: Key, by: Authority) -> Result[Bytes, BuildError] {
+    if !serial_ok(params.serial)
+        || !key_ok(subject)
+        || !key_ok(by.public)
+        || list.len(by.name) <= 2
+        || std.time.unix_secs(params.not_before) > std.time.unix_secs(params.not_after) {
+        return Error(Invalid)
+    }
+    let start = whole_civil(params.not_before)?
+    let end = whole_civil(params.not_after)?
+    let empty_subject = list.len(params.subject) == 0
+    if empty_subject && (!has_names(params.extensions) || is_ca(params.extensions)) {
+        return Error(Invalid)
+    }
+    let owner = name(params.subject)?
+    let extensions = extensions_der(
+        params.extensions,
+        subject,
+        Some(clone(by.key_id)),
+        empty_subject,
+    )?
+    let mut fields: Bytes = list.with_capacity(
+        200 + list.len(by.name) + list.len(owner) + list.len(extensions),
+    )
+    list.append(mut fields, b"\xa0\x03\x02\x01\x02")
+    unsigned(mut fields, params.serial)
+    list.append(mut fields, algorithm(by.public))
+    list.append(mut fields, by.name)
+    let mut validity: Bytes = list.with_capacity(34)
+    validity_time(mut validity, start)
+    validity_time(mut validity, end)
+    field(mut fields, 0x30, validity)
+    list.append(mut fields, owner)
+    public_key_info(mut fields, subject)
+    if list.len(extensions) > 0 {
+        // RFC 5280 section 4.1: extensions are [3] EXPLICIT SEQUENCE OF Extension.
+        let mut sequence: Bytes = list.with_capacity(4 + list.len(extensions))
+        field(mut sequence, 0x30, extensions)
+        field(mut fields, 0xa3, sequence)
+    }
+    let mut der: Bytes = list.with_capacity(4 + list.len(fields))
+    field(mut der, 0x30, fields)
+    Ok(take der)
+}
+
+// The BIT STRING holding a signature by public over body, checked first. A P-256
+// signature is the 64-byte r || s, written as its DER ECDSA-Sig-Value.
+fn signature_bits(public: Key, body: Bytes, raw: Bytes) -> Result[Bytes, BuildError] {
+    let mut bits: Bytes = list.with_capacity(76)
+    list.push(mut bits, 0u8)
+    match public {
+        P256Key(point) => {
+            if !p256.verify(point, body, raw) || !p256_signature_der(mut bits, raw) {
+                return Error(Invalid)
+            }
+        },
+        Ed25519Key(key) => {
+            if list.len(raw) != 64 || !ed25519.verify(key, body, raw) {
+                return Error(Invalid)
+            }
+            list.append(mut bits, raw)
+        },
+    }
+    let mut out: Bytes = list.with_capacity(4 + list.len(bits))
+    field(mut out, 0x03, bits)
+    Ok(take out)
+}
+
+// SEQUENCE { body, algorithm, signature }, appended to out in one reservation.
+fn seal(mut out: Bytes, body: Bytes, public: Key, raw: Bytes) -> Result[(), BuildError] {
+    let bits = signature_bits(public, body, raw)?
+    let alg = algorithm(public)
+    let mut signed: Bytes = list.with_capacity(list.len(body) + list.len(alg) + list.len(bits))
+    list.append(mut signed, body)
+    list.append(mut signed, alg)
+    list.append(mut signed, bits)
+    list.reserve(mut out, 6 + list.len(signed))
+    field(mut out, 0x30, signed)
+    Ok(())
+}
+
+// The signature algorithm a TBSCertificate names: its third element.
+fn tbs_algorithm(tbs: Bytes) -> Option[View[Bytes]] in tbs noalloc {
+    let end = list.len(tbs)
+    let mut at = 0u64
+    let outer = element(tbs, mut at, end, 0x30)?
+    if at != end {
+        return None
+    }
+    at = outer.start
+    let _ = element(tbs, mut at, outer.end, 0xa0)?
+    let _ = element(tbs, mut at, outer.end, 0x02)?
+    let from = at
+    let _ = element(tbs, mut at, outer.end, 0x30)?
+    Some(list.slice(tbs, from, at))
+}
+
+/// Appends the DER certificate of a TBSCertificate and the issuer's signature over it.
+/// by is the issuer's public key. A P-256 signature is the 64-byte r || s that
+/// `secret.sign` writes; an Ed25519 signature is its 64 bytes. Fails: Invalid when the
+/// TBSCertificate names another algorithm or the signature does not verify; out is
+/// unchanged.
+pub fn certificate(
+    mut out: Bytes,
+    tbs: Bytes,
+    by: Key,
+    signature: Bytes,
+) -> Result[(), BuildError] {
+    let Some(named) = tbs_algorithm(tbs) else {
+        return Error(Invalid)
+    }
+    if named != algorithm(by) {
+        return Error(Invalid)
+    }
+    seal(mut out, tbs, by, signature)
+}
+
+fn signed(
+    mut out: Bytes,
+    body: Bytes,
+    key: Secret[Bytes],
+    public: Key,
+    r: Random,
+) -> Result[(), BuildError] {
+    let alg: SignAlg = match public {
+        P256Key(_) => P256,
+        Ed25519Key(_) => Ed25519,
+    }
+    let mut raw: Bytes = list.with_capacity(64)
+    if let Error(e) = secret.sign(key, alg, r, body, mut raw) {
+        return Error(Sign(e))
+    }
+    seal(mut out, body, public, raw)
+}
+
+/// Appends a DER certificate for params whose issuer is its own subject, signed by key,
+/// whose public half is public. AuthorityKeyId names the certificate's own key. r is the
+/// Random `secret.sign` takes; Ed25519 signatures do not depend on it. Fails: as
+/// tbs_certificate, Invalid when the signature does not verify under public, and Sign
+/// for a refused key; out is unchanged.
+pub fn self_signed(
+    mut out: Bytes,
+    params: Params,
+    key: Secret[Bytes],
+    public: Key,
+    r: Random,
+) -> Result[(), BuildError] {
+    let own = authority(params.subject, public)?
+    let body = tbs_certificate(params, public, own)?
+    signed(mut out, body, key, public, r)
+}
+
+/// Appends a DER certificate for params and the key subject, issued and signed by
+/// issuer. Fails: as self_signed; out is unchanged.
+pub fn issue(
+    mut out: Bytes,
+    params: Params,
+    subject: Key,
+    issuer: Issuer,
+    r: Random,
+) -> Result[(), BuildError] {
+    let body = tbs_certificate(params, subject, issuer.authority)?
+    signed(mut out, body, issuer.key, issuer.authority.public, r)
+}
+
+// ---- certification requests ----
+
+/// The DER CertificationRequestInfo (RFC 2986 section 4.1): version 0, the subject Name of
+/// attrs, the key and, when extensions is nonempty, one extensionRequest attribute
+/// (RFC 2985 section 5.4.2) holding them. A subjectAltName in a request is not critical.
+/// Fails: Invalid for a bad attribute, key or extension, or AuthorityKeyId, which a
+/// request cannot name.
+pub fn tbs_request(
+    attrs: List[Attr],
+    public: Key,
+    extensions: List[Extension],
+) -> Result[Bytes, BuildError] {
+    if !key_ok(public) {
+        return Error(Invalid)
+    }
+    let subject = name(attrs)?
+    let requested = extensions_der(extensions, public, None, false)?
+    let mut attributes: Bytes = list.with_capacity(32 + list.len(requested))
+    if list.len(requested) > 0 {
+        let mut sequence: Bytes = list.with_capacity(4 + list.len(requested))
+        field(mut sequence, 0x30, requested)
+        let mut values: Bytes = list.with_capacity(4 + list.len(sequence))
+        field(mut values, 0x31, sequence)
+        // pkcs-9-at-extensionRequest, 1.2.840.113549.1.9.14.
+        let mut attribute: Bytes = list.with_capacity(11 + list.len(values))
+        list.append(mut attribute, b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x09\x0e")
+        list.append(mut attribute, values)
+        field(mut attributes, 0x30, attribute)
+    }
+    let mut fields: Bytes = list.with_capacity(100 + list.len(subject) + list.len(attributes))
+    list.append(mut fields, b"\x02\x01\x00")
+    list.append(mut fields, subject)
+    public_key_info(mut fields, public)
+    field(mut fields, 0xa0, attributes)
+    let mut info: Bytes = list.with_capacity(4 + list.len(fields))
+    field(mut info, 0x30, fields)
+    Ok(take info)
+}
+
+/// Appends the DER CertificationRequest of info and the subject key's signature over it,
+/// in the forms `certificate` takes. Fails: Invalid when the signature does not verify
+/// under public; out is unchanged.
+pub fn request(
+    mut out: Bytes,
+    info: Bytes,
+    public: Key,
+    signature: Bytes,
+) -> Result[(), BuildError] {
+    seal(mut out, info, public, signature)
+}
+
+/// Appends a DER certification request built by tbs_request and signed by key, whose
+/// public half is public. Fails: as tbs_request, Invalid when the signature does not
+/// verify and Sign for a refused key; out is unchanged.
+pub fn signed_request(
+    mut out: Bytes,
+    attrs: List[Attr],
+    extensions: List[Extension],
+    key: Secret[Bytes],
+    public: Key,
+    r: Random,
+) -> Result[(), BuildError] {
+    let info = tbs_request(attrs, public, extensions)?
+    signed(mut out, info, key, public, r)
+}
+
+// ---- PEM ----
+
+fn pem_bound(der: Bytes) -> u64 noalloc {
+    list.len(der) / 48 * 65 + 160
+}
+
+/// Appends der as a PEM CERTIFICATE block (RFC 7468). false leaves out unchanged.
+pub fn certificate_pem(mut out: Bytes, der: Bytes) -> bool {
+    match std.pem.write(mut out, Certificate, der, pem_bound(der)) {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+/// Appends der as a PEM CERTIFICATE REQUEST block (RFC 7468). false leaves out unchanged.
+pub fn request_pem(mut out: Bytes, der: Bytes) -> bool {
+    match std.pem.write(mut out, CertificateRequest, der, pem_bound(der)) {
+        Ok(_) => true,
+        Error(_) => false,
+    }
+}
+
+// The DER of the first PEM block in bundle, which must carry label.
+fn first_block(bundle: Bytes, label: std.pem.Label) -> Result[Bytes, ParseError] {
+    let mut reader = std.pem.reader(clone(bundle))
+    let Ok(Some(take block)) = std.pem.next(mut reader, 1048576) else {
+        return Error(Malformed)
+    }
+    let std.pem.Block(label: found, der: take der) = take block
+    if found != label {
+        return Error(Malformed)
+    }
+    Ok(take der)
+}
+
+/// parse_certificate of the first PEM block of bundle, which must be a CERTIFICATE.
+pub fn certificate_from_pem(bundle: Bytes) -> Result[ParsedCertificate, ParseError] {
+    let der = first_block(bundle, Certificate)?
+    parse_certificate(der)
+}
+
+/// parse_request of the first PEM block of bundle, which must be a CERTIFICATE REQUEST.
+pub fn request_from_pem(bundle: Bytes) -> Result[ParsedRequest, ParseError] {
+    let der = first_block(bundle, CertificateRequest)?
+    parse_request(der)
+}
+
+// ---- DER reading ----
+
+type Span {
+    start: u64,
+    end: u64
+}
+
+// The element with tag at `at`, before end, in minimal DER length form; at moves past it.
+fn element(der: Bytes, mut at: u64, end: u64, tag: u8) -> Option[Span] noalloc {
+    if at >= end || end - at < 2 || der[at] != tag {
+        return None
+    }
+    let first = der[at + 1]
+    let mut pos = at + 2
+    let mut len = 0u64
+    if first < 128u8 {
+        len = int.widen(first)
+    } else {
+        let width: u64 = int.widen(first - 128u8)
+        if width == 0 || width > 4 || width > end - pos || der[pos] == 0 {
+            return None
+        }
+        for i in pos .. pos + width {
+            len = (len << 8) | int.widen(der[i])
+        }
+        if len < 128 {
+            return None
+        }
+        pos += width
+    }
+    if len > end - pos {
+        return None
+    }
+    at = pos + len
+    Some(Span(start: pos, end: pos + len))
+}
+
+fn tag_at(der: Bytes, at: u64, end: u64) -> Option[u8] noalloc {
+    if at < end {
+        Some(der[at])
+    } else {
+        None
+    }
+}
+
+// The element with any tag at `at`; at moves past it.
+fn any(der: Bytes, mut at: u64, end: u64) -> Option[Span] noalloc {
+    let tag = tag_at(der, at, end)?
+    element(der, mut at, end, tag)
+}
+
+fn body(der: Bytes, span: Span) -> View[Bytes] in der noalloc {
+    list.slice(der, span.start, span.end)
+}
+
+fn known_text(value: Bytes, tag: u8) -> Option[String] {
+    if tag != 0x0cu8 && tag != 0x13u8 && tag != 0x16u8 {
+        return None
+    }
+    match string.from_utf8(clone(value)) {
+        Ok(text) => Some(text),
+        Error(_) => None,
+    }
+}
+
+// The known attributes of a DER Name, in order. Unknown attribute types are skipped.
+fn read_name(der: Bytes, span: Span) -> Result[List[Attr], ParseError] {
+    let mut attrs: List[Attr] = list.new()
+    let mut at = span.start
+    while at < span.end {
+        let Some(set) = element(der, mut at, span.end, 0x31) else {
+            return Error(Malformed)
+        }
+        if set.start == set.end {
+            return Error(Malformed)
+        }
+        let mut inner = set.start
+        while inner < set.end {
+            let Some(pair) = element(der, mut inner, set.end, 0x30) else {
+                return Error(Malformed)
+            }
+            let mut k = pair.start
+            let Some(oid) = element(der, mut k, pair.end, 0x06) else {
+                return Error(Malformed)
+            }
+            let Some(tag) = tag_at(der, k, pair.end) else {
+                return Error(Malformed)
+            }
+            let Some(value) = element(der, mut k, pair.end, tag) else {
+                return Error(Malformed)
+            }
+            if k != pair.end {
+                return Error(Malformed)
+            }
+            let id = body(der, oid)
+            if list.len(id) == 3 && id[0] == 0x55u8 && id[1] == 0x04u8 {
+                let arc = id[2]
+                if arc == 3u8
+                    || arc == 6u8
+                    || arc == 7u8
+                    || arc == 8u8
+                    || arc == 10u8
+                    || arc == 11u8 {
+                    let Some(text) = known_text(body(der, value), tag) else {
+                        return Error(Malformed)
+                    }
+                    let attr = if arc == 3u8 {
+                        CommonName(text)
+                    } else if arc == 6u8 {
+                        Country(text)
+                    } else if arc == 7u8 {
+                        Locality(text)
+                    } else if arc == 8u8 {
+                        State(text)
+                    } else if arc == 10u8 {
+                        Organization(text)
+                    } else {
+                        OrgUnit(text)
+                    }
+                    list.push(mut attrs, take attr)
+                }
+            }
+        }
+    }
+    Ok(take attrs)
+}
+
+fn two(der: Bytes, at: u64) -> Option[u64] noalloc {
+    let high = der[at]
+    let low = der[at + 1]
+    if high < b'0' || high > b'9' || low < b'0' || low > b'9' {
+        return None
+    }
+    let tens: u64 = int.widen(high - b'0')
+    let ones: u64 = int.widen(low - b'0')
+    Some(tens * 10 + ones)
+}
+
+// A UTCTime for 1950 to 2049 or a GeneralizedTime for any other year, in Zulu with
+// seconds (RFC 5280 section 4.1.2.5), as Unix seconds.
+fn instant(der: Bytes, mut at: u64, end: u64) -> Option[i64] {
+    let tag = tag_at(der, at, end)?
+    let span = element(der, mut at, end, tag)?
+    let size = span.end - span.start
+    let mut from = span.start
+    let mut year = 0u64
+    if tag == 0x17u8 && size == 13 {
+        let short = two(der, from)?
+        year = if short >= 50 {
+            1900 + short
+        } else {
+            2000 + short
+        }
+        from += 2
+    } else if tag == 0x18u8 && size == 15 {
+        year = two(der, from)? * 100 + two(der, from + 2)?
+        if year >= 1950 && year < 2050 {
+            return None
+        }
+        from += 4
+    } else {
+        return None
+    }
+    if der[span.end - 1] != b'Z' {
+        return None
+    }
+    let month = two(der, from)?
+    let day = two(der, from + 2)?
+    let hour = two(der, from + 4)?
+    let minute = two(der, from + 6)?
+    let second = two(der, from + 8)?
+    if second > 59 {
+        return None
+    }
+    let date = std.time.date(int.truncate(year), int.truncate(month), int.truncate(day))?
+    let civil = std.time.at(
+        date,
+        int.truncate(hour),
+        int.truncate(minute),
+        int.truncate(second),
+        0,
+    )?
+    let stamp = std.time.timestamp(civil, 0)?
+    Some(std.time.unix_secs(stamp))
+}
+
+fn read_key(der: Bytes, span: Span) -> Result[Key, ParseError] {
+    let info = body(der, span)
+    let p256_prefix =
+        b"\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00\x04"
+    let ed25519_prefix = b"\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00"
+    let size = list.len(info)
+    if size == 89 && list.slice(info, 0, 24) == list.slice(p256_prefix, 0, 24) {
+        if info[24] != 4u8 {
+            return Error(Unsupported)
+        }
+        return Ok(P256Key(clone(list.slice(info, 24, 89))))
+    }
+    if size == 42 && list.slice(info, 0, 10) == ed25519_prefix {
+        let bits = list.slice(info, 10, 42)
+        if ed25519.weak_point(bits) {
+            return Error(Unsupported)
+        }
+        return Ok(Ed25519Key(clone(bits)))
+    }
+    Error(Unsupported)
+}
+
+fn read_algorithm(der: Bytes, span: Span) -> Result[Signature, ParseError] {
+    let alg = body(der, span)
+    if alg == b"\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02" {
+        Ok(EcdsaP256Sha256)
+    } else if alg == b"\x06\x03\x2b\x65\x70" {
+        Ok(PureEd25519)
+    } else {
+        Error(Unsupported)
+    }
+}
+
+fn read_bool(der: Bytes, mut at: u64, end: u64) -> Result[bool, ParseError] noalloc {
+    if tag_at(der, at, end) != Some(0x01u8) {
+        return Ok(false)
+    }
+    let Some(span) = element(der, mut at, end, 0x01) else {
+        return Error(Malformed)
+    }
+    // DER writes only TRUE, as 0xff; a DEFAULT FALSE is absent (X.690 section 11.5).
+    if span.end - span.start != 1 || der[span.start] != 0xffu8 {
+        return Error(Malformed)
+    }
+    Ok(true)
+}
+
+// A DER INTEGER that is nonnegative and minimal: its content without a sign octet.
+fn read_unsigned(der: Bytes, span: Span) -> Option[View[Bytes]] in der noalloc {
+    let size = span.end - span.start
+    if size == 0 || der[span.start] >= 128u8 {
+        return None
+    }
+    if size > 1 && der[span.start] == 0 {
+        if der[span.start + 1] < 128u8 {
+            return None
+        }
+        return Some(list.slice(der, span.start + 1, span.end))
+    }
+    Some(list.slice(der, span.start, span.end))
+}
+
+fn read_basic(der: Bytes, span: Span) -> Result[Basic, ParseError] {
+    let mut at = span.start
+    let Some(seq) = element(der, mut at, span.end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != span.end {
+        return Error(Malformed)
+    }
+    at = seq.start
+    let ca = read_bool(der, mut at, seq.end)?
+    let mut limit: Option[u64] = None
+    if at < seq.end {
+        let Some(number) = element(der, mut at, seq.end, 0x02) else {
+            return Error(Malformed)
+        }
+        let Some(magnitude) = read_unsigned(der, number) else {
+            return Error(Malformed)
+        }
+        if list.len(magnitude) > 8 || !ca {
+            return Error(Malformed)
+        }
+        let mut value = 0u64
+        for b in magnitude {
+            value = (value << 8) | int.widen(b)
+        }
+        limit = Some(value)
+    }
+    if at != seq.end {
+        return Error(Malformed)
+    }
+    if ca {
+        Ok(Ca(limit))
+    } else {
+        Ok(EndEntity)
+    }
+}
+
+fn read_key_usage(der: Bytes, span: Span) -> Result[List[KeyUsage], ParseError] {
+    let mut at = span.start
+    let Some(bits) = element(der, mut at, span.end, 0x03) else {
+        return Error(Malformed)
+    }
+    let size = bits.end - bits.start
+    if at != span.end || size < 2 || size > 3 {
+        return Error(Malformed)
+    }
+    let unused = der[bits.start]
+    let last = der[bits.end - 1]
+    if last == 0u8 || unused != trailing_zeros(last) {
+        return Error(Malformed)
+    }
+    let mut usages: List[KeyUsage] = list.new()
+    for i in 0 .. (size - 1) * 8 {
+        let byte = der[bits.start + 1 + i / 8]
+        if (byte & (128u8 >> int.truncate(i % 8))) != 0u8 {
+            if i > 8 {
+                return Error(Malformed)
+            }
+            list.push(mut usages, usage_of(i))
+        }
+    }
+    Ok(take usages)
+}
+
+fn read_ext_key_usage(der: Bytes, span: Span) -> Result[List[ExtKeyUsage], ParseError] {
+    let mut at = span.start
+    let Some(seq) = element(der, mut at, span.end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != span.end || seq.start == seq.end {
+        return Error(Malformed)
+    }
+    let mut purposes: List[ExtKeyUsage] = list.new()
+    at = seq.start
+    while at < seq.end {
+        let Some(oid) = element(der, mut at, seq.end, 0x06) else {
+            return Error(Malformed)
+        }
+        let id = body(der, oid)
+        if list.len(id) == 8 && list.slice(id, 0, 7) == b"\x2b\x06\x01\x05\x05\x07\x03" {
+            let arc = id[7]
+            if arc == 1u8 {
+                list.push(mut purposes, ServerAuth)
+            } else if arc == 2u8 {
+                list.push(mut purposes, ClientAuth)
+            } else if arc == 3u8 {
+                list.push(mut purposes, CodeSigning)
+            } else if arc == 4u8 {
+                list.push(mut purposes, EmailProtection)
+            } else if arc == 8u8 {
+                list.push(mut purposes, TimeStamping)
+            } else if arc == 9u8 {
+                list.push(mut purposes, OcspSigning)
+            }
+        }
+    }
+    Ok(take purposes)
+}
+
+fn ascii_text(value: Bytes) -> Option[String] {
+    for c in value {
+        if c == 0u8 || c >= 128u8 {
+            return None
+        }
+    }
+    match string.from_utf8(clone(value)) {
+        Ok(text) => Some(text),
+        Error(_) => None,
+    }
+}
+
+fn read_names(der: Bytes, span: Span) -> Result[List[GeneralName], ParseError] {
+    let mut at = span.start
+    let Some(seq) = element(der, mut at, span.end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != span.end || seq.start == seq.end {
+        return Error(Malformed)
+    }
+    let mut names: List[GeneralName] = list.new()
+    at = seq.start
+    while at < seq.end {
+        let Some(tag) = tag_at(der, at, seq.end) else {
+            return Error(Malformed)
+        }
+        let Some(entry) = element(der, mut at, seq.end, tag) else {
+            return Error(Malformed)
+        }
+        let value = body(der, entry)
+        if tag == 0x81u8 || tag == 0x82u8 || tag == 0x86u8 {
+            let Some(text) = ascii_text(value) else {
+                return Error(Malformed)
+            }
+            if tag == 0x81u8 {
+                list.push(mut names, Email(text))
+            } else if tag == 0x82u8 {
+                list.push(mut names, DnsName(text))
+            } else {
+                list.push(mut names, Uri(text))
+            }
+        } else if tag == 0x87u8 {
+            let size = list.len(value)
+            if size == 4 {
+                list.push(mut names, IpAddress(V4(value[0], value[1], value[2], value[3])))
+            } else if size == 16 {
+                let mut words: List[u16] = list.with_capacity(8)
+                for i in 0 .. 8u64 {
+                    let high: u16 = int.widen(value[2 * i])
+                    let low: u16 = int.widen(value[2 * i + 1])
+                    list.push(mut words, (high << 8) | low)
+                }
+                list.push(
+                    mut names,
+                    IpAddress(V6(
+                        words[0],
+                        words[1],
+                        words[2],
+                        words[3],
+                        words[4],
+                        words[5],
+                        words[6],
+                        words[7],
+                    )),
+                )
+            } else {
+                return Error(Malformed)
+            }
+        }
+    }
+    Ok(take names)
+}
+
+fn read_octets(der: Bytes, span: Span) -> Result[Bytes, ParseError] {
+    let mut at = span.start
+    let Some(octets) = element(der, mut at, span.end, 0x04) else {
+        return Error(Malformed)
+    }
+    if at != span.end {
+        return Error(Malformed)
+    }
+    Ok(clone(body(der, octets)))
+}
+
+fn read_authority_key_id(der: Bytes, span: Span) -> Result[Option[Bytes], ParseError] {
+    let mut at = span.start
+    let Some(seq) = element(der, mut at, span.end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != span.end {
+        return Error(Malformed)
+    }
+    at = seq.start
+    if tag_at(der, at, seq.end) != Some(0x80u8) {
+        return Ok(None)
+    }
+    let Some(id) = element(der, mut at, seq.end, 0x80) else {
+        return Error(Malformed)
+    }
+    Ok(Some(clone(body(der, id))))
+}
+
+type Read {
+    extensions: List[Extension],
+    subject_key_id: Option[Bytes],
+    authority_key_id: Option[Bytes]
+}
+
+// A SEQUENCE OF Extension: the known ones in order. A repeated extension is Malformed
+// and an unknown critical one Unsupported (RFC 5280 section 4.2).
+fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
+    let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
+    let mut seen: List[Bytes] = list.new()
+    let mut at = span.start
+    if at == span.end {
+        return Error(Malformed)
+    }
+    while at < span.end {
+        let Some(ext) = element(der, mut at, span.end, 0x30) else {
+            return Error(Malformed)
+        }
+        let mut inner = ext.start
+        let Some(oid) = element(der, mut inner, ext.end, 0x06) else {
+            return Error(Malformed)
+        }
+        let critical = read_bool(der, mut inner, ext.end)?
+        let Some(value) = element(der, mut inner, ext.end, 0x04) else {
+            return Error(Malformed)
+        }
+        if inner != ext.end {
+            return Error(Malformed)
+        }
+        let id = clone(body(der, oid))
+        if list.contains(seen, id) {
+            return Error(Malformed)
+        }
+        if id == b"\x55\x1d\x13" {
+            list.push(mut read.extensions, Constraints(read_basic(der, value)?))
+        } else if id == b"\x55\x1d\x0f" {
+            list.push(mut read.extensions, Usage(read_key_usage(der, value)?))
+        } else if id == b"\x55\x1d\x25" {
+            list.push(mut read.extensions, ExtendedUsage(read_ext_key_usage(der, value)?))
+        } else if id == b"\x55\x1d\x11" {
+            list.push(mut read.extensions, AltNames(read_names(der, value)?))
+        } else if id == b"\x55\x1d\x0e" {
+            read.subject_key_id = Some(read_octets(der, value)?)
+            list.push(mut read.extensions, SubjectKeyId)
+        } else if id == b"\x55\x1d\x23" {
+            read.authority_key_id = read_authority_key_id(der, value)?
+            list.push(mut read.extensions, AuthorityKeyId)
+        } else if critical {
+            return Error(Unsupported)
+        }
+        list.push(mut seen, take id)
+    }
+    Ok(take read)
+}
+
+// The BIT STRING of a signature, without its unused-bits octet.
+fn read_signature(der: Bytes, span: Span, alg: Signature) -> Result[Bytes, ParseError] {
+    if span.end - span.start < 2 || der[span.start] != 0u8 {
+        return Error(Malformed)
+    }
+    let sig = list.slice(der, span.start + 1, span.end)
+    if let PureEd25519 = alg {
+        if list.len(sig) != 64 {
+            return Error(Malformed)
+        }
+    }
+    Ok(clone(sig))
+}
+
+/// Reads one DER X.509 certificate with a P-256 or Ed25519 key, signed with ECDSA P-256
+/// SHA-256 or Ed25519. It checks the framing as DER, the version, a positive serial of at
+/// most 20 octets, matching inner and outer signature algorithms, the time forms of
+/// RFC 5280 section 4.1.2.5, extensions only in version 3 and no trailing bytes. It does
+/// not check the signature; see verify_certificate.
+pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
+    let end = list.len(der)
+    let mut at = 0u64
+    let Some(outer) = element(der, mut at, end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != end {
+        return Error(Malformed)
+    }
+    at = outer.start
+    let tbs_from = at
+    let Some(tbs) = element(der, mut at, outer.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let tbs_bytes = clone(list.slice(der, tbs_from, at))
+    let Some(outer_alg) = element(der, mut at, outer.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let Some(bits) = element(der, mut at, outer.end, 0x03) else {
+        return Error(Malformed)
+    }
+    if at != outer.end {
+        return Error(Malformed)
+    }
+    let mut k = tbs.start
+    let mut v3 = false
+    if tag_at(der, k, tbs.end) == Some(0xa0u8) {
+        let Some(version) = element(der, mut k, tbs.end, 0xa0) else {
+            return Error(Malformed)
+        }
+        let number = body(der, version)
+        // v1 is the DEFAULT and so absent in DER; v2 has no extensions to carry.
+        if number != b"\x02\x01\x02" {
+            return Error(Malformed)
+        }
+        v3 = true
+    }
+    let Some(serial_span) = element(der, mut k, tbs.end, 0x02) else {
+        return Error(Malformed)
+    }
+    let Some(serial) = read_unsigned(der, serial_span) else {
+        return Error(Malformed)
+    }
+    if serial_span.end - serial_span.start > 20 || list.len(serial) == 1 && serial[0] == 0u8 {
+        return Error(Malformed)
+    }
+    let Some(inner_alg) = element(der, mut k, tbs.end, 0x30) else {
+        return Error(Malformed)
+    }
+    if body(der, inner_alg) != body(der, outer_alg) {
+        return Error(Malformed)
+    }
+    let alg = read_algorithm(der, inner_alg)?
+    let issuer_from = k
+    let Some(issuer) = element(der, mut k, tbs.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let issuer_bytes = clone(list.slice(der, issuer_from, k))
+    let _ = read_name(der, issuer)?
+    let Some(validity) = element(der, mut k, tbs.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let mut w = validity.start
+    let Some(not_before) = instant(der, mut w, validity.end) else {
+        return Error(Malformed)
+    }
+    let Some(not_after) = instant(der, mut w, validity.end) else {
+        return Error(Malformed)
+    }
+    if w != validity.end {
+        return Error(Malformed)
+    }
+    let subject_from = k
+    let Some(subject) = element(der, mut k, tbs.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let subject_bytes = clone(list.slice(der, subject_from, k))
+    let subject_attrs = read_name(der, subject)?
+    let Some(spki) = element(der, mut k, tbs.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let public = read_key(der, spki)?
+    let tag = tag_at(der, k, tbs.end)
+    if tag == Some(0x81u8) || tag == Some(0x82u8) {
+        return Error(Unsupported)
+    }
+    let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
+    if tag == Some(0xa3u8) {
+        if !v3 {
+            return Error(Malformed)
+        }
+        let Some(wrapper) = element(der, mut k, tbs.end, 0xa3) else {
+            return Error(Malformed)
+        }
+        let mut e = wrapper.start
+        let Some(sequence) = element(der, mut e, wrapper.end, 0x30) else {
+            return Error(Malformed)
+        }
+        if e != wrapper.end {
+            return Error(Malformed)
+        }
+        read = read_extensions(der, sequence)?
+    }
+    if k != tbs.end {
+        return Error(Malformed)
+    }
+    let signature = read_signature(der, bits, alg)?
+    let Read(
+        extensions: take extensions,
+        subject_key_id: take subject_key_id,
+        authority_key_id: take authority_key_id,
+    ) = take read
+    Ok(ParsedCertificate(
+        tbs: take tbs_bytes,
+        serial: clone(serial),
+        signature_algorithm: alg,
+        issuer: take issuer_bytes,
+        subject: take subject_bytes,
+        subject_attrs: take subject_attrs,
+        not_before: not_before,
+        not_after: not_after,
+        public: take public,
+        extensions: take extensions,
+        subject_key_id: take subject_key_id,
+        authority_key_id: take authority_key_id,
+        signature: take signature,
+    ))
+}
+
+fn verify(alg: Signature, key: Key, message: Bytes, signature: Bytes) -> bool {
+    match key {
+        P256Key(point) => {
+            if let EcdsaP256Sha256 = alg {
+                p256.verify_der(point, message, signature)
+            } else {
+                false
+            }
+        },
+        Ed25519Key(bits) => {
+            if let PureEd25519 = alg {
+                ed25519.verify(bits, message, signature)
+            } else {
+                false
+            }
+        },
+    }
+}
+
+/// Whether by's key signed cert. It checks only the signature, not names, validity or
+/// constraints; use `std.x509_key.verify_chain` for a path.
+pub fn verify_certificate(cert: ParsedCertificate, by: Key) -> bool {
+    verify(cert.signature_algorithm, by, cert.tbs, cert.signature)
+}
+
+// The extensions of an attribute SET holding one Extensions value.
+fn read_requested(der: Bytes, span: Span) -> Result[Read, ParseError] {
+    let mut at = span.start
+    let Some(set) = element(der, mut at, span.end, 0x31) else {
+        return Error(Malformed)
+    }
+    if at != span.end {
+        return Error(Malformed)
+    }
+    at = set.start
+    let Some(sequence) = element(der, mut at, set.end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != set.end {
+        return Error(Malformed)
+    }
+    read_extensions(der, sequence)
+}
+
+/// Reads one DER PKCS #10 certification request (RFC 2986) with a P-256 or Ed25519 key and
+/// checks its self-signature. Attributes other than extensionRequest are skipped. Fails:
+/// Malformed, Unsupported as parse_certificate, BadSignature for a signature that does not
+/// verify under the request's own key.
+pub fn parse_request(der: Bytes) -> Result[ParsedRequest, ParseError] {
+    let end = list.len(der)
+    let mut at = 0u64
+    let Some(outer) = element(der, mut at, end, 0x30) else {
+        return Error(Malformed)
+    }
+    if at != end {
+        return Error(Malformed)
+    }
+    at = outer.start
+    let info_from = at
+    let Some(info) = element(der, mut at, outer.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let info_bytes = clone(list.slice(der, info_from, at))
+    let Some(alg_span) = element(der, mut at, outer.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let Some(bits) = element(der, mut at, outer.end, 0x03) else {
+        return Error(Malformed)
+    }
+    if at != outer.end {
+        return Error(Malformed)
+    }
+    let alg = read_algorithm(der, alg_span)?
+    let mut k = info.start
+    let Some(version) = element(der, mut k, info.end, 0x02) else {
+        return Error(Malformed)
+    }
+    if body(der, version) != b"\x00" {
+        return Error(Malformed)
+    }
+    let subject_from = k
+    let Some(subject) = element(der, mut k, info.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let subject_bytes = clone(list.slice(der, subject_from, k))
+    let subject_attrs = read_name(der, subject)?
+    let Some(spki) = element(der, mut k, info.end, 0x30) else {
+        return Error(Malformed)
+    }
+    let public = read_key(der, spki)?
+    let Some(attributes) = element(der, mut k, info.end, 0xa0) else {
+        return Error(Malformed)
+    }
+    if k != info.end {
+        return Error(Malformed)
+    }
+    let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
+    let mut found = false
+    let mut a = attributes.start
+    while a < attributes.end {
+        let Some(attribute) = element(der, mut a, attributes.end, 0x30) else {
+            return Error(Malformed)
+        }
+        let mut inner = attribute.start
+        let Some(oid) = element(der, mut inner, attribute.end, 0x06) else {
+            return Error(Malformed)
+        }
+        let values = Span(start: inner, end: attribute.end)
+        if body(der, oid) == b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x0e" {
+            if found {
+                return Error(Malformed)
+            }
+            found = true
+            read = read_requested(der, values)?
+        } else {
+            let Some(_) = element(der, mut inner, attribute.end, 0x31) else {
+                return Error(Malformed)
+            }
+            if inner != attribute.end {
+                return Error(Malformed)
+            }
+        }
+    }
+    let signature = read_signature(der, bits, alg)?
+    if !verify(alg, public, info_bytes, signature) {
+        return Error(BadSignature)
+    }
+    let Read(extensions: take extensions, ..) = take read
+    Ok(ParsedRequest(
+        info: take info_bytes,
+        subject: take subject_bytes,
+        subject_attrs: take subject_attrs,
+        public: take public,
+        extensions: take extensions,
+        signature_algorithm: alg,
+        signature: take signature,
+    ))
+}

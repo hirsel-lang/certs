@@ -1,0 +1,696 @@
+// Laws for hirsel.ai/pki. Every expected byte string comes from outside this package: the
+// OpenSSL and Python cryptography reference vectors of Hirsel's std x509_build laws (whose
+// signatures are an independent RFC 6979 calculation), or DER written out by hand from
+// RFC 5280, X.690 and RFC 8410. Chains are judged by std.x509_key.verify_chain, a verifier
+// that shares no code with this package.
+
+fn hex(text: Bytes) -> Bytes {
+    let mut out: Bytes = list.new()
+    assert(std.hex.decode(mut out, text))
+    take out
+}
+
+fn holds(haystack: Bytes, needle: Bytes) -> bool {
+    let n = list.len(needle)
+    let h = list.len(haystack)
+    if n > h {
+        return false
+    }
+    for i in 0 .. h - n + 1 {
+        if list.slice(haystack, i, i + n) == needle {
+            return true
+        }
+    }
+    false
+}
+
+fn refused_request(got: Result[pki.ParsedRequest, pki.ParseError], want: pki.ParseError) -> bool {
+    match got {
+        Ok(_) => false,
+        Error(e) => e == want,
+    }
+}
+
+fn refused_certificate(
+    got: Result[pki.ParsedCertificate, pki.ParseError],
+    want: pki.ParseError,
+) -> bool {
+    match got {
+        Ok(_) => false,
+        Error(e) => e == want,
+    }
+}
+
+fn exts(take e: List[pki.Extension]) -> List[pki.Extension] {
+    take e
+}
+
+fn attrs(take a: List[pki.Attr]) -> List[pki.Attr] {
+    take a
+}
+
+fn general(take g: List[pki.GeneralName]) -> List[pki.GeneralName] {
+    take g
+}
+
+fn cases(take p: List[pki.Params]) -> List[pki.Params] {
+    take p
+}
+
+fn name_lists(take n: List[List[pki.Attr]]) -> List[List[pki.Attr]] {
+    take n
+}
+
+fn at(secs: i64) -> std.time.Timestamp {
+    option.unwrap(std.time.from_unix(secs, 0))
+}
+
+// 2024-01-01T00:00:00Z, 2049-12-31T23:59:59Z, 2050-01-01T00:00:00Z.
+const JAN_2024: i64 = 1704067200
+
+const LAST_UTC: i64 = 2524607999
+
+const FIRST_GENERALIZED: i64 = 2524608000
+
+// The P-256 key of the std x509_build reference vectors (RFC 6979 A.2.5's private key).
+fn reference_key() -> (Secret[Bytes], Random, Bytes) {
+    let r = provide
+        .random_tape(hex(b"c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721"))
+    let mut point: Bytes = list.with_capacity(65)
+    let key = result.unwrap(secret.sign_key(P256, r, "sign(p256)", mut point))
+    (take key, r, take point)
+}
+
+fn p256_key(r: Random) -> (Secret[Bytes], pki.Key) {
+    let mut point: Bytes = list.with_capacity(65)
+    let key = result.unwrap(secret.sign_key(P256, r, "sign(p256)", mut point))
+    (take key, P256Key(take point))
+}
+
+fn ed_key(r: Random) -> (Secret[Bytes], pki.Key) {
+    let mut bits: Bytes = list.with_capacity(32)
+    let key = result.unwrap(secret.sign_key(Ed25519, r, "sign(ed25519)", mut bits))
+    (take key, Ed25519Key(take bits))
+}
+
+fn params(serial: Bytes, subject: List[pki.Attr], extensions: List[pki.Extension]) -> pki.Params {
+    pki.Params(
+        serial: clone(serial),
+        subject: clone(subject),
+        not_before: at(JAN_2024),
+        not_after: at(FIRST_GENERALIZED),
+        extensions: clone(extensions),
+    )
+}
+
+/// OpenSSL built this TBSCertificate: serial 128 (DER 02 02 00 80, the sign octet a
+/// high bit needs), CN media.test, notBefore 2024-01-01 as UTCTime and notAfter
+/// 2050-01-01 as GeneralizedTime. The signature is the independent RFC 6979 value.
+@test
+fn self_signed_matches_openssl_reference() -> Result[(), ()] {
+    let (key, r, point) = reference_key()
+    let p = params(b"\x80", [CommonName("media.test")], [])
+    let mut der: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut der, p, key, P256Key(point), r))
+    if der
+        != hex(
+            b"308201193081c0a00302010202020080300a06082a8648ce3d04030230153113301106035504030c0a6d656469612e746573743020170d3234303130313030303030305a180f32303530303130313030303030305a30153113301106035504030c0a6d656469612e746573743059301306072a8648ce3d020106082a8648ce3d0301070342000460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299300a06082a8648ce3d0403020348003045022100f72fb4433f407738ac2b0f87316c79f22ee01f1fe9e3813a4622f719fac9631a022017955fdebbac90995e828b63e42b7725a406dec11f3091cff5cabdfa5f585f92",
+        ) {
+        fail("the self-signed certificate differs from the OpenSSL reference")
+    }
+    Ok(())
+}
+
+/// Python cryptography built this CertificationRequestInfo: an empty subject and one
+/// extensionRequest holding a subjectAltName of two DNS names; `openssl req -verify`
+/// reads the request. The parser returns the names and accepts the signature.
+@test
+fn request_matches_python_reference() -> Result[(), ()] {
+    let (key, r, point) = reference_key()
+    let names = exts([AltNames([DnsName("a.example.test"), DnsName("*.example.test")])])
+    let mut der: Bytes = list.new()
+    result.unwrap(pki.signed_request(mut der, [], names, key, P256Key(clone(point)), r))
+    if der
+        != hex(
+            b"3081f730819e02010030003059301306072a8648ce3d020106082a8648ce3d0301070342000460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299a03c303a06092a864886f70d01090e312d302b30290603551d1104223020820e612e6578616d706c652e74657374820e2a2e6578616d706c652e74657374300a06082a8648ce3d0403020348003045022100ffcab0e5b1016e24ace67a2c3e9d3e1a72b4d377ba6dc9f0477c811dfacb576602201ba3f519677d4789b3340f06e7d3d6f35154bc3dd82e1f61b3bc320344f90587",
+        ) {
+        fail("the request differs from the Python cryptography reference")
+    }
+    let parsed = result.unwrap(pki.parse_request(der))
+    if parsed.extensions != names
+        || parsed.public != P256Key(point)
+        || parsed.subject != b"\x30\x00" {
+        fail("the parsed request lost its names, key or empty subject")
+    }
+    Ok(())
+}
+
+/// RFC 5280 section 4.1.2.5: 2049-12-31T23:59:59Z is the last UTCTime and
+/// 2050-01-01T00:00:00Z the first GeneralizedTime; 1949-12-31T23:59:59Z precedes the
+/// UTCTime range. The parser refuses a GeneralizedTime inside 1950 to 2049.
+@test
+fn validity_switches_time_form_at_2050() -> Result[(), ()] {
+    let r = provide.random(5280)
+    let (key, public) = ed_key(r)
+    let mut p = params(b"\x01", [CommonName("time law")], [])
+    p.not_before = at(-631152001)
+    p.not_after = at(LAST_UTC)
+    let mut early: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut early, p, key, public, r))
+    if !holds(early, b"\x30\x20\x18\x0f19491231235959Z\x17\x0d491231235959Z") {
+        fail("1949 is not a GeneralizedTime or 2049 is not a UTCTime")
+    }
+    p.not_before = at(LAST_UTC)
+    p.not_after = at(FIRST_GENERALIZED)
+    let mut late: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut late, p, key, public, r))
+    if !holds(late, b"\x30\x20\x17\x0d491231235959Z\x18\x0f20500101000000Z") {
+        fail("2050-01-01 is not the first GeneralizedTime")
+    }
+    let parsed = result.unwrap(pki.parse_certificate(late))
+    if parsed.not_before != LAST_UTC || parsed.not_after != FIRST_GENERALIZED {
+        fail("the validity window did not read back")
+    }
+    // Rewrite the year 2050 to 2049 in place: same length, now a GeneralizedTime that
+    // RFC 5280 says must have been a UTCTime.
+    let mut forged = clone(late)
+    let n = list.len(forged)
+    for i in 0 .. n - 4 {
+        if list.slice(forged, i, i + 4) == b"2050" {
+            forged[i + 3] = b'9'
+            forged[i + 2] = b'4'
+            break
+        }
+    }
+    if !refused_certificate(pki.parse_certificate(forged), Malformed) {
+        fail("a GeneralizedTime in 2049 was accepted")
+    }
+    Ok(())
+}
+
+/// DER INTEGER serials (X.690 section 8.3, RFC 5280 section 4.1.2.2): leading zero
+/// octets are dropped, a set high bit gains a 0x00 sign octet, zero and anything over
+/// 20 encoded octets are refused, and a refusal leaves out alone.
+@test
+fn serial_is_positive_minimal_and_bounded() -> Result[(), ()] {
+    let r = provide.random(4122)
+    let (key, public) = ed_key(r)
+    let mut padded: Bytes = list.new()
+    result
+        .unwrap(pki.self_signed(
+        mut padded,
+        params(b"\x00\x00\x7f", [CommonName("s")], []),
+        key,
+        public,
+        r,
+    ))
+    if !holds(padded, b"\xa0\x03\x02\x01\x02\x02\x01\x7f\x30") {
+        fail("leading zero octets were kept")
+    }
+    let mut twenty: Bytes = list.with_capacity(20)
+    list.push(mut twenty, 0x7fu8)
+    for _ in 0 .. 19u64 {
+        list.push(mut twenty, 0xffu8)
+    }
+    let mut wide: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut wide, params(twenty, [CommonName("s")], []), key, public, r))
+    if result.unwrap(pki.parse_certificate(wide)).serial != twenty {
+        fail("a 20-octet serial did not read back")
+    }
+    twenty[0] = 0x80u8
+    let mut out: Bytes = list.new()
+    list.push(mut out, 7u8)
+    if result
+        .is_ok(pki.self_signed(
+        mut out,
+        params(b"\x00\x00", [CommonName("s")], []),
+        key,
+        public,
+        r,
+    )) {
+        fail("a zero serial was accepted")
+    }
+    if result
+        .is_ok(pki.self_signed(mut out, params(twenty, [CommonName("s")], []), key, public, r)) {
+        fail("a 21-octet serial was accepted")
+    }
+    if out != b"\x07" {
+        fail("a refused build wrote to out")
+    }
+    Ok(())
+}
+
+/// GeneralNames (RFC 5280 section 4.2.1.6) as hand-encoded DER: dNSName [2], iPAddress [7]
+/// with 4 or 16 octets, uniformResourceIdentifier [6] and rfc822Name [1]. With an empty
+/// subject the subjectAltName is critical (section 4.2.1.6), and only an issued
+/// certificate can have one, since a self-signed one would carry an empty issuer
+/// (section 4.1.2.4). The parser returns the same list.
+@test
+fn alt_names_encode_each_form_and_turn_critical_without_subject() -> Result[(), ()] {
+    let r = provide.random(6125)
+    let (key, public) = ed_key(r)
+    let names = general([
+        DnsName("svc.example.test"),
+        IpAddress(V4(192, 0, 2, 1)),
+        IpAddress(V6(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)),
+        Uri("spiffe://example.test/svc"),
+        Email("ops@example.test"),
+    ])
+    let extensions = exts([AltNames(names)])
+    let mut own: Bytes = list.new()
+    if result.is_ok(pki.self_signed(mut own, params(b"\x02", [], extensions), key, public, r)) {
+        fail("a self-signed certificate with an empty issuer was built")
+    }
+    let (ca_key, ca_public) = ed_key(r)
+    let issuer = pki.Issuer(
+        authority: result.unwrap(pki.authority([CommonName("Names CA")], ca_public)),
+        key: ca_key,
+    )
+    let mut der: Bytes = list.new()
+    result.unwrap(pki.issue(mut der, params(b"\x02", [], extensions), public, issuer, r))
+    if !holds(der, b"\x06\x03\x55\x1d\x11\x01\x01\xff")
+        || !holds(
+            der,
+            b"\x82\x10svc.example.test\x87\x04\xc0\x00\x02\x01\x87\x10\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x86\x19spiffe://example.test/svc\x81\x10ops@example.test",
+        ) {
+        fail("the subjectAltName is not the hand-encoded DER or is not critical")
+    }
+    let parsed = result.unwrap(pki.parse_certificate(der))
+    if parsed.extensions != extensions
+        || parsed.subject != b"\x30\x00"
+        || !pki.verify_certificate(parsed, ca_public) {
+        fail("the names did not read back")
+    }
+    let mut named: Bytes = list.new()
+    result
+        .unwrap(pki.self_signed(
+        mut named,
+        params(b"\x02", [CommonName("svc")], extensions),
+        key,
+        public,
+        r,
+    ))
+    if holds(named, b"\x06\x03\x55\x1d\x11\x01\x01\xff")
+        || !holds(named, b"\x06\x03\x55\x1d\x11\x04") {
+        fail("a subjectAltName beside a subject is critical")
+    }
+    Ok(())
+}
+
+/// keyUsage is a named BIT STRING whose trailing zero bits DER drops (X.690 section
+/// 11.2.2): digitalSignature is 03 02 07 80, keyCertSign with cRLSign 03 02 01 06 and
+/// digitalSignature with decipherOnly 03 03 07 80 80. basicConstraints with cA and a
+/// pathLenConstraint of 0 is 30 06 01 01 ff 02 01 00, and both are critical. extKeyUsage
+/// lists id-kp OIDs.
+@test
+fn usages_and_constraints_are_hand_encoded_der() -> Result[(), ()] {
+    let r = provide.random(2459)
+    let (key, public) = ed_key(r)
+    let ca = exts([
+        Constraints(Ca(Some(0))),
+        Usage([KeyCertSign, CrlSign]),
+        ExtendedUsage([ServerAuth, ClientAuth, CodeSigning, TimeStamping]),
+    ])
+    let mut der: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut der, params(b"\x03", [CommonName("ca")], ca), key, public, r))
+    if !holds(
+        der,
+        b"\x30\x12\x06\x03\x55\x1d\x13\x01\x01\xff\x04\x08\x30\x06\x01\x01\xff\x02\x01\x00",
+    ) {
+        fail("basicConstraints with pathLen 0 is not 30 06 01 01 ff 02 01 00 under a critical flag")
+    }
+    if !holds(der, b"\x06\x03\x55\x1d\x0f\x01\x01\xff\x04\x04\x03\x02\x01\x06") {
+        fail("keyCertSign and cRLSign are not 03 02 01 06")
+    }
+    if !holds(
+        der,
+        b"\x30\x28\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x02\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x03\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x08",
+    ) {
+        fail("extKeyUsage is not the four id-kp OIDs in order")
+    }
+    if result.unwrap(pki.parse_certificate(der)).extensions != ca {
+        fail("the CA extensions did not read back")
+    }
+    let leaf = exts([Constraints(EndEntity), Usage([DigitalSignature, DecipherOnly])])
+    let mut end_entity: Bytes = list.new()
+    result
+        .unwrap(pki.self_signed(
+        mut end_entity,
+        params(b"\x04", [CommonName("leaf")], leaf),
+        key,
+        public,
+        r,
+    ))
+    if !holds(end_entity, b"\x04\x02\x30\x00")
+        || !holds(end_entity, b"\x04\x05\x03\x03\x07\x80\x80") {
+        fail(
+            "an end entity is not 30 00 or digitalSignature with decipherOnly is not 03 03 07 80 80",
+        )
+    }
+    if result.unwrap(pki.parse_certificate(end_entity)).extensions != leaf {
+        fail("the end-entity extensions did not read back")
+    }
+    Ok(())
+}
+
+/// The distinguished name (RFC 5280 section 4.1.2.4 and appendix A): countryName as a
+/// PrintableString, the others as UTF8Strings, one attribute per RDN in caller order.
+@test
+fn names_encode_every_attribute_in_order() -> Result[(), ()] {
+    let every = attrs([
+        Country("NL"),
+        State("Noord-Holland"),
+        Locality("Amsterdam"),
+        Organization("Example"),
+        OrgUnit("Ops"),
+        CommonName("Root"),
+    ])
+    let encoded = result.unwrap(pki.name(every))
+    let expected =
+        b"\x30\x68\x31\x0b\x30\x09\x06\x03\x55\x04\x06\x13\x02NL\x31\x16\x30\x14\x06\x03\x55\x04\x08\x0c\x0dNoord-Holland\x31\x12\x30\x10\x06\x03\x55\x04\x07\x0c\x09Amsterdam\x31\x10\x30\x0e\x06\x03\x55\x04\x0a\x0c\x07Example\x31\x0c\x30\x0a\x06\x03\x55\x04\x0b\x0c\x03Ops\x31\x0d\x30\x0b\x06\x03\x55\x04\x03\x0c\x04Root"
+    if encoded != expected {
+        fail("the Name is not the hand-encoded DER")
+    }
+    let bad_names = name_lists([[Country("nl")], [Country("NLD")], [CommonName("")]])
+    for bad in bad_names {
+        if result.is_ok(pki.name(bad)) {
+            fail("a lowercase or three-letter country or an empty name was accepted")
+        }
+    }
+    Ok(())
+}
+
+type Chain {
+    root: Bytes,
+    intermediate: Bytes,
+    leaf: Bytes,
+    intermediate_issuer: pki.Issuer
+}
+
+// An Ed25519 root, a P-256 intermediate limited to path length 0 and a P-256 server and
+// client leaf, valid 2024 to 2050.
+fn chain(r: Random, leaf_usage: List[pki.ExtKeyUsage]) -> Chain {
+    let (root_key, root_public) = ed_key(r)
+    let root_subject = attrs([Country("NL"), Organization("Example"), CommonName("Example Root")])
+    let root_params = params(
+        b"\x01",
+        root_subject,
+        [Constraints(Ca(None)), Usage([KeyCertSign, CrlSign]), SubjectKeyId],
+    )
+    let mut root: Bytes = list.new()
+    result.unwrap(pki.self_signed(mut root, root_params, root_key, root_public, r))
+    let root_issuer = pki.Issuer(
+        authority: result.unwrap(pki.authority(root_subject, root_public)),
+        key: root_key,
+    )
+    let (mid_key, mid_public) = p256_key(r)
+    let mid_subject = attrs([Organization("Example"), CommonName("Example Issuing CA")])
+    let mid_params = params(
+        b"\x02",
+        mid_subject,
+        [Constraints(Ca(Some(0))), Usage([KeyCertSign, CrlSign]), SubjectKeyId, AuthorityKeyId],
+    )
+    let mut intermediate: Bytes = list.new()
+    result.unwrap(pki.issue(mut intermediate, mid_params, mid_public, root_issuer, r))
+    let mid_issuer = pki.Issuer(
+        authority: pki.authority_of(result.unwrap(pki.parse_certificate(intermediate))),
+        key: mid_key,
+    )
+    let (_, leaf_public) = p256_key(r)
+    let leaf_params = params(
+        b"\x00\x80\x00",
+        [CommonName("svc.example.test")],
+        [
+            Constraints(EndEntity),
+            Usage([DigitalSignature]),
+            ExtendedUsage(clone(leaf_usage)),
+            AltNames([DnsName("svc.example.test"), IpAddress(V4(192, 0, 2, 7))]),
+            SubjectKeyId,
+            AuthorityKeyId,
+        ],
+    )
+    let mut leaf: Bytes = list.new()
+    result.unwrap(pki.issue(mut leaf, leaf_params, leaf_public, mid_issuer, r))
+    Chain(
+        root: take root,
+        intermediate: take intermediate,
+        leaf: take leaf,
+        intermediate_issuer: take mid_issuer,
+    )
+}
+
+// 2030-01-01T00:00:00Z in Unix milliseconds.
+const NOW_MS: u64 = 1893456000000
+
+/// std.x509_key.verify_chain accepts root, intermediate and leaf for the leaf's DNS name
+/// and IP, refuses another name and a client purpose the leaf lacks, and accepts a
+/// client-auth leaf for ClientAuth. The parsed links carry matching key identifiers and
+/// verify under their issuers' keys only.
+@test
+fn chain_verifies_under_an_independent_verifier() -> Result[(), ()] {
+    let r = provide.random(5280)
+    let c = chain(r, [ServerAuth])
+    let roots = result.unwrap(std.x509_key.anchors_from_der([clone(c.root)]))
+    let path: List[Bytes] = [clone(c.leaf), clone(c.intermediate)]
+    if result
+        .is_err(std.x509_key.verify_chain(path, roots, ServerName("svc.example.test"), NOW_MS)) {
+        fail("the verifier refused the chain for its DNS name")
+    }
+    if result.is_err(std.x509_key.verify_chain(path, roots, ServerName("192.0.2.7"), NOW_MS)) {
+        fail("the verifier refused the chain for its IP address")
+    }
+    if result
+        .is_ok(std.x509_key.verify_chain(path, roots, ServerName("other.example.test"), NOW_MS)) {
+        fail("the verifier accepted a name the leaf does not carry")
+    }
+    let client: std.x509_key.ChainPurpose = ClientAuth
+    if result.is_ok(std.x509_key.verify_chain(path, roots, client, NOW_MS)) {
+        fail("a server-only leaf passed as a client")
+    }
+    let both = chain(provide.random(5281), [ServerAuth, ClientAuth])
+    let both_roots = result.unwrap(std.x509_key.anchors_from_der([clone(both.root)]))
+    let client_again: std.x509_key.ChainPurpose = ClientAuth
+    if result
+        .is_err(std.x509_key.verify_chain(
+        [clone(both.leaf), clone(both.intermediate)],
+        both_roots,
+        client_again,
+        NOW_MS,
+    )) {
+        fail("a client-auth leaf was refused as a client")
+    }
+    let root = result.unwrap(pki.parse_certificate(c.root))
+    let mid = result.unwrap(pki.parse_certificate(c.intermediate))
+    let leaf = result.unwrap(pki.parse_certificate(c.leaf))
+    if mid.issuer != root.subject
+        || leaf.issuer != mid.subject
+        || mid.authority_key_id != root.subject_key_id
+        || leaf.authority_key_id != mid.subject_key_id
+        || root.authority_key_id != None {
+        fail("issuer names or key identifiers do not link the chain")
+    }
+    if !pki.verify_certificate(mid, root.public)
+        || !pki.verify_certificate(leaf, mid.public)
+        || pki.verify_certificate(leaf, root.public)
+        || leaf.serial != b"\x80\x00" {
+        fail("a link does not verify under exactly its issuer, or the serial lost its padding")
+    }
+    Ok(())
+}
+
+/// A CA under an intermediate with pathLenConstraint 0 breaks the path: the verifier
+/// refuses the leaf below it (RFC 5280 section 4.2.1.9).
+@test
+fn path_length_zero_stops_a_further_ca() -> Result[(), ()] {
+    let r = provide.random(4219)
+    let c = chain(r, [ServerAuth])
+    let (sub_key, sub_public) = p256_key(r)
+    let sub_subject = attrs([CommonName("Too Deep CA")])
+    let mut sub: Bytes = list.new()
+    result
+        .unwrap(pki.issue(
+        mut sub,
+        params(
+            b"\x05",
+            sub_subject,
+            [Constraints(Ca(None)), Usage([KeyCertSign]), SubjectKeyId, AuthorityKeyId],
+        ),
+        sub_public,
+        c.intermediate_issuer,
+        r,
+    ))
+    let sub_issuer = pki.Issuer(
+        authority: result.unwrap(pki.authority(sub_subject, sub_public)),
+        key: sub_key,
+    )
+    let (_, leaf_public) = p256_key(r)
+    let mut leaf: Bytes = list.new()
+    result
+        .unwrap(pki.issue(
+        mut leaf,
+        params(
+            b"\x06",
+            [CommonName("deep")],
+            [AltNames([DnsName("deep.example.test")]), ExtendedUsage([ServerAuth])],
+        ),
+        leaf_public,
+        sub_issuer,
+        r,
+    ))
+    let roots = result.unwrap(std.x509_key.anchors_from_der([clone(c.root)]))
+    if result
+        .is_ok(std.x509_key.verify_chain(
+        [take leaf, take sub, clone(c.intermediate)],
+        roots,
+        ServerName("deep.example.test"),
+        NOW_MS,
+    )) {
+        fail("a CA below pathLenConstraint 0 was accepted")
+    }
+    Ok(())
+}
+
+/// A request with a full subject and an Ed25519 key reads back; PEM round-trips; a
+/// flipped signature or subject byte is BadSignature and a truncated request Malformed.
+@test
+fn request_round_trips_and_refuses_tampering() -> Result[(), ()] {
+    let r = provide.random(2986)
+    let (key, public) = ed_key(r)
+    let subject = attrs([
+        Country("NL"),
+        State("Utrecht"),
+        Locality("Utrecht"),
+        Organization("Example"),
+        OrgUnit("Edge"),
+        CommonName("edge"),
+    ])
+    let extensions = exts([
+        AltNames([DnsName("edge.example.test"), IpAddress(V6(0xfd00, 0, 0, 0, 0, 0, 0, 7))]),
+        ExtendedUsage([ClientAuth]),
+    ])
+    let mut der: Bytes = list.new()
+    result.unwrap(pki.signed_request(mut der, subject, extensions, key, public, r))
+    let parsed = result.unwrap(pki.parse_request(der))
+    if parsed.subject_attrs != subject
+        || parsed.extensions != extensions
+        || parsed.public != public {
+        fail("the request did not read back")
+    }
+    let mut pem: Bytes = list.new()
+    assert(pki.request_pem(mut pem, der))
+    if !holds(pem, b"-----BEGIN CERTIFICATE REQUEST-----\n")
+        || result.unwrap(pki.request_from_pem(pem)).info != parsed.info {
+        fail("the PEM request did not round-trip")
+    }
+    let n = list.len(der)
+    let mut bad_signature = clone(der)
+    bad_signature[n - 1] = bad_signature[n - 1] ^ 1u8
+    let mut bad_subject = clone(der)
+    for i in 0 .. n - 4 {
+        if list.slice(bad_subject, i, i + 4) == b"edge" {
+            bad_subject[i] = b'E'
+            break
+        }
+    }
+    if !refused_request(pki.parse_request(bad_signature), BadSignature)
+        || !refused_request(pki.parse_request(bad_subject), BadSignature)
+        || !refused_request(pki.parse_request(list.slice(der, 0, n - 1)), Malformed) {
+        fail("a tampered or truncated request was not refused")
+    }
+    Ok(())
+}
+
+/// A caller that signs elsewhere: the to-be-signed bytes, an Ed25519 signature made
+/// outside the builder and certificate() give the same DER issue() does (Ed25519 is
+/// deterministic). Another key's signature, or a key of another algorithm than the
+/// TBSCertificate names, is refused.
+@test
+fn external_signature_assembles_the_same_certificate() -> Result[(), ()] {
+    let r = provide.random(8410)
+    let (ca_key, ca_public) = ed_key(r)
+    let ca_subject = attrs([CommonName("External CA")])
+    let issuer = pki.Issuer(
+        authority: result.unwrap(pki.authority(ca_subject, ca_public)),
+        key: ca_key,
+    )
+    let (_, subject) = p256_key(r)
+    let p = params(
+        b"\x09",
+        [CommonName("ext")],
+        [AltNames([DnsName("ext.example.test")]), AuthorityKeyId],
+    )
+    let mut built: Bytes = list.new()
+    result.unwrap(pki.issue(mut built, p, subject, issuer, r))
+    let tbs = result.unwrap(pki.tbs_certificate(p, subject, issuer.authority))
+    let mut raw: Bytes = list.with_capacity(64)
+    let _ = result.unwrap(secret.sign(issuer.key, Ed25519, r, tbs, mut raw))
+    let mut assembled: Bytes = list.new()
+    result.unwrap(pki.certificate(mut assembled, tbs, ca_public, raw))
+    if assembled != built {
+        fail("the externally signed certificate differs from issue()")
+    }
+    let (other_key, other_public) = ed_key(r)
+    let mut forged: Bytes = list.with_capacity(64)
+    let _ = result.unwrap(secret.sign(other_key, Ed25519, r, tbs, mut forged))
+    let mut out: Bytes = list.new()
+    if result.is_ok(pki.certificate(mut out, tbs, ca_public, forged)) {
+        fail("another key's signature was accepted")
+    }
+    let _ = other_public
+    if result.is_ok(pki.certificate(mut out, tbs, subject, raw)) {
+        fail("a P-256 key was accepted for a TBSCertificate that names Ed25519")
+    }
+    if list.len(out) != 0 {
+        fail("a refused assembly wrote to out")
+    }
+    Ok(())
+}
+
+/// Builder refusals from RFC 5280: keyCertSign outside a CA (4.2.1.3), a repeated
+/// extension (4.2), an empty subject without subjectAltName (4.1.2.6), a CA with an empty
+/// subject, a reversed or fractional validity, a bad DNS name, URI or mailbox, and an
+/// empty keyUsage. None writes to out.
+@test
+fn builder_refuses_what_rfc_5280_forbids() -> Result[(), ()] {
+    let r = provide.random(5281)
+    let (key, public) = ed_key(r)
+    let cn = attrs([CommonName("refusal")])
+    let mut out: Bytes = list.new()
+    let refusals = cases([
+        params(b"\x01", cn, [Usage([KeyCertSign])]),
+        params(b"\x01", cn, [Constraints(EndEntity), Usage([KeyCertSign])]),
+        params(b"\x01", cn, [SubjectKeyId, SubjectKeyId]),
+        params(b"\x01", [], [Constraints(EndEntity)]),
+        params(b"\x01", [], [Constraints(Ca(None)), AltNames([DnsName("a.test")])]),
+        params(b"\x01", cn, [AltNames([DnsName("bad_label.test")])]),
+        params(b"\x01", cn, [AltNames([DnsName("a..test")])]),
+        params(b"\x01", cn, [AltNames([Uri("no scheme")])]),
+        params(b"\x01", cn, [AltNames([Email("two@@example.test")])]),
+        params(b"\x01", cn, [AltNames([])]),
+        params(b"\x01", cn, [Usage([])]),
+        params(b"\x01", cn, [Usage([DigitalSignature, DigitalSignature])]),
+    ])
+    for p in refusals {
+        if result.is_ok(pki.self_signed(mut out, p, key, public, r)) {
+            fail("a certificate RFC 5280 forbids was built")
+        }
+    }
+    let mut reversed = params(b"\x01", cn, [])
+    reversed.not_before = at(FIRST_GENERALIZED)
+    reversed.not_after = at(JAN_2024)
+    let mut fractional = params(b"\x01", cn, [])
+    fractional.not_before = option.unwrap(std.time.from_unix(JAN_2024, 1))
+    let windows = cases([take reversed, take fractional])
+    for p in windows {
+        if result.is_ok(pki.self_signed(mut out, p, key, public, r)) {
+            fail("a reversed or fractional validity was accepted")
+        }
+    }
+    if result.is_ok(pki.tbs_request(cn, public, [AuthorityKeyId])) {
+        fail("a request named an authority key")
+    }
+    if list.len(out) != 0 {
+        fail("a refused build wrote to out")
+    }
+    Ok(())
+}
