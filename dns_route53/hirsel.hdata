@@ -12,7 +12,7 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/aws_sigv4",
                 major: 1,
-                root: "sha256:4e79542b4c45da24971c688e4890801366a44d995a2105aec1bcfbdbf49a6e91",
+                root: "sha256:8d73dc17e3960daa161782080e92dcfec28ae64ee912c328b5818ea433734118",
                 locator: Store,
                 authority: [],
             ),

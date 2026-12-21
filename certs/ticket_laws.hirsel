@@ -3,7 +3,7 @@
 // a host-granted `wrap`-only edge KEK, ordered newest first (active primary + retiring
 // secondary), pruned after 24 hours, and opened strictly with `tls_ticket` use into
 // `tls.TicketKey` handles ready for `tls.accept_with_tickets`.
-fn ticket_law_psk(r: Random) -> Secret {
+fn ticket_law_psk(r: Random) -> Secret[Bytes] {
     let peer =
         b"\xc9\x82\x88\x76\x11\x20\x95\xfe\x66\x76\x2b\xdb\xf7\xc6\x72\xe1\x56\xd6\xcc\x25\x3b\x83\x3d\xf1\xdd\x69\xb1\xb0\x4e\x75\x1f\x0f"
     let mut public: Bytes = list.with_capacity(32u64)
@@ -15,7 +15,12 @@ fn ticket_law_psk(r: Random) -> Secret {
     result.unwrap(tls.ticket_psk(master, b"ticket-law"))
 }
 
-fn verify_ticket_roundtrip(key: Secret, psk: Secret, scope: Bytes, meta: Bytes) -> Bytes {
+fn verify_ticket_roundtrip(
+    key: Secret[Bytes],
+    psk: Secret[Bytes],
+    scope: Bytes,
+    meta: Bytes,
+) -> Bytes {
     let mut sealed: Bytes = list.with_capacity(256u64)
     let _ = result.unwrap(secret.ticket_seal(key, psk, scope, meta, mut sealed))
     let mut opened_meta: Bytes = list.with_capacity(64u64)
@@ -57,8 +62,8 @@ fn ticket_rotation_keeps_only_live_generations(
     d: Dir,
     r: Random,
     tasks: Tasks,
-    kek: Secret,
-    broad: Secret,
+    kek: Secret[Bytes],
+    broad: Secret[Bytes],
 ) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let (c, take wall) = provide.clock(0u64, epoch)
@@ -196,7 +201,7 @@ fn read_edge_delivers_live_tickets_and_refuses_bad_rows(
     d: Dir,
     r: Random,
     tasks: Tasks,
-    kek: Secret,
+    kek: Secret[Bytes],
 ) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let hour = 3600000u64
@@ -404,7 +409,7 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-    kek: Secret,
+    kek: Secret[Bytes],
 ) -> Result[(), ()] waits {
     let epoch = 1767225600000u64
     let hour = 3600000u64

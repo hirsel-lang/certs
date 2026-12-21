@@ -15,3 +15,8 @@ either. The pki laws reuse the OpenSSL and Python `cryptography` reference vecto
 the std `x509_build` laws of [Hirsel](https://github.com/hirsel-lang/hirsel) (MIT).
 
 The Public Suffix List data is distributed under the license in [certs/LICENSE-PSL](certs/LICENSE-PSL).
+
+RFC 8555 §7.4 covers order finalization. The law `rfc8555_finalize_recovery_traces` replays 18 terminal traces against a scripted CA.
+The model in `acme/proofs/Finalize.tla` emits the expected traces with TLC 1.7.4
+(tla2tools.jar SHA-256 `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`).
+From `acme/proofs` run `java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 Finalize`.

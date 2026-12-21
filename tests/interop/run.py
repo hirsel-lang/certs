@@ -354,10 +354,11 @@ class Interop:
                f"Connect 127.0.0.1/32 {CHALL_PORT}-{CHALL_PORT};"
                f"Listen 127.0.0.1/32 {ALPN_PORT}-{ALPN_PORT};"
                f"Tls 127.0.0.1 {ACME_PORT}-{ACME_PORT} Roots=sha256:{digest}")
-        command = [self.opts.hirsel, "build", HERE, "--locked", "-o", self.work / "consumer",
+        command = [self.opts.hirsel, "build", HERE.relative_to(ROOT), "--frozen", "--package-store", "vendor",
+                   "-o", self.work.relative_to(ROOT) / "consumer",
                    "--grant", "Clock", "--grant", "Tasks", "--grant", "Random",
                    "--grant", "Stdout",
-                   "--grant", f"Secret:account=file:{self.tls / 'account.der'} sign(p256)",
+                   "--grant", f"Secret:account=file:{(self.tls / 'account.der').relative_to(self.work)} sign(p256)",
                    "--grant", net, "--dir", "in", "--dir", "out"]
         subprocess.run([str(c) for c in command], check=True, cwd=ROOT)
 
@@ -365,7 +366,7 @@ class Interop:
         args = [case, mode, name, challenge, DIRECTORY, str(CHALL_PORT), str(ALPN_PORT)]
         if prior:
             args.append(prior)
-        launch = [self.opts.hirsel, "launcher", "run", self.work / "consumer", "--", *args]
+        launch = [self.work / "consumer", *args]
         proc = subprocess.Popen([str(a) for a in launch], cwd=self.work, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         timer = threading.Timer(300, proc.kill)

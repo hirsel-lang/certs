@@ -70,7 +70,7 @@ fn kek_of(rights: List[runner.SecretRight]) -> List[certs.Kek] {
     take keks
 }
 
-fn dns_secret(rights: List[runner.SecretRight], number: u64) -> Option[Secret] {
+fn dns_secret(rights: List[runner.SecretRight], number: u64) -> Option[Secret[Bytes]] {
     for right in rights {
         if right.set == runner.EDGE_DNS_RIGHTS && right.number == number {
             return Some(secret.share(right.secret))

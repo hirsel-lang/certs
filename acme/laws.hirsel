@@ -1145,3 +1145,126 @@ fn advances_each_authorization_after_nonce_and_doubt() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn rfc8555_finalize_recovery_traces() -> Result[(), ()] {
+    let traces: List[
+        (Option[Loss], u64, bool, List[acme.NextStep]),
+    ] = [
+        (None, 0, false, [Finalize, ReadOrder, Download, Issued]),
+        (None, 0, true, [Finalize, ReadOrder, Dead]),
+        (None, 1, false, [Finalize, ReadOrder, ReadOrder, Download, Issued]),
+        (None, 1, true, [Finalize, ReadOrder, ReadOrder, Dead]),
+        (None, 2, false, [Finalize, ReadOrder, ReadOrder, ReadOrder, Download, Issued]),
+        (None, 2, true, [Finalize, ReadOrder, ReadOrder, ReadOrder, Dead]),
+        (Some(Reply), 0, false, [Finalize, GetNonce, ReadOrder, Download, Issued]),
+        (Some(Reply), 0, true, [Finalize, GetNonce, ReadOrder, Dead]),
+        (Some(Reply), 1, false, [Finalize, GetNonce, ReadOrder, ReadOrder, Download, Issued]),
+        (Some(Reply), 1, true, [Finalize, GetNonce, ReadOrder, ReadOrder, Dead]),
+        (
+            Some(Reply),
+            2,
+            false,
+            [Finalize, GetNonce, ReadOrder, ReadOrder, ReadOrder, Download, Issued],
+        ),
+        (Some(Reply), 2, true, [Finalize, GetNonce, ReadOrder, ReadOrder, ReadOrder, Dead]),
+        (
+            Some(Request),
+            0,
+            false,
+            [Finalize, GetNonce, ReadOrder, Finalize, ReadOrder, Download, Issued],
+        ),
+        (Some(Request), 0, true, [Finalize, GetNonce, ReadOrder, Finalize, ReadOrder, Dead]),
+        (
+            Some(Request),
+            1,
+            false,
+            [Finalize, GetNonce, ReadOrder, Finalize, ReadOrder, ReadOrder, Download, Issued],
+        ),
+        (
+            Some(Request),
+            1,
+            true,
+            [Finalize, GetNonce, ReadOrder, Finalize, ReadOrder, ReadOrder, Dead],
+        ),
+        (
+            Some(Request),
+            2,
+            false,
+            [
+                Finalize,
+                GetNonce,
+                ReadOrder,
+                Finalize,
+                ReadOrder,
+                ReadOrder,
+                ReadOrder,
+                Download,
+                Issued,
+            ],
+        ),
+        (
+            Some(Request),
+            2,
+            true,
+            [Finalize, GetNonce, ReadOrder, Finalize, ReadOrder, ReadOrder, ReadOrder, Dead],
+        ),
+    ]
+    for (loss, polls, reject, expected) in traces {
+        let mut c = ca()
+        c.processing = polls
+        c.reject_csr = reject
+        let r = provide.random(73 + polls)
+        let k = account_key()
+        let mut o = order(Http01, None)
+        for _ in 0u64 .. 12 {
+            if acme.at(o) == Finalize {
+                break
+            }
+            let answer = serve(mut c, result.unwrap(acme.request(o, k, r)))
+            let (take next, _) = result.unwrap(acme.step(take o, k, r, take answer))
+            o = take next
+        }
+        let mut dropped = false
+        for step in expected {
+            assert(acme.at(o) == step)
+            if step == Issued || step == Dead {
+                break
+            }
+            let req = result.unwrap(acme.request(o, k, r))
+            if !dropped {
+                if let Some(side) = loss {
+                    if side == Reply {
+                        let _ = serve(mut c, req)
+                    }
+                    let next = acme.doubt(take o)
+                    o = take next
+                    dropped = true
+                    continue
+                }
+            }
+            let (
+                take next,
+                take outcome,
+            ) = result.unwrap(acme.step(take o, k, r, serve(mut c, req)))
+            o = take next
+            match take outcome {
+                Issued(chain, _) => assert(!reject && chain == ca_chain()),
+                Failed(OrderInvalid(Some(p))) => assert(reject && p.kind == "badCSR"),
+                Send(..) => (),
+                _ => fail("unexpected order outcome"),
+            }
+        }
+        clean(c)
+        assert(c.finalizes == 1 && c.orders == 1 && c.marks == 1)
+        assert(
+            acme.at(o)
+                == if reject {
+                    acme.Dead
+                } else {
+                    acme.Issued
+                },
+        )
+    }
+    Ok(())
+}

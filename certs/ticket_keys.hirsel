@@ -45,7 +45,7 @@ pub fn mint_ticket(r: Random, kek: Kek) -> Result[WrappedTicket, Fault] {
 /// Wrap a fresh host-minted key before entering a Store transaction or recorded step.
 /// The mint must supply an opaque 32-byte Secret sealed for `tls_ticket`, and `kek`
 /// must be a host-granted `wrap`-only edge KEK.
-pub fn wrap_ticket(kek: Kek, key: Secret) -> Result[WrappedTicket, Fault] {
+pub fn wrap_ticket(kek: Kek, key: Secret[Bytes]) -> Result[WrappedTicket, Fault] {
     let checked = secret.narrow(key, TICKET_USE) ?=> |_| Key
     let mut blob: Bytes = list.with_capacity(WRAP_BYTES)
     let _ = secret.wrap(kek.key, checked, mut blob) ?=> |_| Kek
@@ -190,7 +190,7 @@ pub fn next_ticket_at(snapshot: TicketSnapshot) -> Option[u64] noalloc {
     }
 }
 
-fn unwrap_ticket_row(blob: Bytes, kek_gen: u32, keks: List[Kek]) -> Result[Secret, Fault] {
+fn unwrap_ticket_row(blob: Bytes, kek_gen: u32, keks: List[Kek]) -> Result[Secret[Bytes], Fault] {
     for kek in keks {
         if kek.gen == kek_gen {
             let key = secret.unwrap(kek.key, blob, TICKET_USE) ?=> |_| Kek

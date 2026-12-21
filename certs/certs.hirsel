@@ -874,7 +874,7 @@ pub type Exchange: send {
 /// `host.edge.kek`.
 pub type Kek: send {
     gen: u32,
-    key: Secret
+    key: Secret[Bytes]
 }
 
 /// What a run is granted: the carrier, the DNS provider entries, every generation of the

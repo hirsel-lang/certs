@@ -52,7 +52,7 @@ type Ca {
     violation: Option[String],
     // The requests received, for a failure's message: a lookup ends in `?`.
     last: String,
-    key: Secret,
+    key: Secret[Bytes],
     public: Bytes
 }
 
@@ -1553,7 +1553,7 @@ fn takeover(r: Random) -> store.ClaimAuth {
     store.ClaimAuth(expect: None, expect_progress: None, attempt: take attempt, class: Adopt)
 }
 
-fn bucket(n: Net, r: Random, endpoint: String, key: Secret) -> runner.Backing {
+fn bucket(n: Net, r: Random, endpoint: String, key: Secret[Bytes]) -> runner.Backing {
     runner
         .bucket_backing(runner.BucketBacking(
         net: n,
@@ -1574,7 +1574,7 @@ fn open_bucket(
     c: Clock,
     r: Random,
     endpoint: String,
-    key: Secret,
+    key: Secret[Bytes],
 ) -> store.Db waits {
     let due = std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)
     let client = result
@@ -1919,7 +1919,7 @@ fn bucket_objects(
     c: Clock,
     r: Random,
     endpoint: String,
-    key: Secret,
+    key: Secret[Bytes],
 ) -> List[Bytes] waits {
     let mut client = result
         .unwrap(s3.start(
@@ -2192,7 +2192,7 @@ fn renew_budget(
 type Identity {
     roots: Bytes,
     chain: List[Bytes],
-    key: Secret
+    key: Secret[Bytes]
 }
 
 fn identity() -> Identity {

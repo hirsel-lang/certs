@@ -1,6 +1,8 @@
-name: Certificate laws
+name: Package laws
+
 on:
   pull_request:
+    branches: [main]
   push:
     branches: [main]
   schedule:
@@ -16,24 +18,35 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
     with:
       paths: |-
         acme
-        pki
-        dns_records
-        dns_cloudflare
-        dns_route53
         certs
-      add-paths: |-
+        dns_cloudflare
+        dns_records
+        dns_route53
+        pki
+      package-store: vendor
+      tests: |-
         acme
-        pki
-        certs
-        dns_records
+        certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net
         dns_cloudflare
-        dns_route53
-      allow: '{"acme":"Random,Secret","pki":"Random,Secret","certs":"Dir,Net,Clock,Random,Stderr,Process,Tasks,Args,Secret,Telemetry","dns_cloudflare":"Secret","dns_route53":"Clock,Secret"}'
-      checks: |
-        for package in acme pki dns_records dns_cloudflare dns_route53 certs; do
-          hirsel pack "$package" --frozen --output "$RUNNER_TEMP/$package.hpkg"
-        done
+        dns_records
+        dns_route53 --grant Clock
+        pki
+      required: |-
+        hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
+      floors: '{"acme":9,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":12}'
+      corpus: |-
+        acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
+      corpus-required: |-
+        hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
+      corpus-floors: '{"acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces":1}'
+      checks: |-
+        hirsel pack acme --frozen --package-store vendor -o acme.hpkg
+        hirsel pack certs --frozen --package-store vendor -o certs.hpkg
+        hirsel pack dns_cloudflare --frozen --package-store vendor -o dns_cloudflare.hpkg
+        hirsel pack dns_records --frozen --package-store vendor -o dns_records.hpkg
+        hirsel pack dns_route53 --frozen --package-store vendor -o dns_route53.hpkg
+        hirsel pack pki --frozen --package-store vendor -o pki.hpkg

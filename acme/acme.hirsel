@@ -175,7 +175,7 @@ pub opaque type Order: codec + send {
 
 /// The account key: a Secret with the sign(p256) use and its 65-byte uncompressed point.
 pub type Key {
-    secret: Secret,
+    secret: Secret[Bytes],
     public: Bytes
 }
 

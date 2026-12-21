@@ -197,6 +197,7 @@ fn connect(line: Line, o: Origin, deadline: u64) -> Option[std.http_client.Conne
             o.authority,
             o.host,
             line.trust,
+            PublicWeb1,
             line.clock,
             deadline,
         ) {

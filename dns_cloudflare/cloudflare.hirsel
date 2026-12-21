@@ -40,7 +40,7 @@ pub type Error: codec + send = Refused(u16, String) | Unreadable | Crowded | Out
 /// permission on it, as the operator's Secret grant.
 pub type Provider: send {
     zone_id: String,
-    token: Secret,
+    token: Secret[Bytes],
     ttl: u32
 }
 

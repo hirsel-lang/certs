@@ -193,7 +193,7 @@ type Responder: send {
     listener: Listener,
     name: String,
     chain: List[Bytes],
-    key: Secret,
+    key: Secret[Bytes],
     seen: Sender[u64]
 }
 
@@ -519,7 +519,7 @@ pub fn main(
     c: Clock,
     tasks: Tasks,
     random: Random,
-    account: Secret,
+    account: Secret[Bytes],
     a: Args,
     inputs: Dir,
     outputs: Dir,
