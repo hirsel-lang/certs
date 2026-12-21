@@ -31,6 +31,7 @@ pkg_v1.Package(
                     Args,
                     Secret,
                     Telemetry,
+                    Places,
                 ],
             ),
         ),
