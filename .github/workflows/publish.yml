@@ -14,6 +14,7 @@ permissions:
 
 jobs:
   publish:
+    environment: release
     runs-on: ubuntu-24.04
     steps:
       - name: Require main
@@ -25,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-github@bc18c7becac5a04de9eb28b0ba5f44f36de7d43b
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@27f46e447df4de5ff3bb2d15158bbc16a187ea60
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
@@ -51,14 +52,24 @@ jobs:
           PACKAGE: ${{ inputs.package }}
         run: |
           hirsel fmt --check "$PACKAGE"
-          hirsel check "$PACKAGE" --locked
-          hirsel test "$PACKAGE" --locked --rerun --test-timeout 300 -j 2
-          hirsel pack "$PACKAGE" --locked -o "$RUNNER_TEMP/$PACKAGE.hirselpkg"
+          hirsel check "$PACKAGE" --frozen --package-store vendor
+          hirsel test "$PACKAGE" --all --frozen --package-store vendor ${{ inputs.package == 'certs' && '--grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net' || inputs.package == 'dns_route53' && '--grant Clock' || '' }} --rerun --test-timeout 300 -j 2
+          hirsel pack "$PACKAGE" --frozen --package-store vendor -o "$RUNNER_TEMP/$PACKAGE.hirselpkg"
+      - name: Prepare release identity
+        id: oidc
+        uses: hirsel-lang/.github/.github/actions/oidc-token-command@27f46e447df4de5ff3bb2d15158bbc16a187ea60
+        with:
+          environment: release
       - name: Publish the release
         env:
           PACKAGE: ${{ inputs.package }}
+          OIDC_SUBJECT: ${{ steps.oidc.outputs.subject }}
+          OIDC_CONTEXT: ${{ steps.oidc.outputs.context }}
+          OIDC_TOKEN_COMMAND: ${{ steps.oidc.outputs.token-command }}
+          SOURCE_COMMIT: ${{ steps.oidc.outputs.source-commit }}
         run: |
-          hirsel registry publish "$PACKAGE" \
-            --oidc-subject subject.json \
-            --oidc-token-command ./oidc-token.sh \
-            --source-commit "$GITHUB_SHA"
+          hirsel publish "$PACKAGE" --package-store vendor \
+            --oidc-subject "$OIDC_SUBJECT" \
+            --oidc-context "$OIDC_CONTEXT" \
+            --oidc-token-command "$OIDC_TOKEN_COMMAND" \
+            --source-commit "$SOURCE_COMMIT"
