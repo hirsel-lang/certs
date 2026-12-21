@@ -45,3 +45,9 @@ key rotates every 12 hours and expired keys are pruned after 24 hours.
 For QUIC, publish `identity_material` from the current certificate row through
 `Latest`. Read it with `quic_identity` and pass the result to `quic.set_identity`.
 It carries the leaf-first DER chain and its TLS-serving Secret.
+
+## Regenerating the Public Suffix List
+
+Place `public_suffix_list.dat` from [publicsuffix/list at 54a1e28](https://github.com/publicsuffix/list/tree/54a1e28ea37f29a8e4fdcc3d68efd9249b428b11) in the repository root.
+Run `hirsel run . --frozen --package-store vendor --dir .` there.
+The generator verifies the snapshot digest before writing `certs/psl_data.hirsel`.

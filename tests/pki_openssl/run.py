@@ -52,7 +52,9 @@ def main():
     parser.add_argument("--hirsel", default="hirsel")
     parser.add_argument("--openssl", default="openssl")
     opts = parser.parse_args()
-    produced = run([opts.hirsel, "run", HERE, "--grant", "Stdout"]).stdout
+    produced = subprocess.run([opts.hirsel, "run", HERE.relative_to(ROOT), "--frozen",
+                               "--package-store", "vendor", "--grant", "Stdout"],
+                              cwd=ROOT, check=True, stdout=subprocess.PIPE, text=True).stdout
     pem = blocks(produced)
     with tempfile.TemporaryDirectory() as tmp:
         work = pathlib.Path(tmp)
