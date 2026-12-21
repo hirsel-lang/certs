@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@3d9dd860cdac4ad7d748825dd87149e8f73dd470
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@0c3a5a5568b6bbeeffea14ea87043e3092234e69
     with:
       paths: |-
         acme
