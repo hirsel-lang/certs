@@ -19,8 +19,8 @@ binding and its authority. Run the same command without `--plan` and with
 `--allow` set to the capability kinds you grant. Replace `certs` in the member
 path to use a protocol or provider package on its own.
 
-`hirsel test acme --locked` exercises the ACME step functions.
-`hirsel test certs --locked` exercises the certificate Place, including both
+`hirsel test acme --all --locked` exercises the ACME step functions.
+`hirsel test certs --all --locked` exercises the certificate Place, including both
 DNS providers against scripted HTTP exchanges. The
 [certificate specification](https://github.com/hirsel-lang/hirsel/blob/main/docs/spec/certs.md)
 describes the Place and its host contract.

@@ -76,7 +76,7 @@ it. Chain building and path validation belong to `std.x509_key.verify_chain`.
 
 ## Checks
 
-`hirsel test pki --locked` runs the laws. Every expected value comes from outside the
+`hirsel test pki --all --locked` runs the laws. Every expected value comes from outside the
 package:
 
 - the OpenSSL and Python `cryptography` reference vectors of Hirsel's std `x509_build`
