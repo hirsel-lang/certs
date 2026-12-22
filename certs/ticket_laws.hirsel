@@ -488,6 +488,8 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
             trace_sink,
         ))
         step_cfg.stop = runner.Stop(lag_ms: 0u64, grace_ms: 100u64)
+        // An idle Place stops itself, and one with a trigger due or running is not idle.
+        step_cfg.idle = Some(50u64)
         let (stop, stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
         let (
             watch,
@@ -514,9 +516,8 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
                 _ => fail("certs Place did not become ready"),
             }
         }
-        host.sleep_until(c, int.saturating_add(host.mono_ns(c), 250000000u64))
-        result.unwrap(channel.send(stop, ()))
         let _ = result.unwrap(task.join(take running))
+        let _ = take stop
         let _ = channel.send(tick_stop, ())
         let (take returned_hand, next_mono) = result.unwrap(task.join(take ticker))
         hand = take returned_hand
