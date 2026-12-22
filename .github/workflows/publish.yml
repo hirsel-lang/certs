@@ -52,7 +52,7 @@ jobs:
         run: |
           hirsel fmt --check "$PACKAGE"
           hirsel check "$PACKAGE" --frozen --package-store vendor
-          hirsel test "$PACKAGE" --all --frozen --package-store vendor ${{ inputs.package == 'certs' && '--grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net' || inputs.package == 'dns_route53' && '--grant Clock' || '' }} --rerun --test-timeout 300 -j 2
+          hirsel test "$PACKAGE" --all --frozen --package-store vendor ${{ inputs.package == 'certs' && '--grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''' || inputs.package == 'dns_route53' && '--grant Clock' || '' }} --rerun --test-timeout 300 -j 2
           hirsel pack "$PACKAGE" --frozen --package-store vendor -o "$RUNNER_TEMP/$PACKAGE.hirselpkg"
       - name: Prepare release identity
         id: oidc
