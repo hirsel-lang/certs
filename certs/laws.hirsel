@@ -1548,9 +1548,10 @@ fn spot(endpoint: String) -> s3.Bucket {
 
 // An opening that takes the Place's claim from whoever holds it.
 fn takeover(r: Random) -> store.ClaimAuth {
-    let mut attempt: Bytes = list.with_capacity(16u64)
-    host.random(r, mut attempt)
-    store.ClaimAuth(expect: None, expect_progress: None, attempt: take attempt, class: Adopt)
+    let mut raw: Bytes = list.with_capacity(16u64)
+    host.random(r, mut raw)
+    let attempt = store.AttemptId(lo: list.word_le(raw, 0), hi: list.word_le(raw, 8))
+    store.ClaimAuth(expect: None, expect_progress: None, attempt, class: Adopt)
 }
 
 fn bucket(n: Net, r: Random, endpoint: String, key: Secret[Bytes]) -> runner.Backing {
