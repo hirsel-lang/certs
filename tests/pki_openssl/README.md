@@ -18,4 +18,4 @@
 - `openssl asn1parse` shows UTCTime for 2049 and GeneralizedTime for 2050.
 - `openssl req -verify` accepts both request self-signatures.
 
-This is a local developer check. The hermetic laws in `pki/laws.hirsel` run in CI.
+The Interop workflow runs it on every push to main.

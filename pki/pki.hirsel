@@ -96,6 +96,8 @@ pub type Issuer {
 /// and subject are DER Names; subject_attrs holds the attributes of the subject this
 /// package knows, in order. Times are Unix seconds. extensions holds the known extensions
 /// in order; the key identifiers' values are in subject_key_id and authority_key_id.
+/// AltNames and ExtendedUsage leave out valid entries that GeneralName and ExtKeyUsage
+/// cannot express, so either list can be empty.
 /// signature is the DER ECDSA-Sig-Value or the 64-byte Ed25519 signature.
 pub type ParsedCertificate {
     tbs: Bytes,
@@ -1428,6 +1430,12 @@ fn read_names(der: Bytes, span: Span) -> Result[List[GeneralName], ParseError] {
             } else {
                 return Error(Malformed)
             }
+        } else if tag != 0xa0u8
+            && tag != 0xa3u8
+            && tag != 0xa4u8
+            && tag != 0xa5u8
+            && tag != 0x88u8 {
+            return Error(Malformed)
         }
     }
     Ok(take names)
@@ -1453,13 +1461,26 @@ fn read_authority_key_id(der: Bytes, span: Span) -> Result[Option[Bytes], ParseE
         return Error(Malformed)
     }
     at = seq.start
-    if tag_at(der, at, seq.end) != Some(0x80u8) {
-        return Ok(None)
+    let mut key_id: Option[Bytes] = None
+    if tag_at(der, at, seq.end) == Some(0x80u8) {
+        let Some(id) = element(der, mut at, seq.end, 0x80) else {
+            return Error(Malformed)
+        }
+        key_id = Some(clone(body(der, id)))
     }
-    let Some(id) = element(der, mut at, seq.end, 0x80) else {
-        return Error(Malformed)
+    if at < seq.end {
+        // RFC 5280 section 4.2.1.1: the issuer's name and serial come together.
+        let Some(_) = element(der, mut at, seq.end, 0xa1) else {
+            return Error(Malformed)
+        }
+        let Some(_) = element(der, mut at, seq.end, 0x82) else {
+            return Error(Malformed)
+        }
+        if at != seq.end {
+            return Error(Malformed)
+        }
     }
-    Ok(Some(clone(body(der, id))))
+    Ok(take key_id)
 }
 
 type Read {

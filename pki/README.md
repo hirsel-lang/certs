@@ -64,7 +64,9 @@ octets, matching inner and outer algorithms, and the RFC 5280 time forms. They r
 raw issuer and subject Names, the known subject attributes, the key, the extensions in
 order and the signature. Parse errors:
 
-- `Malformed`: input that is not DER, or a repeated extension.
+- `Malformed`: input that is not DER, a repeated extension, or a name form or key
+  identifier field that RFC 5280 does not define. Defined name forms and purposes without
+  a constructor here, such as directory names, are left out of the list.
 - `Unsupported`: unknown key or signature algorithms, unique identifiers, or an unknown
   critical extension.
 - `BadSignature` (requests only): the self-signature does not verify. `parse_request`
@@ -82,9 +84,13 @@ package:
 - the OpenSSL and Python `cryptography` reference vectors of Hirsel's std `x509_build`
   laws;
 - DER written out by hand from RFC 5280 and X.690;
-- `std.x509_key.verify_chain`, which shares no code with this package.
+- `std.x509_key.verify_chain`, which shares no code with this package;
 
-[`tests/pki_openssl`](../tests/pki_openssl/) is a local cross-check against the
+- NIST PKITS and x509-limbo paths with their published verdicts, x509-limbo certificates as
+  Python `cryptography` reads them, and Wycheproof's P-256 and Ed25519 signatures.
+  [NOTICES.md](../NOTICES.md) names the revisions and the cases left out.
+
+[`tests/pki_openssl`](../tests/pki_openssl/) is a cross-check in CI against the
 `openssl` command line. It verifies a chain under `-x509_strict` by DNS name, IP address
 and email; prints every extension; checks the 2049/2050 time forms; and verifies both CSR
 self-signatures.

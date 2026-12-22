@@ -1,0 +1,248 @@
+// Published certificate, path and signature cases. The tables' answers come from their
+// publishers or from Python cryptography, never from this package.
+
+fn hex(text: String) -> Bytes {
+    let mut out: Bytes = list.new()
+    if text != "-" {
+        assert(std.hex.decode(mut out, string.as_bytes(text)))
+    }
+    take out
+}
+
+fn hex_of(value: Bytes) -> String {
+    let digits = b"0123456789abcdef"
+    let mut out: Bytes = list.with_capacity(2 * list.len(value))
+    for c in value {
+        list.push(mut out, digits[int.widen(c >> 4)])
+        list.push(mut out, digits[int.widen(c & 15)])
+    }
+    result.unwrap(string.from_utf8(take out))
+}
+
+fn base64(text: String) -> Bytes {
+    let mut out: Bytes = list.new()
+    assert(std.base64.decode(mut out, string.as_bytes(text)))
+    take out
+}
+
+fn number(text: String) -> u64 {
+    let mut n = 0u64
+    for c in string.as_bytes(text) {
+        assert(c >= b'0' && c <= b'9')
+        n = n * 10 + int.widen(c - b'0')
+    }
+    n
+}
+
+fn split(text: String, by: String) -> List[String] {
+    let mut out: List[String] = list.new()
+    let mut at = 0u64
+    while let Some((cell, next)) = std.string.next_split(text, at, by) {
+        list.push(mut out, clone(cell))
+        at = next
+    }
+    take out
+}
+
+/// std.x509_key.verify_chain gives the published verdict for every PKITS and x509-limbo
+/// path in the table.
+@test
+fn paths_match_their_published_verdicts() -> Result[(), ()] {
+    let pool = path_vectors.pool()
+    let mut wrong = string.new()
+    for row in path_vectors.paths() {
+        let cells = split(row, " ")
+        let anchors = number(cells[5])
+        let mut roots: List[Bytes] = list.new()
+        let mut path: List[Bytes] = list.new()
+        for index in split(cells[6], ",") {
+            let der = base64(pool[number(index)])
+            if list.len(roots) < anchors {
+                list.push(mut roots, take der)
+            } else {
+                list.push(mut path, take der)
+            }
+        }
+        let (set, _) = std.x509_key.anchors_from_der_parsable(roots)
+        let purpose: std.x509_key.ChainPurpose = if cells[2] == "C" {
+            ClientAuth
+        } else {
+            ServerName(clone(cells[3]))
+        }
+        let passed = result.is_ok(std.x509_key.verify_chain(path, set, purpose, number(cells[4])))
+        if passed != (cells[1] == "valid") {
+            string.push(mut wrong, " \(cells[0])")
+        }
+    }
+    if string.byte_len(wrong) != 0 {
+        fail("wrong verdict:\(wrong)")
+    }
+    Ok(())
+}
+
+fn usage_bit(u: pki.KeyUsage) -> u64 {
+    match u {
+        DigitalSignature => 0,
+        ContentCommitment => 1,
+        KeyEncipherment => 2,
+        DataEncipherment => 3,
+        KeyAgreement => 4,
+        KeyCertSign => 5,
+        CrlSign => 6,
+        EncipherOnly => 7,
+        DecipherOnly => 8,
+    }
+}
+
+fn purpose_name(u: pki.ExtKeyUsage) -> String {
+    match u {
+        ServerAuth => "server",
+        ClientAuth => "client",
+        CodeSigning => "code",
+        EmailProtection => "mail",
+        TimeStamping => "time",
+        OcspSigning => "ocsp",
+    }
+}
+
+fn octets(ip: Ip) -> Bytes {
+    let mut out: Bytes = list.new()
+    if let Some(bits) = std.net.v4_bits(ip) {
+        for shift in [24u32, 16u32, 8u32, 0u32] {
+            list.push(mut out, int.truncate(bits >> shift))
+        }
+    } else {
+        let (high, low) = option.unwrap(std.net.v6_bits(ip))
+        list.put_word_be(mut out, high)
+        list.put_word_be(mut out, low)
+    }
+    take out
+}
+
+fn shown(c: pki.ParsedCertificate) -> String {
+    let key = match view c.public {
+        Ed25519Key(b) => hex_of(b),
+        P256Key(b) => hex_of(b),
+    }
+    let mut bound: Bytes = clone(c.tbs)
+    list.append(mut bound, c.issuer)
+    list.append(mut bound, c.subject)
+    list.append(mut bound, c.signature)
+    let subject_id = match view c.subject_key_id {
+        Some(id) => hex_of(id),
+        None => "",
+    }
+    let authority_id = match view c.authority_key_id {
+        Some(id) => hex_of(id),
+        None => "",
+    }
+    let mut out = "\(hex_of(c.serial)) \(c.not_before) \(c.not_after) \(key) "
+    string.push(mut out, "\(std.digest.sha256_hex(bound)) ski:\(subject_id) aki:\(authority_id)")
+    for ext in c.extensions {
+        match ext {
+            AltNames(names) => for n in names {
+                match n {
+                    DnsName(s) => string.push(mut out, " dns:\(s)"),
+                    Email(s) => string.push(mut out, " mail:\(s)"),
+                    Uri(s) => string.push(mut out, " uri:\(s)"),
+                    IpAddress(ip) => string.push(mut out, " ip:\(hex_of(octets(ip)))"),
+                }
+            },
+            Constraints(EndEntity) => string.push(mut out, " leaf"),
+            Constraints(Ca(None)) => string.push(mut out, " ca"),
+            Constraints(Ca(Some(n))) => string.push(mut out, " ca:\(n)"),
+            Usage(bits) => {
+                string.push(mut out, " usage:")
+                for bit in bits {
+                    string.push(mut out, "\(usage_bit(bit))")
+                }
+            },
+            ExtendedUsage(purposes) => {
+                string.push(mut out, " purpose:")
+                for i in 0 .. list.len(purposes) {
+                    if i > 0 {
+                        string.push(mut out, "+")
+                    }
+                    string.push(mut out, purpose_name(purposes[i]))
+                }
+            },
+            SubjectKeyId => (),
+            AuthorityKeyId => (),
+        }
+    }
+    take out
+}
+
+/// parse_certificate reads the fields Python cryptography reads and refuses what it
+/// refuses, over one x509-limbo certificate of each shape.
+@test
+fn certificates_read_as_python_cryptography_reads_them() -> Result[(), ()] {
+    for row in reading_vectors.readings() {
+        let first = option.unwrap(std.string.next_split(row, 0, " "))
+        let second = option.unwrap(std.string.next_split(row, first.1, " "))
+        let want = string.slice(row, second.1, string.byte_len(row))
+        let got = match pki.parse_certificate(base64(second.0)) {
+            Ok(c) => shown(c),
+            Error(Malformed) => "malformed",
+            Error(Unsupported) => "unsupported",
+            Error(BadSignature) => "bad signature",
+        }
+        if got != want {
+            fail("\(first.0)\n got \(got)\nwant \(want)")
+        }
+    }
+    Ok(())
+}
+
+fn signed(algorithm: pki.Signature, message: Bytes, signature: Bytes, key: pki.Key) -> bool {
+    let cert = pki.ParsedCertificate(
+        tbs: clone(message),
+        serial: b"\x01",
+        signature_algorithm: algorithm,
+        issuer: list.new(),
+        subject: list.new(),
+        subject_attrs: list.new(),
+        not_before: 0,
+        not_after: 0,
+        public: clone(key),
+        extensions: list.new(),
+        subject_key_id: None,
+        authority_key_id: None,
+        signature: clone(signature),
+    )
+    pki.verify_certificate(cert, key)
+}
+
+/// verify_certificate gives Wycheproof's answer for every P-256 and Ed25519 signature, and
+/// p256_signature_der writes a fixed-width one as Python cryptography does.
+@test
+fn signatures_match_wycheproof() -> Result[(), ()] {
+    let keys = signature_vectors.keys()
+    for row in signature_vectors.p256_der() {
+        let c = split(row, " ")
+        let key: pki.Key = P256Key(hex(keys[number(c[2])]))
+        if signed(EcdsaP256Sha256, hex(c[3]), hex(c[4]), key) != (c[1] == "valid") {
+            fail("ecdsa_secp256r1_sha256_test tcId \(c[0]) is \(c[1])")
+        }
+    }
+    for row in signature_vectors.p256_raw() {
+        let c = split(row, " ")
+        let key: pki.Key = P256Key(hex(keys[number(c[2])]))
+        let mut der: Bytes = list.new()
+        let framed = pki.p256_signature_der(mut der, hex(c[4]))
+        if framed != (c[5] != "-") || der != hex(c[5]) {
+            fail("ecdsa_secp256r1_sha256_p1363_test tcId \(c[0]) became \(hex_of(der))")
+        }
+        if framed && signed(EcdsaP256Sha256, hex(c[3]), der, key) != (c[1] == "valid") {
+            fail("ecdsa_secp256r1_sha256_p1363_test tcId \(c[0]) is \(c[1])")
+        }
+    }
+    for row in signature_vectors.ed25519_plain() {
+        let c = split(row, " ")
+        let key: pki.Key = Ed25519Key(hex(keys[number(c[2])]))
+        if signed(PureEd25519, hex(c[3]), hex(c[4]), key) != (c[1] == "valid") {
+            fail("ed25519_test tcId \(c[0]) is \(c[1])")
+        }
+    }
+    Ok(())
+}

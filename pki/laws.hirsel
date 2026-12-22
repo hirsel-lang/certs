@@ -498,6 +498,80 @@ fn chain_verifies_under_an_independent_verifier() -> Result[(), ()] {
     Ok(())
 }
 
+/// Both ends of a validity period are inside it (RFC 5280 section 4.1.2.5), for the leaf
+/// and for the CA above it: the verifier accepts the whole of the last second and refuses
+/// the seconds on either side.
+@test
+fn validity_includes_both_ends() -> Result[(), ()] {
+    // 2049-12-31T23:59:59Z is the last UTCTime and 2050-01-01T00:00:00Z the first
+    // GeneralizedTime.
+    let first = 2524607999i64
+    let last = 2524608000i64
+    let edges = [
+        (2524607998999u64, false),
+        (2524607999000u64, true),
+        (2524608000999u64, true),
+        (2524608001000u64, false),
+    ]
+    for short_ca in [false, true] {
+        let r = provide.random(4125)
+        let (root_key, root_public) = ed_key(r)
+        let root_subject = attrs([CommonName("Edge Root")])
+        let mut wide = params(
+            b"\x01",
+            root_subject,
+            [Constraints(Ca(None)), Usage([KeyCertSign]), SubjectKeyId],
+        )
+        wide.not_after = at(4102444800)
+        let mut root: Bytes = list.new()
+        result.unwrap(pki.self_signed(mut root, wide, root_key, root_public, r))
+        let root_issuer = pki.Issuer(
+            authority: result.unwrap(pki.authority(root_subject, root_public)),
+            key: root_key,
+        )
+        let (ca_key, ca_public) = p256_key(r)
+        let ca_subject = attrs([CommonName("Edge CA")])
+        let mut ca_params = params(
+            b"\x02",
+            ca_subject,
+            [Constraints(Ca(None)), Usage([KeyCertSign]), SubjectKeyId, AuthorityKeyId],
+        )
+        let mut leaf_params = params(
+            b"\x03",
+            [CommonName("edge")],
+            [AltNames([DnsName("edge.example.test")]), ExtendedUsage([ServerAuth])],
+        )
+        ca_params.not_after = at(4102444800)
+        leaf_params.not_after = at(4102444800)
+        if short_ca {
+            ca_params.not_before = at(first)
+            ca_params.not_after = at(last)
+        } else {
+            leaf_params.not_before = at(first)
+            leaf_params.not_after = at(last)
+        }
+        let mut ca: Bytes = list.new()
+        result.unwrap(pki.issue(mut ca, ca_params, ca_public, root_issuer, r))
+        let ca_issuer = pki.Issuer(
+            authority: result.unwrap(pki.authority(ca_subject, ca_public)),
+            key: ca_key,
+        )
+        let (_, leaf_public) = p256_key(r)
+        let mut leaf: Bytes = list.new()
+        result.unwrap(pki.issue(mut leaf, leaf_params, leaf_public, ca_issuer, r))
+        let roots = result.unwrap(std.x509_key.anchors_from_der([take root]))
+        let path: List[Bytes] = [take leaf, take ca]
+        for (now, inside) in edges {
+            let passed = result
+                .is_ok(std.x509_key.verify_chain(path, roots, ServerName("edge.example.test"), now))
+            if passed != inside {
+                fail("at \(now) ms the path passed: \(passed), CA on the edge: \(short_ca)")
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A CA under an intermediate with pathLenConstraint 0 breaks the path: the verifier
 /// refuses the leaf below it (RFC 5280 section 4.2.1.9).
 @test

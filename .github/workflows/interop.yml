@@ -1,4 +1,4 @@
-name: Pebble interop
+name: Interop
 on:
   push:
     branches: [main]
@@ -9,7 +9,9 @@ on:
       - certs/carrier.hirsel
       - certs/certs.hirsel
       - certs/hirsel.hdata
+      - pki/**
       - tests/interop/**
+      - tests/pki_openssl/**
       - hirsel.hdata
       - hirsel.lock
       - .github/workflows/interop.yml
@@ -31,3 +33,5 @@ jobs:
         run: |
           python3 tests/interop/run.py --hirsel "$(command -v hirsel)" \
             --work .interop-work --cache "$RUNNER_TEMP/pebble"
+      - name: Read pki certificates and requests with OpenSSL
+        run: python3 tests/pki_openssl/run.py --hirsel "$(command -v hirsel)"

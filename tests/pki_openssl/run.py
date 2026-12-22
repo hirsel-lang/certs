@@ -77,7 +77,7 @@ def main():
         out = run([ssl, "verify", "-x509_strict", "-attime", AT, "-CAfile", root, mid])
         expect("verify intermediate under the Ed25519 root", out.stdout, ": OK")
 
-        text = run([ssl, "x509", "-noout", "-text", "-in", leaf]).stdout
+        text = run([ssl, "x509", "-noout", "-text", "-nameopt", "oneline", "-in", leaf]).stdout
         expect(
             "leaf extensions",
             text,
@@ -92,7 +92,7 @@ def main():
             "X509v3 Subject Key Identifier",
             "X509v3 Authority Key Identifier",
         )
-        text = run([ssl, "x509", "-noout", "-text", "-in", mid]).stdout
+        text = run([ssl, "x509", "-noout", "-text", "-nameopt", "oneline", "-in", mid]).stdout
         expect(
             "intermediate extensions",
             text,
@@ -100,7 +100,7 @@ def main():
             "CA:TRUE, pathlen:0",
             "Digital Signature, Certificate Sign, CRL Sign",
         )
-        text = run([ssl, "x509", "-noout", "-text", "-in", root]).stdout
+        text = run([ssl, "x509", "-noout", "-text", "-nameopt", "oneline", "-in", root]).stdout
         expect("root extensions", text, "Public Key Algorithm: ED25519", "CA:TRUE\n")
 
         boundary = work / "boundary.pem"
@@ -116,7 +116,7 @@ def main():
                "GENERALIZEDTIME   :20500101000000Z")
 
         for label in ("request-p256", "request-ed25519"):
-            out = run([ssl, "req", "-verify", "-noout", "-text", "-in", work / f"{label}.pem"])
+            out = run([ssl, "req", "-verify", "-noout", "-text", "-nameopt", "oneline", "-in", work / f"{label}.pem"])
             expect(f"{label} self-signature", out.stdout + out.stderr, "verify OK",
                    "Requested Extensions:", "X509v3 Subject Alternative Name")
     print("all OpenSSL checks passed")

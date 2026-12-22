@@ -86,8 +86,12 @@ jobs:
         hirsel.ai/pki@1/laws/self_signed_matches_openssl_reference
         hirsel.ai/pki@1/laws/serial_is_positive_minimal_and_bounded
         hirsel.ai/pki@1/laws/usages_and_constraints_are_hand_encoded_der
+        hirsel.ai/pki@1/laws/validity_includes_both_ends
         hirsel.ai/pki@1/laws/validity_switches_time_form_at_2050
-      floors: '{"acme":9,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":12}'
+        hirsel.ai/pki@1/vector_laws/certificates_read_as_python_cryptography_reads_them
+        hirsel.ai/pki@1/vector_laws/paths_match_their_published_verdicts
+        hirsel.ai/pki@1/vector_laws/signatures_match_wycheproof
+      floors: '{"acme":9,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":16}'
       corpus: |-
         acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
       corpus-required: |-
