@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/certs",
-    version: "1.1.16",
+    version: "1.1.17",
     min_hirsel: "0.6.0",
     description: Some(
         "Durable ACME certificate issuance, renewal, and TLS ticket-key management Place.",
@@ -27,8 +27,8 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/quic",
                 major: 1,
-                root: "sha256:6e4c3616170776e1496a841a9216787c67634be391eb3096898b9c1271a37697",
-                locator: Git(url: "https://github.com/hirsel-lang/quic", rev: "5dd5e6429d7b94234a4f8d16b40dbcfdacb8fedb", reference: None, dir: None),
+                root: "sha256:a90bac3ea31676e83e6a912cdb81353cfa90aef0e41ce616fa9809893517ff0f",
+                locator: Git(url: "https://github.com/hirsel-lang/quic", rev: "23c41a9161350a9fdeb0fc7577fe8e7d9685eef9", reference: None, dir: None),
                 authority: [Net, Clock, Random, Secret],
             ),
         ),
