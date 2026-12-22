@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   laws:
-    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@d79357e1803a2e467b1b305fddef380dac0c26b2
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
     with:
       paths: |-
         acme
@@ -39,6 +39,54 @@ jobs:
         pki
       required: |-
         hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
+        hirsel.ai/acme@1/laws/advances_each_authorization_after_nonce_and_doubt
+        hirsel.ai/acme@1/laws/issues_with_each_challenge
+        hirsel.ai/acme@1/laws/renews_with_replaces
+        hirsel.ai/acme@1/laws/resolves_a_doubtful_step_by_lookup
+        hirsel.ai/acme@1/laws/retries_bad_nonce_at_every_request
+        hirsel.ai/acme@1/laws/shortlived_ip_order
+        hirsel.ai/acme@1/laws/signs_as_rfc_7515_a3_verifies
+        hirsel.ai/acme@1/laws/stops_when_the_order_goes_invalid
+        hirsel.ai/certs@1/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows
+        hirsel.ai/certs@1/certs/ticket_place_rotates_and_serves_edge_snapshot
+        hirsel.ai/certs@1/certs/ticket_rotation_keeps_only_live_generations
+        hirsel.ai/certs@1/dns_laws/cloudflare_address_change_has_no_token
+        hirsel.ai/certs@1/dns_laws/dns_provider_wire
+        hirsel.ai/certs@1/dns_laws/route53_address_change_awaits_insync
+        hirsel.ai/certs@1/dns_laws/route53_stored_change_resumes_in_a_new_provider
+        hirsel.ai/certs@1/laws/catalog_converges_https
+        hirsel.ai/certs@1/laws/certs_carrier_doubt_and_unsent
+        hirsel.ai/certs@1/laws/certs_carrier_reads_retry_after_date
+        hirsel.ai/certs@1/laws/certs_carrier_submit_is_jose_post
+        hirsel.ai/certs@1/laws/certs_one_sender
+        hirsel.ai/certs@1/laws/certs_one_sender_two_hosts
+        hirsel.ai/certs@1/laws/certs_unsent_sends_again
+        hirsel.ai/certs@1/laws/edge_feed_grant
+        hirsel.ai/certs@1/laws/host_dns_auto_resolves_single_provider_and_zone_names
+        hirsel.ai/certs@1/laws/key_never_clear_at_rest
+        hirsel.ai/certs@1/laws/latest_quic_identity_rotates
+        hirsel.ai/certs@1/laws/public_suffix_domains
+        hirsel.ai/certs@1/laws/renew_budget
+        hirsel.ai/certs@1/laws/shortlived_ip_renewal
+        refusals/txt-address.hirsel
+        refusals/txt-https.hirsel
+        hirsel.ai/dns_cloudflare@1/laws/address_records
+        hirsel.ai/dns_cloudflare@1/laws/https_service_binding
+        hirsel.ai/dns_records@1/laws/https_wire_encodes_target_and_alpn
+        hirsel.ai/dns_route53@1/laws/address_records
+        hirsel.ai/dns_route53@1/laws/https_service_binding
+        hirsel.ai/pki@1/laws/alt_names_encode_each_form_and_turn_critical_without_subject
+        hirsel.ai/pki@1/laws/builder_refuses_what_rfc_5280_forbids
+        hirsel.ai/pki@1/laws/chain_verifies_under_an_independent_verifier
+        hirsel.ai/pki@1/laws/external_signature_assembles_the_same_certificate
+        hirsel.ai/pki@1/laws/names_encode_every_attribute_in_order
+        hirsel.ai/pki@1/laws/path_length_zero_stops_a_further_ca
+        hirsel.ai/pki@1/laws/request_matches_python_reference
+        hirsel.ai/pki@1/laws/request_round_trips_and_refuses_tampering
+        hirsel.ai/pki@1/laws/self_signed_matches_openssl_reference
+        hirsel.ai/pki@1/laws/serial_is_positive_minimal_and_bounded
+        hirsel.ai/pki@1/laws/usages_and_constraints_are_hand_encoded_der
+        hirsel.ai/pki@1/laws/validity_switches_time_form_at_2050
       floors: '{"acme":9,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":12}'
       corpus: |-
         acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces

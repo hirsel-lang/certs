@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@d79357e1803a2e467b1b305fddef380dac0c26b2
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
       - name: Configure the preview registry
         run: |
           XDG_CONFIG_HOME="$RUNNER_TEMP/xdg-config"
@@ -56,7 +56,7 @@ jobs:
           hirsel pack "$PACKAGE" --frozen --package-store vendor -o "$RUNNER_TEMP/$PACKAGE.hirselpkg"
       - name: Prepare release identity
         id: oidc
-        uses: hirsel-lang/.github/.github/actions/oidc-token-command@d79357e1803a2e467b1b305fddef380dac0c26b2
+        uses: hirsel-lang/.github/.github/actions/oidc-token-command@de81aaf202f6e4f8bf4fd2fd3b3295b92bf8b273
         with:
           environment: release
       - name: Publish the release
