@@ -19,7 +19,6 @@ const OTHER: String = "xNwy7hBJ3bTHBuCFmbOXT0kFOD4Tm-bt3lZWzW41oCs"
 
 const SIGNED_AT: u64 = 1440938160000
 
-// ---- the scripted provider ----
 // One documented exchange: the request the provider must receive, and its reply. A
 // header with `bearer` set is the token header, whose secret the script cannot read.
 type Field {
@@ -195,7 +194,6 @@ fn expect(got: Outcome, want: Outcome, case: String) {
     }
 }
 
-// ---- Route 53 ----
 const ZONE_PATH: String = "https://route53.amazonaws.com/2013-04-01/hostedzone/Z1D633PJN98FT9/rrset"
 
 const ZONE_POST: String =
@@ -341,7 +339,6 @@ fn route53_polling(poll_ms: u64) -> certs.DnsApi {
     ))
 }
 
-// ---- Cloudflare ----
 const RECORDS: String =
     "https://api.cloudflare.com/client/v4/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records"
 
@@ -609,7 +606,6 @@ fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
     Ok(())
 }
 
-// ---- address changes and their propagation ----
 // A Route 53 hosted zone holding the A set of one name. It answers ListResourceRecordSets,
 // applies a ChangeResourceRecordSets batch atomically and visibly to the next read, and
 // answers GetChange PENDING until the change is INSYNC, as the API reference documents

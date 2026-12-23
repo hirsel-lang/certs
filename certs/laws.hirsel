@@ -13,7 +13,6 @@ const BASE: String = "https://ca.test"
 // RFC 8555 section 8.3's example token.
 const TOKEN: String = "evaGxfADs6pSRb2LAv9IZf17Dt3juxGJ-PCt92wr-oA"
 
-// ---- the model CA ----
 type OrderState: key = Pending | Ready | Processing | Valid | Invalid
 
 type AuthzState: key = Waiting | Checking | Proved | Refused
@@ -524,7 +523,6 @@ fn serve(mut c: Ca, x: certs.Exchange, r: Random, now: u64) -> certs.Reply {
     violate(mut c, "no such resource, or POST-as-GET with a body")
 }
 
-// ---- the model DNS provider: Cloudflare's v4 DNS records API ----
 const ZONE_ID: String = "023e105f4ecef8ad9ca31a8372d0c353"
 
 const RECORDS: String =
@@ -697,7 +695,6 @@ fn holds_challenge(d: Dns) -> bool {
     false
 }
 
-// ---- the Place under the harness ----
 type Demo: send {
     config: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
     stop: Receiver[()],
@@ -1049,7 +1046,6 @@ fn fresh_dir(parent: Dir) -> Dir waits {
     result.unwrap(host.mkdtemp(parent, mut name))
 }
 
-// ---- A-L1: commit before send, one sender ----
 // What the cut does to the request in flight: the CA never receives it, or the CA
 // handles it and its reply never arrives. Unreached: the Place keeps running and the
 // production carrier sends the request to a loopback port nothing listens on.
@@ -1506,7 +1502,6 @@ fn shortlived_ip_renewal(
     Ok(())
 }
 
-// ---- A-L1 on objects@1: the claim moves between two live hosts ----
 type S3: send {
     listener: Listener,
     service: s3.sim.Loopback,
@@ -1856,7 +1851,6 @@ fn certs_one_sender_two_hosts(
     fail("certs law: the issuance did not end")
 }
 
-// ---- A-L6 (CERT-6): no key in the clear in the bucket ----
 // The stream certs@1 draws its keys from in `key_never_clear_at_rest`.
 const KEY_STREAM: u64 = 9038u64
 
@@ -2129,7 +2123,6 @@ fn public_suffix_domains() -> Result[(), ()] {
     Ok(())
 }
 
-// ---- A-L4: the renewal budget ----
 const WINDOW_MS: u64 = 1500u64
 
 const PER_WINDOW: u64 = 2u64
@@ -2187,7 +2180,6 @@ fn renew_budget(
     Ok(())
 }
 
-// ---- CERT-8: the carrier on a live loopback TLS peer ----
 // A seeded CA and a leaf for 127.0.0.1, so the roots' digest is fixed and the test's Tls
 // grant pins it.
 type Identity {

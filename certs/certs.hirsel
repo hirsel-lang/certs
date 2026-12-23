@@ -423,7 +423,6 @@ pub fn rotation(tx: store.Tx, h: Tables) -> Result[Option[Rotation], store.Error
     store.fetch(tx, h.kek, EDGE)
 }
 
-// ---- the renewal trigger ----
 pub type Renew: codec + send {
     name: String,
     seq: u64
@@ -471,7 +470,6 @@ fn arm(mut tx: store.Tx, h: Tables, name: String, due: runner.triggers.Due) -> R
     Ok(())
 }
 
-// ---- names: from the catalog only (CERT-1) ----
 pub type DeclarationRefusal: codec + send = NoDnsProvider(String)
 
 fn projected[R](take x: Result[R, store.Error]) -> Result[R, runner.EdgeNamesError] {
@@ -599,7 +597,6 @@ pub fn write_edge_names(
     projected(store.put(mut tx, h.catalog, EDGE, (declarations.catalog, declarations.position)))
 }
 
-// ---- the `dns` table: zone -> granted provider entry (CERT-1) ----
 /// Fallback key in `h.dns` used when a host grants a single `host.certs.dns` entry and no
 /// more-specific zone row matches.
 pub const DEFAULT_DNS_ZONE: String = "*"
@@ -840,7 +837,6 @@ fn reconcile(
     )
 }
 
-// ---- the carrier: the one way a request leaves this Place ----
 pub type Verb: codec + key + send = Fetch | Probe | Submit
 
 /// What the carrier read from the CA: `acme.Response`, as a value that crosses tasks.
@@ -985,7 +981,6 @@ fn carry(
     }
 }
 
-// ---- keys: one per issuance (CERT-6) ----
 type Minted: codec + send {
     key_wrap: Bytes,
     csr: Bytes,
@@ -1032,7 +1027,6 @@ fn mint(p: Seed, take ask: MintAsk) -> Result[Minted, Fault] {
     ))
 }
 
-// ---- one CA request: an outside step ----
 type Outbound: codec + send {
     order: acme.Order,
     account_wrap: Bytes,
@@ -1137,7 +1131,6 @@ fn find(p: Seed, id: Bytes, take a: Outbound) -> Result[Stepped, Fault] waits {
     exchange(p, id, take o, a, true)
 }
 
-// ---- DNS-01: present and clear as outside steps (CERT-2, CERT-4) ----
 type Txt: codec + send {
     entry: String,
     name: String,
@@ -1332,7 +1325,6 @@ fn read_window(p: Seed, id: Bytes, take a: AriAsk) -> Result[Option[acme.Window]
     }
 }
 
-// ---- the budget (CERT-3) ----
 fn events(
     tx: store.Tx,
     h: Tables,
@@ -1435,7 +1427,6 @@ fn gate(
     Ok(None)
 }
 
-// ---- the run's transactions ----
 type Begin: codec + send {
     name: String,
     seq: u64,
@@ -2274,7 +2265,6 @@ fn edge(
     Ok(runner.Answer(value: take value, covers: runner.covers()))
 }
 
-// ---- the Place ----
 pub fn place(mut registry: runner.Registry[Grants, Tables]) -> Result[(), runner.RegisterError] {
     runner.use_trigger_tables(mut registry, trigger_tables)
     runner.register_edge_feed(

@@ -214,7 +214,7 @@ fn signed(algorithm: pki.Signature, message: Bytes, signature: Bytes, key: pki.K
 }
 
 /// verify_certificate gives Wycheproof's answer for every P-256 and Ed25519 signature, and
-/// p256_signature_der writes a fixed-width one as Python cryptography does.
+/// std.x509_build.p256_signature_der writes a fixed-width one as Python cryptography does.
 @test
 fn signatures_match_wycheproof() -> Result[(), ()] {
     let keys = signature_vectors.keys()
@@ -229,7 +229,7 @@ fn signatures_match_wycheproof() -> Result[(), ()] {
         let c = split(row, " ")
         let key: pki.Key = P256Key(hex(keys[number(c[2])]))
         let mut der: Bytes = list.new()
-        let framed = pki.p256_signature_der(mut der, hex(c[4]))
+        let framed = std.x509_build.p256_signature_der(mut der, hex(c[4]))
         if framed != (c[5] != "-") || der != hex(c[5]) {
             fail("ecdsa_secp256r1_sha256_p1363_test tcId \(c[0]) became \(hex_of(der))")
         }

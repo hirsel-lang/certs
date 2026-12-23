@@ -53,7 +53,7 @@ pub type Proof: codec + send =
 
 pub type IpChallenge: codec + key + send = IpHttp01 | IpTlsAlpn01
 
-// Hirsel gap: the core Ip type has no codec. Keep its typed bits in persisted orders.
+// Persisted orders hold an address in this form, so its cases and fields must not change.
 type OrderIp: codec + key + send = IPv4(u32) | IPv6(u64, u64)
 
 fn persist_ip(ip: Ip) -> OrderIp {
@@ -478,7 +478,6 @@ fn challenge_name(challenge: Challenge) -> String {
     }
 }
 
-// ---- requests ----
 fn bare(method: Method, url: String) -> Request {
     Request(method: method, url: string.from(url), body: list.new())
 }
@@ -650,7 +649,6 @@ pub fn request(o: Order, k: Key, r: Random) -> Result[Request, Error] {
     }
 }
 
-// ---- replies ----
 fn utf8(take body: Bytes, fault: Fault) -> Result[String, Error] {
     match string.from_utf8(take body) {
         Ok(take s) => Ok(take s),

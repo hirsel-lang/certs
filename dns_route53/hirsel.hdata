@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/dns_route53",
-    version: "1.2.4",
+    version: "1.2.5",
     min_hirsel: "0.6.0",
     description: Some("Pure step-function DNS-01 ACME challenge provider for Amazon Route 53."),
     topics: Some(["dns", "route53", "aws", "acme", "dns-01"]),

@@ -6,8 +6,6 @@
 //! only they reach Random and Secret. A caller whose key lives elsewhere builds the
 //! to-be-signed bytes, signs them itself and attaches the signature.
 
-// ---- types ----
-
 /// One attribute of a distinguished name. Each becomes its own relative distinguished
 /// name, in list order. Country is two letters A to Z, written as a PrintableString;
 /// the others are UTF8Strings of 1 to 64 bytes (State and Locality: 1 to 128).
@@ -138,8 +136,6 @@ pub type BuildError = Invalid | Sign(KeyError)
 /// not verify.
 pub type ParseError: key = Malformed | Unsupported | BadSignature
 
-// ---- DER writing ----
-
 fn head(mut out: Bytes, tag: u8, len: u64) {
     list.push(mut out, tag)
     if len < 128 {
@@ -187,19 +183,6 @@ fn small(mut out: Bytes, value: u64) {
     let mut word: Bytes = list.with_capacity(8)
     list.put_word_be(mut word, value)
     unsigned(mut out, word)
-}
-
-/// Appends the DER ECDSA-Sig-Value of a 64-byte fixed-width P-256 signature r || s.
-/// false (raw is not 64 bytes) leaves out unchanged.
-pub fn p256_signature_der(mut out: Bytes, raw: Bytes) -> bool {
-    if list.len(raw) != 64 {
-        return false
-    }
-    let mut integers: Bytes = list.with_capacity(70)
-    unsigned(mut integers, list.slice(raw, 0, 32))
-    unsigned(mut integers, list.slice(raw, 32, 64))
-    field(mut out, 0x30, integers)
-    true
 }
 
 fn digits(mut out: Bytes, value: u16) {
@@ -268,8 +251,6 @@ pub fn key_id(public: Key) -> Bytes {
     list.append(mut id, bytebuf.view_inline(digest, 0, 20))
     take id
 }
-
-// ---- names ----
 
 fn printable_country(text: Bytes) -> bool noalloc {
     list.len(text) == 2 && text[0] >= b'A' && text[0] <= b'Z' && text[1] >= b'A' && text[1] <= b'Z'
@@ -457,8 +438,6 @@ fn alternative_names(names: List[GeneralName]) -> Result[Bytes, BuildError] {
     field(mut sequence, 0x30, general)
     Ok(take sequence)
 }
-
-// ---- extensions ----
 
 fn usage_bit(u: KeyUsage) -> u64 noalloc {
     match u {
@@ -687,8 +666,6 @@ fn is_ca(extensions: List[Extension]) -> bool noalloc {
     false
 }
 
-// ---- certificates ----
-
 fn serial_ok(serial: Bytes) -> bool noalloc {
     let end = list.len(serial)
     let mut at = 0u64
@@ -789,7 +766,7 @@ fn signature_bits(public: Key, body: Bytes, raw: Bytes) -> Result[Bytes, BuildEr
     list.push(mut bits, 0u8)
     match public {
         P256Key(point) => {
-            if !p256.verify(point, body, raw) || !p256_signature_der(mut bits, raw) {
+            if !p256.verify(point, body, raw) || !std.x509_build.p256_signature_der(mut bits, raw) {
                 return Error(Invalid)
             }
         },
@@ -902,8 +879,6 @@ pub fn issue(
     signed(mut out, body, issuer.key, issuer.authority.public, r)
 }
 
-// ---- certification requests ----
-
 /// The DER CertificationRequestInfo (RFC 2986 section 4.1): version 0, the subject Name of
 /// attrs, the key and, when extensions is nonempty, one extensionRequest attribute
 /// (RFC 2985 section 5.4.2) holding them. A subjectAltName in a request is not critical.
@@ -968,8 +943,6 @@ pub fn signed_request(
     signed(mut out, info, key, public, r)
 }
 
-// ---- PEM ----
-
 fn pem_bound(der: Bytes) -> u64 noalloc {
     list.len(der) / 48 * 65 + 160
 }
@@ -1014,8 +987,6 @@ pub fn request_from_pem(bundle: Bytes) -> Result[ParsedRequest, ParseError] {
     let der = first_block(bundle, CertificateRequest)?
     parse_request(der)
 }
-
-// ---- DER reading ----
 
 type Span {
     start: u64,

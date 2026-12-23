@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/pki",
-    version: "1.0.0",
+    version: "1.0.1",
     min_hirsel: "0.6.0",
     description: Some(
         "Deterministic X.509 v3 certificate and PKCS #10 request building and parsing for P-256 and Ed25519.",

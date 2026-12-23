@@ -261,7 +261,6 @@ pub fn open_edge_tickets(
     Ok(take keys)
 }
 
-// ---- automatic Place-level ticket rotation trigger ----
 pub type TurnTickets: codec + send {
     seq: u64
 }

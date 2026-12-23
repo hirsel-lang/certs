@@ -154,7 +154,6 @@ fn id_token(text: String) -> bool {
     true
 }
 
-// ---- requests ----
 fn records(p: Provider) -> String {
     let mut out = string.from(BASE)
     string.push(mut out, "/zones/")
@@ -243,7 +242,6 @@ pub fn next(p: Provider, c: Call) -> Next {
     }
 }
 
-// ---- replies ----
 type ListedRecord {
     id: String,
     kind: String,

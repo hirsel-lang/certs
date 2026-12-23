@@ -45,7 +45,6 @@ const ARI_ID: String = "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"
 
 const BASE: String = "https://ca.test"
 
-// ---- the model CA ----
 type OrderState: key = Pending | Ready | Processing | Valid | Invalid
 
 type AuthzState: key = Waiting | Checking | Proved | Refused
@@ -550,7 +549,6 @@ fn serve(mut c: Ca, req: acme.Request) -> acme.Response {
     violate(mut c, "no such resource, or POST-as-GET with a body")
 }
 
-// ---- the driver ----
 // The A.3 public key as an uncompressed point.
 fn point() -> Bytes {
     b"\x04\x7f\xcd\xce\x27\x70\xf6\xc4\x5d\x41\x83\xcb\xee\x6f\xdb\x4b\x7b\x58\x07\x33\x35\x7b\xe9\xef\x13\xba\xcf\x6e\x3c\x7b\xd1\x54\x45\xc7\xf1\x44\xcd\x1b\xbd\x9b\x7e\x87\x2c\xdf\xed\xb9\xee\xb9\xf4\xb3\x69\x5d\x6e\xa9\x0b\x24\xad\x8a\x46\x23\x28\x85\x88\xe5\xad"

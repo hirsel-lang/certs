@@ -228,7 +228,6 @@ fn id_token(text: String) -> bool {
     true
 }
 
-// ---- requests ----
 fn field(name: String, value: String) -> std.http_client.Header {
     std.http_client.Header(
         name: string.from(name),
@@ -451,7 +450,6 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
     }
 }
 
-// ---- replies ----
 fn unescaped(text: String) -> String {
     let mut out = string.new()
     std.string.push_replaced(mut out, text, "&quot;", "\"")
