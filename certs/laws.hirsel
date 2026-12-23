@@ -1434,6 +1434,43 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
     result.unwrap(store.close(take db))
 }
 
+// Whether `name`'s chain is durable and its renewal armed, from the CA's window if `ari`.
+// Naming arms the first run; the transaction that settles a renewal time arms the next.
+fn renewal_armed(dir: Dir, c: Clock, name: String, ari: bool) -> bool waits {
+    let capture = result.unwrap(store.open_read_only(dir, c, runner.triggers.law_options()))
+    let rows: store.Table[
+        String,
+        certs.CertRow,
+    ] = result
+        .unwrap(store.read_only_table(
+        capture,
+        "certs.certs",
+        std.codec.key_string(),
+        std.codec.of(),
+    ))
+    let armed: store.Table[
+        String,
+        u64,
+    ] = result
+        .unwrap(store.read_only_table(
+        capture,
+        "certs.armed",
+        std.codec.key_string(),
+        std.codec.of(),
+    ))
+    let Some(cert) = result.unwrap(store.read_only_get(capture, rows, name)) else {
+        return false
+    }
+    let Some(seq) = result.unwrap(store.read_only_get(capture, armed, name)) else {
+        return false
+    }
+    let windowed = match view cert.ari {
+        Some(_) => true,
+        None => false,
+    }
+    seq > 1u64 && windowed == ari
+}
+
 /// A shortlived IP issuance stores the IP chain and arms renewal in ARI's window,
 /// or around day four when the directory offers no ARI resource.
 @test
@@ -1478,7 +1515,21 @@ fn shortlived_ip_renewal(
                 fail(clone(what))
             }
         }
-        let _ = receive_within(inbox, c, 500u64)
+        let deadline = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
+        while !renewal_armed(dir, c, IP_NAME, ari) {
+            if let Some(take x) = receive_within(inbox, c, 5u64) {
+                let replied = serve(mut model, x, r, host.mono_ns(c))
+                let _ = channel.send(x.reply, Replied(take replied))
+                if let Some(what) = view model.violation {
+                    fail(clone(what))
+                }
+            }
+            if host.mono_ns(c) >= deadline {
+                let mut out = string.from("certs law: the IP renewal was not armed after")
+                string.push(mut out, model.last)
+                fail(take out)
+            }
+        }
         stop_place(take place)
         let mut options = runner.triggers.law_options()
         options.settings.create = Some(false)

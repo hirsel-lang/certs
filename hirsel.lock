@@ -30,7 +30,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/certs@1", LockRow(
             kind: Member(
-                version: "1.1.28",
+                version: "1.1.29",
                 dir: "certs",
             ),
             edges: ["hirsel.ai/acme@1", "hirsel.ai/dns_cloudflare@1", "hirsel.ai/dns_records@1", "hirsel.ai/dns_route53@1", "hirsel.ai/quic@1", "runner@1", "std@1", "store@1"],
