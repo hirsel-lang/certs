@@ -700,7 +700,7 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
             if list.len(arg.entries) == 1u64 {
                 let entry: String = string.from(arg.entries[0u64])
                 if stored(store.fetch(draft, h.dns, DEFAULT_DNS_ZONE))? != Some(clone(entry)) {
-                    stored(store.put(mut draft, h.dns, DEFAULT_DNS_ZONE, take entry))?
+                    stored(store.put(mut draft, h.dns, DEFAULT_DNS_ZONE, entry))?
                 }
             } else if stored(store.fetch(draft, h.dns, DEFAULT_DNS_ZONE))? != None {
                 let _ = stored(store.delete(mut draft, h.dns, DEFAULT_DNS_ZONE))?
@@ -710,7 +710,7 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
                     let mut zone = string.from(entry)
                     string.make_ascii_lower(mut zone)
                     if stored(store.fetch(draft, h.dns, zone))? == None {
-                        stored(store.put(mut draft, h.dns, take zone, clone(entry)))?
+                        stored(store.put(mut draft, h.dns, zone, clone(entry)))?
                     }
                 }
             }

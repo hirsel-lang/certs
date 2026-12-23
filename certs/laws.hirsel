@@ -866,7 +866,7 @@ fn start_place(
             Ok(Starting(_)) => (),
             _ => {
                 match task.join(take running) {
-                    Ok(Error(take problem)) => fail(runner.start_text(take problem)),
+                    Ok(Error(take problem)) => fail(runner.start_text(problem)),
                     Ok(Ok(_)) => fail("certs law: place ended before ready"),
                     Error(_) => fail("certs law: place task failed"),
                 }
@@ -1797,7 +1797,7 @@ fn moved(
         Ok(Ok(_)) => (),
         // The commit that learns of the new claim ends the Place.
         Ok(Error(Open(Store(Fenced(_))))) => (),
-        Ok(Error(take problem)) => fail(runner.start_text(take problem)),
+        Ok(Error(take problem)) => fail(runner.start_text(problem)),
         Error(_) => fail("certs law: the deposed host's task failed"),
     }
     if let Some(what) = view model.violation {

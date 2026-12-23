@@ -39,7 +39,7 @@ const TICKET_STEPS: u64 = 8u64
 /// wrap it under a host-granted `wrap`-only edge KEK.
 pub fn mint_ticket(r: Random, kek: Kek) -> Result[WrappedTicket, Fault] {
     let key = secret.ticket_key(r) ?=> |_| Key
-    wrap_ticket(kek, take key)
+    wrap_ticket(kek, key)
 }
 
 /// Wrap a fresh host-minted key before entering a Store transaction or recorded step.
@@ -171,7 +171,7 @@ pub fn rotate_tickets(
     }
     let snapshot = live_tickets(rows, now)
     if changed {
-        stored(store.put(mut tx, h.ticket_keys, EDGE, take rows))?
+        stored(store.put(mut tx, h.ticket_keys, EDGE, rows))?
     }
     Ok(take snapshot)
 }

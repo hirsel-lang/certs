@@ -278,7 +278,7 @@ fn swap(mut tx: store.Tx, h: Tables, a: Swap) -> Result[(), Fault] {
                     && rows[i].wrapped.kek_gen == was.from
                     && rows[i].wrapped.blob == was.blob {
                     rows[i].wrapped = WrappedTicket(blob: clone(a.blob), kek_gen: a.gen)
-                    stored(store.put(mut tx, h.ticket_keys, EDGE, take rows))?
+                    stored(store.put(mut tx, h.ticket_keys, EDGE, rows))?
                     return Ok(())
                 }
             }

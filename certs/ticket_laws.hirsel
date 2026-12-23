@@ -87,7 +87,7 @@ fn ticket_rotation_keeps_only_live_generations(
         gen: 1u32,
         key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
     )
-    if let Ok(_) = mint_ticket(r, take sealed_kek) {
+    if let Ok(_) = mint_ticket(r, sealed_kek) {
         fail("mint_ticket accepted a guest-sealed KEK")
     }
     let narrowed_broad = result.unwrap(secret.narrow(broad, "wrap"))
