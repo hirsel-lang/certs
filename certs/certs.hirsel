@@ -2533,9 +2533,9 @@ pub fn startup_live(
     ))
 }
 
-/// The installed serving base over `backing`, paired with `startup_closed` and
-/// `startup_live` for `runner.serve_installed` and
-/// `runner.serve_installed_reattaching_front`.
+/// The installed serving base over `backing`, paired with `startup_live` for
+/// `runner.serve_installed` and `runner.serve_installed_reattaching_front`
+/// (with `startup_closed` bound through `runner.launch_factory`).
 pub fn installed_base(
     take backing: runner.Backing,
     sizes: store.Settings,

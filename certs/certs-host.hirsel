@@ -155,8 +155,9 @@ fn grants_of(
     Ok(take grants)
 }
 
-/// Frozen checked startup plan matching `serve`. Callers of `serve` pass
-/// `code.describe(certs.certs_host.startup)` to `runner.launch_factory`.
+/// Frozen checked startup plan for `serve`. Callers pass
+/// `code.describe(certs.certs_host.startup)` to `runner.launch_factory`, which
+/// supplies the plan `serve` reads through `runner.serve_installed`.
 pub fn startup() -> FrozenBytes {
     runner.freeze_startup(Fixed(certs.startup_closed(list.new(), list.new())))
 }
@@ -233,7 +234,6 @@ pub fn serve(
                 entry,
                 a,
                 take base,
-                code.describe(startup),
                 code.describe(provide),
                 take seed,
                 take halting,
