@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@cb2721d8d03a49262cef300103c831ff777bc34f
+      - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
           seed: bootstrap-f6e2ac89
           sha256: 2f310795e2eb3fce91500b24ed748910ea4832680ce69d81d5a9fe9891bf8eb1
@@ -59,7 +59,7 @@ jobs:
           hirsel pack "$PACKAGE" --frozen --package-store vendor -o "$RUNNER_TEMP/$PACKAGE.hirselpkg"
       - name: Prepare release identity
         id: oidc
-        uses: hirsel-lang/.github/.github/actions/oidc-token-command@cb2721d8d03a49262cef300103c831ff777bc34f
+        uses: hirsel-lang/.github/.github/actions/oidc-token-command@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
           environment: release
       - name: Publish the release
