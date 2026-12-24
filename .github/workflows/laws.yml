@@ -47,27 +47,27 @@ jobs:
         hirsel.ai/acme@1/laws/shortlived_ip_order
         hirsel.ai/acme@1/laws/signs_as_rfc_7515_a3_verifies
         hirsel.ai/acme@1/laws/stops_when_the_order_goes_invalid
-        hirsel.ai/certs@1/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows
-        hirsel.ai/certs@1/certs/ticket_place_rotates_and_serves_edge_snapshot
-        hirsel.ai/certs@1/certs/ticket_rotation_keeps_only_live_generations
-        hirsel.ai/certs@1/dns_laws/cloudflare_address_change_has_no_token
-        hirsel.ai/certs@1/dns_laws/dns_provider_wire
-        hirsel.ai/certs@1/dns_laws/route53_address_change_awaits_insync
-        hirsel.ai/certs@1/dns_laws/route53_stored_change_resumes_in_a_new_provider
-        hirsel.ai/certs@1/laws/catalog_converges_https
-        hirsel.ai/certs@1/laws/certs_carrier_doubt_and_unsent
-        hirsel.ai/certs@1/laws/certs_carrier_reads_retry_after_date
-        hirsel.ai/certs@1/laws/certs_carrier_submit_is_jose_post
-        hirsel.ai/certs@1/laws/certs_one_sender
-        hirsel.ai/certs@1/laws/certs_one_sender_two_hosts
-        hirsel.ai/certs@1/laws/certs_unsent_sends_again
-        hirsel.ai/certs@1/laws/edge_feed_grant
-        hirsel.ai/certs@1/laws/host_dns_auto_resolves_single_provider_and_zone_names
-        hirsel.ai/certs@1/laws/key_never_clear_at_rest
-        hirsel.ai/certs@1/laws/latest_quic_identity_rotates
-        hirsel.ai/certs@1/laws/public_suffix_domains
-        hirsel.ai/certs@1/laws/renew_budget
-        hirsel.ai/certs@1/laws/shortlived_ip_renewal
+        hirsel.ai/certs@2/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows
+        hirsel.ai/certs@2/certs/ticket_place_rotates_and_serves_edge_snapshot
+        hirsel.ai/certs@2/certs/ticket_rotation_keeps_only_live_generations
+        hirsel.ai/certs@2/dns_laws/cloudflare_address_change_has_no_token
+        hirsel.ai/certs@2/dns_laws/dns_provider_wire
+        hirsel.ai/certs@2/dns_laws/route53_address_change_awaits_insync
+        hirsel.ai/certs@2/dns_laws/route53_stored_change_resumes_in_a_new_provider
+        hirsel.ai/certs@2/laws/catalog_converges_https
+        hirsel.ai/certs@2/laws/certs_carrier_doubt_and_unsent
+        hirsel.ai/certs@2/laws/certs_carrier_reads_retry_after_date
+        hirsel.ai/certs@2/laws/certs_carrier_submit_is_jose_post
+        hirsel.ai/certs@2/laws/certs_one_sender
+        hirsel.ai/certs@2/laws/certs_one_sender_two_hosts
+        hirsel.ai/certs@2/laws/certs_unsent_sends_again
+        hirsel.ai/certs@2/laws/edge_feed_grant
+        hirsel.ai/certs@2/laws/host_dns_auto_resolves_single_provider_and_zone_names
+        hirsel.ai/certs@2/laws/key_never_clear_at_rest
+        hirsel.ai/certs@2/laws/latest_quic_identity_rotates
+        hirsel.ai/certs@2/laws/public_suffix_domains
+        hirsel.ai/certs@2/laws/renew_budget
+        hirsel.ai/certs@2/laws/shortlived_ip_renewal
         refusals/txt-address.hirsel
         refusals/txt-https.hirsel
         hirsel.ai/dns_cloudflare@1/laws/address_records

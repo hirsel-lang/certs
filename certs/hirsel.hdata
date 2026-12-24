@@ -1,6 +1,6 @@
 pkg_v1.Package(
     name: "hirsel.ai/certs",
-    version: "1.1.31",
+    version: "2.0.0",
     min_hirsel: "0.6.0",
     description: Some(
         "Durable ACME certificate issuance, renewal, and TLS ticket-key management Place.",
@@ -26,8 +26,8 @@ pkg_v1.Package(
             "quic",
             Published(
                 package: "hirsel.ai/quic",
-                major: 1,
-                root: "sha256:38643a2162ca662b738a5256c9fb8747f34d7924b2ba8f827854f8c16471be5d",
+                major: 3,
+                root: "sha256:56ccf80bd042825c2b898ea7cdc56aa75f4c90465777e3267ac61aa7275420f5",
                 locator: Store,
                 authority: [Net, Clock, Random, Secret],
             ),
@@ -97,7 +97,7 @@ pkg_v1.Package(
         ],
         runs: [
             (
-                "hirsel.ai/certs@1/certs/ticket_rotation_keeps_only_live_generations",
+                "hirsel.ai/certs@2/certs/ticket_rotation_keeps_only_live_generations",
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Clock,
@@ -118,7 +118,7 @@ pkg_v1.Package(
                 ),
             ),
             (
-                "hirsel.ai/certs@1/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows",
+                "hirsel.ai/certs@2/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows",
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Clock,
@@ -134,7 +134,7 @@ pkg_v1.Package(
                 ),
             ),
             (
-                "hirsel.ai/certs@1/certs/ticket_place_rotates_and_serves_edge_snapshot",
+                "hirsel.ai/certs@2/certs/ticket_place_rotates_and_serves_edge_snapshot",
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
                         Clock,

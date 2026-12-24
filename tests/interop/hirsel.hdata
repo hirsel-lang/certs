@@ -18,7 +18,7 @@ pkg_v1.Package(
             "certs",
             Path(
                 package: "hirsel.ai/certs",
-                major: 1,
+                major: 2,
                 path: "../../certs",
                 authority: [
                     Dir,
