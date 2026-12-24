@@ -30,7 +30,7 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/certs@1", LockRow(
             kind: Member(
-                version: "1.1.30",
+                version: "1.1.31",
                 dir: "certs",
             ),
             edges: ["hirsel.ai/acme@1", "hirsel.ai/dns_cloudflare@1", "hirsel.ai/dns_records@1", "hirsel.ai/dns_route53@1", "hirsel.ai/quic@1", "runner@1", "std@1", "store@1"],
@@ -113,8 +113,8 @@ pkg_v1.Lock(
         )),
         ("hirsel.ai/s3@2", LockRow(
             kind: Published(
-                version: "2.0.1",
-                root: "sha256:2c08ac7047a7671861aa00d1619d709ba25af46ca466a38013b1f93cfbcb2786",
+                version: "2.0.6",
+                root: "sha256:96e98f3efe04596996f86bdf5e290aff9f61e25cff21a322e4a1bf1eda38346f",
                 source: Via("runner@1"),
             ),
             edges: ["hirsel.ai/aws_sigv4@1", "std@1"],
