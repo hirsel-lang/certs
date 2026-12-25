@@ -254,10 +254,7 @@ fn over_https(
     headers: List[std.http_client.Header],
     body: List[std.http_client.Segment],
 ) -> Carried waits {
-    let deadline = int.saturating_add(
-        host.mono_ns(line.clock),
-        int.saturating_mul(line.wait_ms, 1000000u64),
-    )
+    let deadline = std.clock.deadline_after_ms(host.mono_ns(line.clock), line.wait_ms)
     let Some(o) = origin_of(url) else {
         return Unsent
     }

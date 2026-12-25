@@ -2231,6 +2231,249 @@ fn renew_budget(
     Ok(())
 }
 
+fn retry_reply(
+    n: Net,
+    tasks: Tasks,
+    c: Clock,
+    x: certs.Exchange,
+    status: String,
+    retry: String,
+    body: Bytes,
+) -> certs.Reply waits {
+    let mut head = string.from("HTTP/1.1 ")
+    string.push(mut head, status)
+    string.push(mut head, "\r\nRetry-After: ")
+    string.push(mut head, retry)
+    string.push(mut head, "\r\nContent-Length: \(list.len(body))\r\n\r\n")
+    let mut wire = string.into_bytes(take head)
+    list.append(mut wire, body)
+    let line = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
+    let at = string.slice(x.url, string.byte_len(BASE), string.byte_len(x.url))
+    let (_, take carried) = against_peer(n, tasks, take line, x.verb, at, x.body, Some(take wire))
+    let Replied(take reply) = take carried else {
+        fail("certs law: the loopback CA reply did not reach the carrier")
+    }
+    take reply
+}
+
+const EPOCH: u64 = 1767225600000u64
+
+const MINUTE: u64 = 60000u64
+
+fn renewal_reply(
+    mut model: Ca,
+    mut ari_url: String,
+    x: certs.Exchange,
+    r: Random,
+    c: Clock,
+    n: Net,
+    tasks: Tasks,
+) -> certs.Reply waits {
+    let at = host.wall_ms(c) - EPOCH
+    if std.string.starts_with(x.url, "https://ca.test/renewal-info/") {
+        if x.verb != Fetch || list.len(model.orders) != 1u64 {
+            fail("certs law: ARI must read the installed certificate")
+        }
+        string.push(mut model.last, " ARI")
+        if at == 0u64 {
+            ari_url = clone(x.url)
+            return retry_reply(
+                n,
+                tasks,
+                c,
+                x,
+                "200 OK",
+                "Thu, 01 Jan 2026 00:01:00 GMT",
+                b"{\"suggestedWindow\":{\"start\":\"2026-01-01T00:10:00Z\",\"end\":\"2026-01-01T00:10:00.001Z\"}}",
+            )
+        }
+        if x.url != ari_url {
+            fail("certs law: restart changed the ARI certificate identifier")
+        }
+        if at == MINUTE {
+            return retry_reply(n, tasks, c, x, "503 Service Unavailable", "60", b"")
+        }
+        if at == 2u64 * MINUTE {
+            return retry_reply(
+                n,
+                tasks,
+                c,
+                x,
+                "200 OK",
+                "3600",
+                b"{\"suggestedWindow\":{\"start\":\"2026-01-01T00:04:00Z\",\"end\":\"2026-01-01T00:04:00.001Z\"}}",
+            )
+        }
+        fail("certs law: unexpected ARI read")
+    }
+    let mut reply = serve(mut model, x, r, at * 1000000u64)
+    if let Some(what) = view model.violation {
+        fail(clone(what))
+    }
+    if at == 4u64 * MINUTE && x.url == path("/dir") {
+        return retry_reply(n, tasks, c, x, "200 OK", "60", reply.body)
+    }
+    if x.url == numbered("/finalize/", 2u64) {
+        reply.retry_after_ms = Some(MINUTE)
+    }
+    take reply
+}
+
+@test
+fn renewal_survives_restart(
+    d: Dir,
+    real: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
+    let dir = fresh_dir(d)
+    let (c, take wall) = provide.clock(0u64, EPOCH)
+    let mut hand = take wall
+    name_it(dir, c, r, tasks, Http01)
+    let mut model = ca(r, true, None)
+    model.ari = true
+    let mut ari_url = string.new()
+    let mut original: Bytes = list.new()
+    for (
+        minute,
+        expected,
+    ) in [
+        (
+            0u64,
+            " /dir /nonce /acct /order /authz/1 /chall/1 /authz/1 /order/1 /finalize/1 /order/1 /cert/1 ARI",
+        ),
+        (1u64, " ARI"),
+        (2u64, " ARI"),
+        (4u64, " /dir"),
+        (5u64, " /nonce /order"),
+        (6u64, " /dir /nonce /order /authz/2 /chall/2 /authz/2 /order/2 /finalize/2"),
+        (7u64, " /order/2 /cert/2"),
+    ] {
+        for early in [true, false] {
+            if early && minute == 0u64 {
+                continue
+            }
+            let now = EPOCH
+                + minute * MINUTE -
+                if early {
+                    1u64
+                } else {
+                    0u64
+                }
+            clock.set_wall(mut hand, now)
+            model.last = string.new()
+            let (
+                carrier,
+                inbox,
+            ): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+            let (
+                dns,
+                _,
+            ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+            let mut cfg = settings_over(
+                runner.disk_backing(dir),
+                runner.triggers.law_options().settings,
+                c,
+                r,
+                tasks,
+                n,
+                carrier,
+                dns,
+                law_config(),
+                now,
+                trace_sink,
+            )
+            cfg.idle = Some(1u64)
+            let _ = take carrier
+            let Running(handle: take handle, stop: take stop) = start_place(tasks, take cfg)
+            let until = std.clock.deadline_after_ms(host.mono_ns(real), 20000u64)
+            loop {
+                let tick = std.clock.deadline_after_ms(host.mono_ns(real), 5u64)
+                match channel.receive_until(inbox, At(real, tick)) {
+                    Ok(take x) => {
+                        if early {
+                            fail("certs law: early request at \(now) to \(x.url)")
+                        }
+                        let reply = renewal_reply(mut model, mut ari_url, x, r, c, n, tasks)
+                        result.unwrap(channel.send(x.reply, Replied(take reply)))
+                    },
+                    Error(Closed) => break,
+                    Error(_) => {
+                        let next = std.clock.deadline_after_ms(host.mono_ns(c), 5u64)
+                        clock.advance_to(mut hand, next)
+                    },
+                }
+                if host.mono_ns(real) >= until {
+                    fail("certs law: did not park at \(now) after \(model.last)")
+                }
+            }
+            let _ = result.unwrap(task.join(take handle))
+            let _ = take stop
+            if !early && model.last != expected {
+                fail("certs law: wrong renewal trace at \(now) got \(model.last)")
+            }
+            let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+            let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
+            let read = store.run(
+                mut db,
+                None,
+                store.copy_env(h),
+                fn(
+                    mut tx,
+                    tables,
+                ) -> Result[(Option[certs.CertRow], Option[certs.Pending]), store.Error] {
+                    Ok((certs.certificate(tx, tables, NAME)?, certs.pending(tx, tables, NAME)?))
+                },
+            )
+            let (Some(take cert), take pending) = commit(mut db, take read) else {
+                fail("certs law: no served certificate after restart")
+            }
+            result.unwrap(store.close(take db))
+            if minute == 0u64 {
+                original = clone(cert.key_wrap)
+                model.limit_ms = Some(MINUTE)
+                model.ari = false
+            }
+            let elapsed = now - EPOCH
+            if elapsed < 7u64 * MINUTE {
+                let renewal = if elapsed < 2u64 * MINUTE {
+                    10u64
+                } else {
+                    4u64
+                }
+                if cert.chain != model.chains[0u64]
+                    || cert.key_wrap != original
+                    || cert.renew_at != EPOCH + renewal * MINUTE {
+                    fail("certs law: lost the serving identity or wrong renewal window at \(now)")
+                }
+            } else if cert.chain != model.chains[1u64]
+                || cert.key_wrap == original
+                || cert.chain == model.chains[0u64] {
+                fail("certs law: replacement did not switch both key and chain")
+            }
+            if elapsed >= 4u64 * MINUTE && elapsed < 7u64 * MINUTE {
+                let Some(order) = view pending else {
+                    fail("certs law: delayed order disappeared")
+                }
+                let attempts = if elapsed < 5u64 * MINUTE {
+                    0u32
+                } else {
+                    1u32
+                }
+                if order.retry_at != EPOCH + (elapsed / MINUTE + 1u64) * MINUTE
+                    || order.attempt != attempts {
+                    fail("certs law: lost the CA deadline or counted a poll as a failure")
+                }
+            } else if let Some(_) = view pending {
+                fail("certs law: unexpected pending order")
+            }
+        }
+    }
+    Ok(())
+}
+
 // A seeded CA and a leaf for 127.0.0.1, so the roots' digest is fixed and the test's Tls
 // grant pins it.
 type Identity {

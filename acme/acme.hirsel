@@ -1027,7 +1027,7 @@ fn is(m: Option[String], want: String) -> bool {
     }
 }
 
-type Moved = Go(Option[u64]) | Chain(Bytes, Endpoints) | Stop(Failure)
+type Moved = Go | Chain(Bytes, Endpoints) | Stop(Failure)
 
 // RFC 8555 section 7.1.6. A pending new order starts authorization; a pending
 // order read during polling stays there.
@@ -1038,7 +1038,6 @@ fn order_moved(
     creating: bool,
     take body: Bytes,
     status: u16,
-    retry: Option[u64],
 ) -> Result[Moved, Error] {
     let s = utf8(take body, OrderObject)?
     let seen = std.json.decode(s, read_order) ?=> |_| Malformed(OrderObject)
@@ -1080,7 +1079,7 @@ fn order_moved(
     } else {
         return Error(Malformed(OrderObject))
     }
-    Ok(Go(retry))
+    Ok(Go)
 }
 
 // A challenge must bind a typed identifier requested by this order (RFC 8555 section 7.5).
@@ -1124,7 +1123,6 @@ fn authorization_moved(
     public: Bytes,
     take body: Bytes,
     status: u16,
-    retry: Option[u64],
 ) -> Result[Moved, Error] {
     let s = utf8(take body, Authorization)?
     let seen = std.json.decode(s, read_authorization) ?=> |_| Malformed(Authorization)
@@ -1143,7 +1141,7 @@ fn authorization_moved(
     if is(state, "valid") {
         let _ = list.remove(mut authz.remaining, 0u64)
         authz.pending = None
-        return Ok(Go(None))
+        return Ok(Go)
     }
     let kind = challenge_for(subject)
     let want = challenge_name(kind)
@@ -1167,7 +1165,7 @@ fn authorization_moved(
         return Ok(Stop(Validation(take cause)))
     }
     if let Some(Marked(..)) = view authz.pending {
-        return Ok(Go(retry))
+        return Ok(Go)
     }
     let Some(take offered) = take chosen else {
         return Ok(Stop(Unoffered))
@@ -1187,7 +1185,7 @@ fn authorization_moved(
         url: take challenge_url,
         proof: prove(kind, name, challenge_token, print),
     ))
-    Ok(Go(None))
+    Ok(Go)
 }
 
 fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, Error] {
@@ -1206,13 +1204,13 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
     if status < 200 || status >= 300 {
         let refusal = rejection(take body, status, retry)
         if refusal.kind == "badNonce" {
-            return Ok(Go(None))
+            return Ok(Go)
         }
         if was == FindAccount && refusal.kind == "accountDoesNotExist" {
             if let EnsureAccount(lookup_only: mut lookup, ..) = o.phase {
                 lookup = false
             }
-            return Ok(Go(None))
+            return Ok(Go)
         }
         return Ok(Stop(Rejected(take refusal)))
     }
@@ -1220,7 +1218,7 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
         if o.nonce == None {
             return Error(Malformed(Nonce))
         }
-        return Ok(Go(None))
+        return Ok(Go)
     }
     let old_phase = replace(mut o.phase, Dead)
     match take old_phase {
@@ -1242,7 +1240,7 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
             } else {
                 CreateOrder(endpoints: take directory)
             }
-            Ok(Go(None))
+            Ok(Go)
         },
         EnsureAccount(endpoints: take e, ..) => {
             let Some(take account_url) = take location else {
@@ -1250,13 +1248,13 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
             }
             o.account.url = Some(take account_url)
             o.phase = CreateOrder(endpoints: take e)
-            Ok(Go(None))
+            Ok(Go)
         },
         CreateOrder(endpoints: take e) => {
             let Some(take order_url) = take location else {
                 return Error(Malformed(Location))
             }
-            order_moved(mut o, take e, take order_url, true, take body, status, retry)
+            order_moved(mut o, take e, take order_url, true, take body, status)
         },
         Authorize(endpoints: take e, order_url: take url, authz: take authz) => {
             let mut current = take authz
@@ -1267,11 +1265,11 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
                     return Error(Malformed(ChallengeObject))
                 }
                 current.pending = Some(Marked(url: take target, proof: take proof))
-                Go(retry)
+                Go
             } else {
-                authorization_moved(o.subject, mut current, public, take body, status, retry)?
+                authorization_moved(o.subject, mut current, public, take body, status)?
             }
-            if let Go(_) = view moved {
+            if let Go = view moved {
                 o.phase = if list.len(current.remaining) == 0u64 {
                     PollOrder(endpoints: take e, order_url: take url)
                 } else {
@@ -1303,17 +1301,17 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
                 order_url: take order_url,
                 authz: AuthzState(remaining: take remaining, pending: Some(take pending)),
             )
-            Ok(Go(None))
+            Ok(Go)
         },
         Finalize(
             endpoints: take e,
             order_url: take url,
             ..,
-        ) => order_moved(mut o, take e, take url, false, take body, status, retry),
+        ) => order_moved(mut o, take e, take url, false, take body, status),
         PollOrder(
             endpoints: take e,
             order_url: take url,
-        ) => order_moved(mut o, take e, take url, false, take body, status, retry),
+        ) => order_moved(mut o, take e, take url, false, take body, status),
         Download(endpoints: take e, ..) => {
             o.phase = Issued
             Ok(Chain(take body, take e))
@@ -1339,8 +1337,9 @@ pub fn step(
     take reply: Response,
 ) -> Result[(Order, Next), Error] {
     let mut next = take o
+    let after = reply.retry_after_ms
     match advance(mut next, k.public, take reply)? {
-        Go(after) => {
+        Go => {
             let wanted = request(next, k, r)?
             Ok((take next, Send(take wanted, after)))
         },
