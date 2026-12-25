@@ -1,0 +1,738 @@
+// Class-level deterministic-PRNG leaf DER, PEM chain, IdentityMaterial, and PSL/Punycode
+// fuzz/security oracle laws for hirsel.ai/certs.
+
+type LeafRng {
+    state: u64
+}
+
+fn leaf_rng_next(mut g: LeafRng) -> u64 {
+    g.state = int.wrapping_add(g.state, 0x9e3779b97f4a7c15u64)
+    let mut z = g.state
+    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9u64)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111ebu64)
+    z ^ (z >> 31)
+}
+
+fn leaf_rng_u8(mut g: LeafRng) -> u8 {
+    int.truncate(leaf_rng_next(mut g) & 0xffu64)
+}
+
+fn leaf_rng_below(mut g: LeafRng, bound: u64) -> u64 {
+    leaf_rng_next(mut g) % bound
+}
+
+fn leaf_der_tlv(tag: u8, body: Bytes) -> Bytes {
+    let n = list.len(body)
+    let mut out: Bytes = list.with_capacity(n + 6u64)
+    list.push(mut out, tag)
+    if n < 128u64 {
+        list.push(mut out, int.truncate(n))
+    } else if n < 256u64 {
+        list.push(mut out, 0x81u8)
+        list.push(mut out, int.truncate(n))
+    } else {
+        list.push(mut out, 0x82u8)
+        list.push(mut out, int.truncate((n >> 8u64) & 0xffu64))
+        list.push(mut out, int.truncate(n & 0xffu64))
+    }
+    list.append(mut out, body)
+    take out
+}
+
+fn leaf_der_seq(parts: List[Bytes]) -> Bytes {
+    let mut body: Bytes = list.new()
+    for p in parts {
+        list.append(mut body, p)
+    }
+    leaf_der_tlv(0x30u8, body)
+}
+
+fn leaf_forged_cert(
+    version: Bytes,
+    serial: Bytes,
+    inner_alg: Bytes,
+    issuer: Bytes,
+    val_der: Bytes,
+    opt_tail: Bytes,
+    outer_alg: Bytes,
+    sig_bits: Bytes,
+) -> Bytes {
+    let mut tbs_body: Bytes = list.new()
+    list.append(mut tbs_body, version)
+    list.append(mut tbs_body, serial)
+    list.append(mut tbs_body, inner_alg)
+    list.append(mut tbs_body, issuer)
+    list.append(mut tbs_body, val_der)
+    // subject, subjectPublicKeyInfo
+    list.append(mut tbs_body, b"\x30\x00\x30\x00")
+    list.append(mut tbs_body, opt_tail)
+    let tbs = leaf_der_tlv(0x30u8, tbs_body)
+    let mut outer: Bytes = list.new()
+    list.append(mut outer, tbs)
+    list.append(mut outer, outer_alg)
+    list.append(mut outer, sig_bits)
+    leaf_der_tlv(0x30u8, outer)
+}
+
+fn leaf_cert_row(chain: Bytes, not_before: u64, not_after: u64) -> CertRow {
+    CertRow(
+        chain: clone(chain),
+        key_wrap: b"\x01\x02\x03\x04",
+        kek_gen: 1u32,
+        not_before: not_before,
+        not_after: not_after,
+        renew_at: not_before,
+        ari: None,
+    )
+}
+
+/// Class-level leaf DER canonicalization, PEM chain validation, IdentityMaterial, and
+/// PSL/Punycode fuzz/security oracle.
+@test
+fn leaf_der_pem_and_psl_fuzz_oracle() -> Result[(), ()] {
+    let alg_p256 = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
+    let alg_ed = b"\x30\x05\x06\x03\x2b\x65\x70"
+    let issuer_ok = b"\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03ca1"
+    let sig_ok = b"\x03\x05\x00\x01\x02\x03\x04"
+    let val_ok = leaf_der_seq([
+        leaf_der_tlv(0x17u8, b"240101000000Z"),
+        leaf_der_tlv(0x17u8, b"300101000000Z"),
+    ])
+
+    // 1. Positive DER validity checks: v3, implicit v1, 2049->2050 switch, leap days.
+    let good_v3 = leaf_forged_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x01",
+        alg_p256,
+        issuer_ok,
+        val_ok,
+        b"\xa3\x02\x30\x00",
+        alg_p256,
+        sig_ok,
+    )
+    let (nb, na) = option.unwrap(validity(good_v3))
+    assert(nb == 1704067200000u64 && na == 1893456000000u64)
+    let good_v1 = leaf_forged_cert(
+        b"",
+        b"\x02\x01\x02",
+        alg_p256,
+        issuer_ok,
+        val_ok,
+        b"",
+        alg_p256,
+        sig_ok,
+    )
+    assert(validity(good_v1) == Some((1704067200000u64, 1893456000000u64)))
+    let good_2050 = leaf_forged_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x03",
+        alg_p256,
+        issuer_ok,
+        leaf_der_seq([
+            leaf_der_tlv(0x17u8, b"491231235959Z"),
+            leaf_der_tlv(0x18u8, b"20500101000000Z"),
+        ]),
+        b"",
+        alg_p256,
+        sig_ok,
+    )
+    let (nb50, na50) = option.unwrap(validity(good_2050))
+    assert(na50 == nb50 + 1000u64)
+    let good_leap = leaf_forged_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x04",
+        alg_p256,
+        issuer_ok,
+        leaf_der_seq([
+            leaf_der_tlv(0x17u8, b"000229000000Z"),
+            leaf_der_tlv(0x18u8, b"24000229000000Z"),
+        ]),
+        b"",
+        alg_p256,
+        sig_ok,
+    )
+    assert(validity(good_leap) != None)
+
+    // 2. Exhaustive prefix truncations + deep nesting (32..256).
+    for cut in 0u64 .. list.len(good_v3) {
+        if validity(list.slice(good_v3, 0u64, cut)) != None {
+            fail("validity accepted truncated prefix \(cut)")
+        }
+    }
+    for depth in [32u64, 64u64, 128u64, 256u64] {
+        let mut nested: Bytes = b"\x05\x00"
+        for _ in 0u64 .. depth {
+            nested = leaf_der_tlv(0x30u8, nested)
+        }
+        if validity(nested) != None {
+            fail("validity accepted deeply nested SEQUENCE of depth \(depth)")
+        }
+    }
+
+    // 3. Targeted canonical-DER & RFC 5280 violation matrix on validity().
+    let bad_certs: List[
+        (String, Bytes),
+    ] = [
+        ("indefinite length", b"\x30\x80\x30\x00\x00\x00"),
+        ("non-minimal length 0x81 0x02", b"\x30\x81\x02\x05\x00"),
+        ("leading zero length 0x82 0x00 0x02", b"\x30\x82\x00\x02\x05\x00"),
+        ("5-byte length overflow", b"\x30\x85\x01\x00\x00\x00\x01\x00"),
+        ("high-tag 0x1f", b"\x1f\x01\x00"),
+        ("EOC 0x00", b"\x00\x00"),
+        (
+            "explicit v1",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x00",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "v2",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x01",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "v4",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x03",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "v1 with extensions",
+            leaf_forged_cert(
+                b"",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"\xa3\x02\x30\x00",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "v1 with issuerUniqueID",
+            leaf_forged_cert(
+                b"",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"\x81\x02\x00\xaa",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "zero serial",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x00",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "negative serial",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\xff",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "non-minimal serial 00 01",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x02\x00\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "21-byte serial",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x15\x00\x80\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "outer/inner signatureAlgorithm mismatch",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_ed,
+                sig_ok,
+            ),
+        ),
+        (
+            "empty issuer",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                b"\x30\x00",
+                val_ok,
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "signature unused bits = 1",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                b"\x03\x05\x01\x01\x02\x03\x04",
+            ),
+        ),
+        (
+            "empty signature bitstring",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"",
+                alg_p256,
+                b"\x03\x01\x00",
+            ),
+        ),
+        (
+            "GeneralizedTime in 1950",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x18u8, b"19500101000000Z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "GeneralizedTime in 2024",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x18u8, b"20240101000000Z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "GeneralizedTime in 2049",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                    leaf_der_tlv(0x18u8, b"20491231235959Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "leap second 60",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101235960Z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "bad leap day 2023-02-29",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"230229000000Z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "bad century leap 2100-02-29",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                    leaf_der_tlv(0x18u8, b"21000229000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "fractional seconds .5Z",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000.5Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "missing Z",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101000000z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "notBefore == notAfter",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "notBefore > notAfter",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "trailing element inside Validity",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                leaf_der_seq([
+                    leaf_der_tlv(0x17u8, b"240101000000Z"),
+                    leaf_der_tlv(0x18u8, b"20500101000000Z"),
+                    b"\x05\x00",
+                ]),
+                b"",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "trailing element inside TBS",
+            leaf_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                val_ok,
+                b"\x05\x00",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+    ]
+    for (label, der) in bad_certs {
+        if validity(der) != None {
+            fail("validity accepted invalid DER: \(label)")
+        }
+    }
+    for extra in [b"\x00", b"\xff", b"\x30\x00"] {
+        let mut tail = clone(good_v3)
+        list.append(mut tail, extra)
+        if validity(tail) != None {
+            fail("validity accepted trailing garbage")
+        }
+    }
+
+    // 4. PEM chain & identity_material() security oracle.
+    let mut valid_pem: Bytes = list.new()
+    result.unwrap(std.pem.write(mut valid_pem, Certificate, good_v3, 65536u64))
+    assert(leaf(valid_pem) == Some(clone(good_v3)))
+    assert(result.is_ok(identity_material(leaf_cert_row(valid_pem, nb, na))))
+    let mut two_cert_pem = clone(valid_pem)
+    result.unwrap(std.pem.write(mut two_cert_pem, Certificate, good_v1, 65536u64))
+    assert(leaf(two_cert_pem) == Some(clone(good_v3)))
+    assert(result.is_ok(identity_material(leaf_cert_row(two_cert_pem, nb, na))))
+    // Reversed row validity must be refused by identity_material.
+    if result.is_ok(identity_material(leaf_cert_row(valid_pem, na, nb)))
+        || result.is_ok(identity_material(leaf_cert_row(valid_pem, nb, nb))) {
+        fail("identity_material accepted reversed or zero-length row validity")
+    }
+    // Wrong PEM labels and poisoned multi-block chains must be refused by BOTH leaf() & identity_material().
+    let mut csr_pem: Bytes = list.new()
+    result.unwrap(std.pem.write(mut csr_pem, CertificateRequest, good_v3, 65536u64))
+    let mut pub_pem: Bytes = list.new()
+    result.unwrap(std.pem.write(mut pub_pem, PublicKey, good_v3, 65536u64))
+    let mut poisoned_label = clone(valid_pem)
+    list.append(mut poisoned_label, csr_pem)
+    let mut poisoned_corrupt = clone(valid_pem)
+    result
+        .unwrap(std.pem.write(mut poisoned_corrupt, Certificate, b"\x30\x03\x02\x01\x00", 65536u64))
+    let mut poisoned_b64 = clone(valid_pem)
+    list.append(mut poisoned_b64, b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n")
+    let mut empty_cert_pem: Bytes = list.new()
+    list.append(mut empty_cert_pem, b"-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n")
+    let bad_pems: List[
+        (String, Bytes),
+    ] = [
+        ("empty", b""),
+        ("non-PEM text", b"hello world"),
+        ("CERTIFICATE REQUEST label", csr_pem),
+        ("PUBLIC KEY label", pub_pem),
+        ("valid cert + non-cert second block", poisoned_label),
+        ("valid cert + corrupt DER second cert", poisoned_corrupt),
+        ("valid cert + bad base64 second block", poisoned_b64),
+        ("empty certificate block", empty_cert_pem),
+    ]
+    for (label, pem) in bad_pems {
+        if leaf(pem) != None {
+            fail("leaf() accepted invalid PEM: \(label)")
+        }
+        if result.is_ok(identity_material(leaf_cert_row(pem, nb, na))) {
+            fail("identity_material() accepted invalid PEM: \(label)")
+        }
+    }
+
+    // 5. 1,500 deterministic PRNG DER & PEM streams + 600 structured DER mutations.
+    let mut g = LeafRng(state: 0xce775a5a1u64)
+    let tags: Bytes = b"\x30\x02\x03\x17\x18\x80\x81\x82\xa0\xa3\x1f\x00\xff"
+    for case_i in 0u64 .. 1500u64 {
+        let len = leaf_rng_below(mut g, 180u64)
+        let mut buf: Bytes = list.with_capacity(len + 64u64)
+        let mode = case_i % 4u64
+        if mode == 0u64 {
+            for _ in 0u64 .. len {
+                list.push(mut buf, leaf_rng_u8(mut g))
+            }
+        } else if mode == 1u64 {
+            list.push(mut buf, 0x30u8)
+            for _ in 0u64 .. len {
+                if leaf_rng_below(mut g, 3u64) == 0u64 {
+                    list.push(mut buf, tags[leaf_rng_below(mut g, list.len(tags))])
+                } else {
+                    list.push(mut buf, leaf_rng_u8(mut g))
+                }
+            }
+        } else if mode == 2u64 {
+            list.append(mut buf, b"-----BEGIN CERTIFICATE-----\n")
+            for _ in 0u64 .. len {
+                list.push(mut buf, leaf_rng_u8(mut g))
+            }
+            list.append(mut buf, b"\n-----END CERTIFICATE-----\n")
+        } else {
+            list.push(mut buf, 0x30u8)
+            list.push(mut buf, 0x80u8 | int.truncate(leaf_rng_below(mut g, 8u64)))
+            for _ in 0u64 .. len {
+                list.push(mut buf, leaf_rng_u8(mut g))
+            }
+        }
+        if validity(buf) != None {
+            fail("validity accepted PRNG stream \(case_i)")
+        }
+        if leaf(buf) != None {
+            fail("leaf accepted PRNG stream \(case_i)")
+        }
+        if result.is_ok(identity_material(leaf_cert_row(buf, nb, na))) {
+            fail("identity_material accepted PRNG stream \(case_i)")
+        }
+    }
+    let n_v3 = list.len(good_v3)
+    for m_i in 0u64 .. 600u64 {
+        let mut m = clone(good_v3)
+        let pos = leaf_rng_below(mut g, n_v3)
+        let op = leaf_rng_below(mut g, 4u64)
+        if op == 0u64 {
+            m[pos] = m[pos] ^ (1u8 << int.truncate(leaf_rng_below(mut g, 8u64)))
+        } else if op == 1u64 {
+            m[pos] = tags[leaf_rng_below(mut g, list.len(tags))]
+        } else if op == 2u64 {
+            let mut cut: Bytes = list.with_capacity(n_v3)
+            list.append(mut cut, list.slice(m, 0u64, pos))
+            if pos + 1u64 < n_v3 {
+                list.append(mut cut, list.slice(m, pos + 1u64, n_v3))
+            }
+            m = take cut
+        } else {
+            list.push(mut m, leaf_rng_u8(mut g))
+        }
+        if let Some((b_ms, a_ms)) = validity(m) {
+            if b_ms >= a_ms {
+                fail("mutated cert \(m_i) yielded non-increasing validity")
+            }
+        }
+    }
+
+    // 6. PSL & Punycode security oracle (injection, control chars, Unicode overflow, 500 PRNG).
+    assert(registered("a.b.example.com") == Some("example.com"))
+    assert(registered("a.b.example.com.") == Some("example.com."))
+    assert(registered("foo.co.uk") == Some("foo.co.uk"))
+    assert(registered("co.uk") == None)
+    assert(domain_bucket("*.Example.COM.") == "domain/example.com")
+    let bad_psl: List[
+        String,
+    ] = [
+        "",
+        ".",
+        "..",
+        ".example.com",
+        "a..b.com",
+        "a.com\x00.evil.com",
+        "a.com\n.evil.com",
+        "a.com\r.evil.com",
+        "a.com\t.evil.com",
+        "a b.example.com",
+        "com|evil.com",
+        "foo|bar.co.uk",
+        "a\x7f.example.com",
+    ]
+    for bad in bad_psl {
+        if registered(bad) != None {
+            fail("registered() accepted malformed/injected domain: \(bad)")
+        }
+    }
+    // Adversarial long Unicode labels (must never panic on Punycode encoding).
+    let mut long_uni = string.new()
+    for _ in 0u64 .. 120u64 {
+        string.push(mut long_uni, "ü")
+    }
+    let uni_host = "\(long_uni).example.com"
+    let _ = registered(uni_host)
+    let _ = domain_bucket(uni_host)
+    let mut emoji_uni = string.new()
+    for _ in 0u64 .. 80u64 {
+        string.push(mut emoji_uni, "🚀")
+    }
+    let _ = registered("\(emoji_uni).co.uk")
+    let _ = domain_bucket("\(emoji_uni).co.uk")
+    let psl_chars: Bytes = b"aA0-.*| \x00\n\r\t\x7f"
+    for p_i in 0u64 .. 500u64 {
+        let len = leaf_rng_below(mut g, 64u64)
+        let mut raw: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            if p_i % 5u64 == 0u64 && leaf_rng_below(mut g, 4u64) == 0u64 {
+                list.append(mut raw, b"\xc3\xbc")
+            } else {
+                list.push(mut raw, psl_chars[leaf_rng_below(mut g, list.len(psl_chars))])
+            }
+        }
+        if let Ok(s) = string.from_utf8(raw) {
+            if let Some(dom) = registered(s) {
+                for b in string.as_bytes(dom) {
+                    if b <= 0x20u8 || b == 0x7fu8 || b == b'|' {
+                        fail("registered() returned domain with forbidden byte: \(dom)")
+                    }
+                }
+            }
+            let _ = domain_bucket(s)
+        }
+    }
+    Ok(())
+}

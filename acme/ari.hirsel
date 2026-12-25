@@ -13,21 +13,26 @@ type Span {
     end: u64
 }
 
-// One DER element with the given tag pos `pos`, which moves past it.
+// One DER element with the given tag at `pos` in minimal length form; `pos` moves past it.
 fn element(data: Bytes, mut pos: u64, end: u64, tag: u8) -> Option[Span] {
-    if pos > end || end - pos < 2 || data[pos] != tag {
+    if tag == 0u8 || (tag & 0x1fu8) == 0x1fu8 || pos >= end || end - pos < 2 || data[pos] != tag {
         return None
     }
-    let mut len: u64 = int.widen(data[pos + 1])
+    let first = data[pos + 1]
     pos += 2
-    if len >= 128 {
-        let width = len - 128
-        if width == 0 || width > 4 || width > end - pos {
+    let mut len = 0u64
+    if first < 128u8 {
+        len = int.widen(first)
+    } else {
+        let width: u64 = int.widen(first - 128u8)
+        if width == 0 || width > 4 || width > end - pos || data[pos] == 0u8 {
             return None
         }
-        len = 0
         for i in pos .. pos + width {
             len = (len << 8) | int.widen(data[i])
+        }
+        if len < 128 {
+            return None
         }
         pos += width
     }
@@ -39,26 +44,110 @@ fn element(data: Bytes, mut pos: u64, end: u64, tag: u8) -> Option[Span] {
     Some(Span(start: start, end: pos))
 }
 
+fn valid_oid(oid: Bytes) -> bool {
+    let end = list.len(oid)
+    if end == 0 {
+        return false
+    }
+    let mut at = 0u64
+    while at < end {
+        let first = oid[at]
+        if first == 0x80u8 {
+            return false
+        }
+        let start = at
+        while at < end && (oid[at] & 0x80u8) != 0u8 {
+            at += 1
+            if at - start >= 19 {
+                return false
+            }
+        }
+        if at >= end {
+            return false
+        }
+        if at - start + 1 == 19 && first > 0x83u8 {
+            return false
+        }
+        at += 1
+    }
+    true
+}
+
+fn valid_serial(data: Bytes, span: Span) -> bool {
+    let size = span.end - span.start
+    if size == 0 || size > 20 || data[span.start] >= 128u8 {
+        return false
+    }
+    if size == 1 {
+        return data[span.start] != 0u8
+    }
+    !(data[span.start] == 0u8 && data[span.start + 1] < 128u8)
+}
+
 // The keyIdentifier of the authorityKeyIdentifier among extensions (RFC 5280 section 4.2.1.1).
 fn authority_key(data: Bytes, extensions: Span) -> Option[Span] {
+    if extensions.start == extensions.end {
+        return None
+    }
     let mut pos = extensions.start
+    let mut seen: List[Bytes] = list.new()
+    let mut found: Option[Span] = None
     while pos < extensions.end {
         let one = element(data, mut pos, extensions.end, 0x30)?
         let mut inner = one.start
         let oid = element(data, mut inner, one.end, 0x06)?
-        if list.compare_bytes(list.slice(data, oid.start, oid.end), b"\x55\x1d\x23") != Equal {
-            continue
+        let id = list.slice(data, oid.start, oid.end)
+        if !valid_oid(id) {
+            return None
         }
-        if inner < one.end && data[inner] == 0x01 {
-            let _ = element(data, mut inner, one.end, 0x01)?
+        let owned = clone(id)
+        if list.contains(seen, owned) {
+            return None
+        }
+        if inner < one.end && data[inner] == 0x01u8 {
+            let crit = element(data, mut inner, one.end, 0x01)?
+            if crit.end - crit.start != 1 || data[crit.start] != 0xffu8 {
+                return None
+            }
         }
         let value = element(data, mut inner, one.end, 0x04)?
-        let mut within = value.start
-        let sequence = element(data, mut within, value.end, 0x30)?
-        let mut first = sequence.start
-        return element(data, mut first, sequence.end, 0x80)
+        if inner != one.end {
+            return None
+        }
+        if list.compare_bytes(owned, b"\x55\x1d\x23") == Equal {
+            let mut within = value.start
+            let sequence = element(data, mut within, value.end, 0x30)?
+            if within != value.end {
+                return None
+            }
+            let mut first = sequence.start
+            if first == sequence.end {
+                return None
+            }
+            if first < sequence.end && data[first] == 0x80u8 {
+                let key = element(data, mut first, sequence.end, 0x80)?
+                if key.start == key.end {
+                    return None
+                }
+                found = Some(key)
+            }
+            if first < sequence.end {
+                let issuer = element(data, mut first, sequence.end, 0xa1)?
+                if issuer.start == issuer.end {
+                    return None
+                }
+                let serial = element(data, mut first, sequence.end, 0x82)?
+                if !valid_serial(data, serial) {
+                    return None
+                }
+                if first != sequence.end {
+                    return None
+                }
+            }
+        }
+        list.push(mut seen, take owned)
     }
-    None
+    found
 }
 
 /// The RFC 9773 section 4.1 identifier of a DER certificate: base64url of its authority key
@@ -68,24 +157,53 @@ pub fn certificate_id(der: Bytes) -> Option[String] {
     let end = list.len(der)
     let mut pos = 0u64
     let certificate = element(der, mut pos, end, 0x30)?
+    if pos != end {
+        return None
+    }
     pos = certificate.start
     let tbs = element(der, mut pos, certificate.end, 0x30)?
+    let outer_alg = element(der, mut pos, certificate.end, 0x30)?
+    let sig_bits = element(der, mut pos, certificate.end, 0x03)?
+    if pos != certificate.end || sig_bits.end - sig_bits.start < 2 || der[sig_bits.start] != 0u8 {
+        return None
+    }
     pos = tbs.start
-    if pos < tbs.end && der[pos] == 0xa0 {
-        let _ = element(der, mut pos, tbs.end, 0xa0)?
+    let version = element(der, mut pos, tbs.end, 0xa0)?
+    if list.slice(der, version.start, version.end) != b"\x02\x01\x02" {
+        return None
     }
     let serial = element(der, mut pos, tbs.end, 0x02)?
-    // signature, issuer, validity, subject and subjectPublicKeyInfo.
-    for _ in 0u64 .. 5 {
+    if !valid_serial(der, serial) {
+        return None
+    }
+    let inner_alg = element(der, mut pos, tbs.end, 0x30)?
+    if list.slice(der, inner_alg.start, inner_alg.end)
+        != list.slice(der, outer_alg.start, outer_alg.end) {
+        return None
+    }
+    let issuer = element(der, mut pos, tbs.end, 0x30)?
+    if issuer.start == issuer.end {
+        return None
+    }
+    // validity, subject and subjectPublicKeyInfo.
+    for _ in 0u64 .. 3 {
         let _ = element(der, mut pos, tbs.end, 0x30)?
     }
-    while pos < tbs.end && der[pos] != 0xa3 {
-        let tag = der[pos]
-        let _ = element(der, mut pos, tbs.end, tag)?
+    if pos < tbs.end && der[pos] == 0x81u8 {
+        let _ = element(der, mut pos, tbs.end, 0x81u8)?
+    }
+    if pos < tbs.end && der[pos] == 0x82u8 {
+        let _ = element(der, mut pos, tbs.end, 0x82u8)?
     }
     let wrapper = element(der, mut pos, tbs.end, 0xa3)?
+    if pos != tbs.end {
+        return None
+    }
     let mut inside = wrapper.start
     let extensions = element(der, mut inside, wrapper.end, 0x30)?
+    if inside != wrapper.end {
+        return None
+    }
     let key = authority_key(der, extensions)?
     let mut out = string.new()
     std.base64.encode_url(mut out, list.slice(der, key.start, key.end), false)

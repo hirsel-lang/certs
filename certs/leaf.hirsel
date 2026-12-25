@@ -6,19 +6,24 @@ type Span {
 }
 
 fn element(der: Bytes, mut at: u64, end: u64, tag: u8) -> Option[Span] {
-    if at + 2u64 > end || der[at] != tag {
+    if tag == 0u8 || (tag & 0x1fu8) == 0x1fu8 || at >= end || end - at < 2u64 || der[at] != tag {
         return None
     }
-    let mut len: u64 = int.widen(der[at + 1u64])
+    let first = der[at + 1u64]
     let mut pos = at + 2u64
-    if len >= 128u64 {
-        let width = len - 128u64
-        if width == 0u64 || width > 4u64 || width > end - pos {
+    let mut len = 0u64
+    if first < 128u8 {
+        len = int.widen(first)
+    } else {
+        let width: u64 = int.widen(first - 128u8)
+        if width == 0u64 || width > 4u64 || width > end - pos || der[pos] == 0u8 {
             return None
         }
-        len = 0u64
         for i in pos .. pos + width {
             len = (len << 8u64) | int.widen(der[i])
+        }
+        if len < 128u64 {
+            return None
         }
         pos += width
     }
@@ -60,6 +65,9 @@ fn instant(der: Bytes, mut at: u64, end: u64) -> Option[u64] {
         from += 2u64
     } else if tag == 0x18u8 && digits == 15u64 {
         year = two(der, from)? * 100u64 + two(der, from + 2u64)?
+        if year >= 1950u64 && year < 2050u64 {
+            return None
+        }
         from += 4u64
     } else {
         return None
@@ -72,10 +80,24 @@ fn instant(der: Bytes, mut at: u64, end: u64) -> Option[u64] {
     let hour = two(der, from + 4u64)?
     let minute = two(der, from + 6u64)?
     let second = two(der, from + 8u64)?
+    if second > 59u64 {
+        return None
+    }
     let date = std.time.date(int.narrow(year), int.narrow(month), int.narrow(day))?
     let civil = std.time.at(date, int.narrow(hour), int.narrow(minute), int.narrow(second), 0u32)?
     let stamp = std.time.timestamp(civil, 0i32)?
     int.try_narrow(std.time.unix_ms(stamp))
+}
+
+fn valid_serial(der: Bytes, span: Span) -> bool {
+    let size = span.end - span.start
+    if size == 0u64 || size > 20u64 || der[span.start] >= 128u8 {
+        return false
+    }
+    if size == 1u64 {
+        return der[span.start] != 0u8
+    }
+    !(der[span.start] == 0u8 && der[span.start + 1u64] < 128u8)
 }
 
 // The leaf's notBefore and notAfter.
@@ -83,20 +105,66 @@ fn validity(der: Bytes) -> Option[(u64, u64)] {
     let end = list.len(der)
     let mut at = 0u64
     let outer = element(der, mut at, end, 0x30u8)?
+    if at != end {
+        return None
+    }
     at = outer.start
     let tbs = element(der, mut at, outer.end, 0x30u8)?
-    at = tbs.start
-    if at < tbs.end && der[at] == 0xa0u8 {
-        let _ = element(der, mut at, tbs.end, 0xa0u8)?
+    let outer_alg = element(der, mut at, outer.end, 0x30u8)?
+    let sig = element(der, mut at, outer.end, 0x03u8)?
+    if at != outer.end || sig.end - sig.start < 2u64 || der[sig.start] != 0u8 {
+        return None
     }
-    let _ = element(der, mut at, tbs.end, 0x02u8)?
-    let _ = element(der, mut at, tbs.end, 0x30u8)?
-    let _ = element(der, mut at, tbs.end, 0x30u8)?
+    at = tbs.start
+    let mut v3 = false
+    if at < tbs.end && der[at] == 0xa0u8 {
+        let version = element(der, mut at, tbs.end, 0xa0u8)?
+        if list.slice(der, version.start, version.end) != b"\x02\x01\x02" {
+            return None
+        }
+        v3 = true
+    }
+    let serial = element(der, mut at, tbs.end, 0x02u8)?
+    if !valid_serial(der, serial) {
+        return None
+    }
+    let inner_alg = element(der, mut at, tbs.end, 0x30u8)?
+    if list.slice(der, inner_alg.start, inner_alg.end)
+        != list.slice(der, outer_alg.start, outer_alg.end) {
+        return None
+    }
+    let issuer = element(der, mut at, tbs.end, 0x30u8)?
+    if issuer.start == issuer.end {
+        return None
+    }
     let window = element(der, mut at, tbs.end, 0x30u8)?
     let mut inside = window.start
     let not_before = instant(der, mut inside, window.end)?
     let not_after = instant(der, mut inside, window.end)?
-    if not_after <= not_before {
+    if inside != window.end || not_after <= not_before {
+        return None
+    }
+    let _ = element(der, mut at, tbs.end, 0x30u8)?
+    let _ = element(der, mut at, tbs.end, 0x30u8)?
+    if at < tbs.end && der[at] == 0x81u8 {
+        if !v3 {
+            return None
+        }
+        let _ = element(der, mut at, tbs.end, 0x81u8)?
+    }
+    if at < tbs.end && der[at] == 0x82u8 {
+        if !v3 {
+            return None
+        }
+        let _ = element(der, mut at, tbs.end, 0x82u8)?
+    }
+    if at < tbs.end && der[at] == 0xa3u8 {
+        if !v3 {
+            return None
+        }
+        let _ = element(der, mut at, tbs.end, 0xa3u8)?
+    }
+    if at != tbs.end {
         return None
     }
     Some((not_before, not_after))
@@ -104,9 +172,21 @@ fn validity(der: Bytes) -> Option[(u64, u64)] {
 
 fn leaf(chain: Bytes) -> Option[Bytes] {
     let mut reader = std.pem.reader(clone(chain))
-    let Ok(Some(take block)) = std.pem.next(mut reader, 65536u64) else {
-        return None
+    let mut first: Option[Bytes] = None
+    loop {
+        match std.pem.next(mut reader, 65536u64) {
+            Ok(Some(take block)) => {
+                let std.pem.Block(label: label, der: take der) = take block
+                if label != Certificate || validity(der) == None {
+                    return None
+                }
+                if first == None {
+                    first = Some(take der)
+                }
+            },
+            Ok(None) => break,
+            Error(_) => return None,
+        }
     }
-    let std.pem.Block(der: take der, ..) = take block
-    Some(take der)
+    take first
 }

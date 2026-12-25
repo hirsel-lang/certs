@@ -92,6 +92,7 @@ pkg_v1.Package(
             ("laws.hirsel", "laws"),
             ("dns_laws.hirsel", "dns_laws"),
             ("ticket_laws.hirsel", "certs"),
+            ("leaf_laws.hirsel", "certs"),
         ],
         root_limit: Some(268435456),
         grants: [

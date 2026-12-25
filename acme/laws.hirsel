@@ -1266,3 +1266,720 @@ fn rfc8555_finalize_recovery_traces() -> Result[(), ()] {
     }
     Ok(())
 }
+
+type AriRng {
+    state: u64
+}
+
+fn ari_rng_next(mut g: AriRng) -> u64 {
+    g.state = int.wrapping_add(g.state, 0x9e3779b97f4a7c15u64)
+    let mut z = g.state
+    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9u64)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111ebu64)
+    z ^ (z >> 31)
+}
+
+fn ari_rng_u8(mut g: AriRng) -> u8 {
+    int.truncate(ari_rng_next(mut g) & 0xffu64)
+}
+
+fn ari_rng_below(mut g: AriRng, bound: u64) -> u64 {
+    ari_rng_next(mut g) % bound
+}
+
+fn ari_der_tlv(tag: u8, body: Bytes) -> Bytes {
+    let n = list.len(body)
+    let mut out: Bytes = list.with_capacity(n + 6)
+    list.push(mut out, tag)
+    if n < 128 {
+        list.push(mut out, int.truncate(n))
+    } else if n < 256 {
+        list.push(mut out, 0x81u8)
+        list.push(mut out, int.truncate(n))
+    } else {
+        list.push(mut out, 0x82u8)
+        list.push(mut out, int.truncate((n >> 8) & 0xff))
+        list.push(mut out, int.truncate(n & 0xff))
+    }
+    list.append(mut out, body)
+    take out
+}
+
+fn ari_der_seq(parts: List[Bytes]) -> Bytes {
+    let mut body: Bytes = list.new()
+    for p in parts {
+        list.append(mut body, p)
+    }
+    ari_der_tlv(0x30u8, body)
+}
+
+fn ari_der_ext(oid: Bytes, critical: bool, value: Bytes) -> Bytes {
+    let mut body: Bytes = list.new()
+    list.append(mut body, ari_der_tlv(0x06u8, oid))
+    if critical {
+        list.append(mut body, b"\x01\x01\xff")
+    }
+    list.append(mut body, ari_der_tlv(0x04u8, value))
+    ari_der_tlv(0x30u8, body)
+}
+
+fn ari_forged_cert(
+    version: Bytes,
+    serial: Bytes,
+    inner_alg: Bytes,
+    issuer: Bytes,
+    exts_wrapper: Bytes,
+    outer_alg: Bytes,
+    sig_bits: Bytes,
+) -> Bytes {
+    let mut tbs_body: Bytes = list.new()
+    list.append(mut tbs_body, version)
+    list.append(mut tbs_body, serial)
+    list.append(mut tbs_body, inner_alg)
+    list.append(mut tbs_body, issuer)
+    // validity, subject, spki
+    list.append(mut tbs_body, b"\x30\x00\x30\x00\x30\x00")
+    list.append(mut tbs_body, exts_wrapper)
+    let tbs = ari_der_tlv(0x30u8, tbs_body)
+    let mut outer: Bytes = list.new()
+    list.append(mut outer, tbs)
+    list.append(mut outer, outer_alg)
+    list.append(mut outer, sig_bits)
+    ari_der_tlv(0x30u8, outer)
+}
+
+fn ari_valid_b64url_id(id: String) -> bool {
+    let b = string.as_bytes(id)
+    let n = list.len(b)
+    let mut dot_count = 0u64
+    let mut dot_pos = 0u64
+    for i in 0u64 .. n {
+        let c = b[i]
+        if c == b'.' {
+            dot_count += 1
+            dot_pos = i
+        } else if !(
+            (c >= b'a' && c <= b'z')
+                || (c >= b'A' && c <= b'Z')
+                || (c >= b'0' && c <= b'9')
+                || c == b'-'
+                || c == b'_'
+        ) {
+            return false
+        }
+    }
+    dot_count == 1 && dot_pos > 0 && dot_pos + 1 < n
+}
+
+/// Class-level ARI DER canonicalization, ACME subject/hostname/IP validation, and
+/// RenewalInfo JSON/RFC 3339 fuzz/security oracle.
+@test
+fn ari_der_and_subject_security_fuzz_oracle() -> Result[(), ()] {
+    let base_cert = ari_certificate()
+    assert(acme.certificate_id(base_cert) == Some(ARI_ID))
+
+    // Positive forged certs: critical AKI, multi-extension, and AKI with issuer+serial.
+    let alg_p256 = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
+    let alg_ed = b"\x30\x05\x06\x03\x2b\x65\x70"
+    let issuer_ok = b"\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03ca1"
+    let sig_ok = b"\x03\x05\x00\x01\x02\x03\x04"
+    let aki_ext = ari_der_ext(
+        b"\x55\x1d\x23",
+        true,
+        ari_der_seq([ari_der_tlv(0x80u8, b"\x01\x02\x03\x04")]),
+    )
+    let ok_multi = ari_forged_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x02\x00\x80",
+        alg_p256,
+        issuer_ok,
+        ari_der_tlv(
+            0xa3u8,
+            ari_der_seq([ari_der_ext(b"\x55\x1d\x0e", false, b"\x04\x02\xaa\xbb"), clone(aki_ext)]),
+        ),
+        alg_p256,
+        sig_ok,
+    )
+    assert(acme.certificate_id(ok_multi) == Some("AQIDBA.AIA"))
+    let aki_full_ext = ari_der_ext(
+        b"\x55\x1d\x23",
+        false,
+        ari_der_seq([
+            ari_der_tlv(0x80u8, b"\x01\x02\x03\x04"),
+            ari_der_tlv(0xa1u8, b"\x82\x03a.b"),
+            ari_der_tlv(0x82u8, b"\x01"),
+        ]),
+    )
+    let ok_full_aki = ari_forged_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x07",
+        alg_p256,
+        issuer_ok,
+        ari_der_tlv(0xa3u8, ari_der_seq([aki_full_ext])),
+        alg_p256,
+        sig_ok,
+    )
+    assert(acme.certificate_id(ok_full_aki) == Some("AQIDBA.Bw"))
+
+    // 1. Exhaustive prefix truncations + deep nesting (32..256).
+    for cut in 0u64 .. list.len(base_cert) {
+        if acme.certificate_id(list.slice(base_cert, 0, cut)) != None {
+            fail("certificate_id accepted truncated prefix of length \(cut)")
+        }
+    }
+    for depth in [32u64, 64u64, 128u64, 256u64] {
+        let mut nested: Bytes = b"\x05\x00"
+        for _ in 0u64 .. depth {
+            nested = ari_der_tlv(0x30u8, nested)
+        }
+        if acme.certificate_id(nested) != None {
+            fail("certificate_id accepted deeply nested SEQUENCE of depth \(depth)")
+        }
+    }
+
+    // 2. Targeted canonical-DER violations & extension-smuggling attacks on certificate_id.
+    let ok_wrap = ari_der_tlv(0xa3u8, ari_der_seq([clone(aki_ext)]))
+    let bad_certs: List[
+        (String, Bytes),
+    ] = [
+        ("indefinite length outer", b"\x30\x80\x30\x00\x00\x00"),
+        ("non-minimal outer length 0x81 0x02", b"\x30\x81\x02\x05\x00"),
+        ("leading zero length 0x82 0x00 0x02", b"\x30\x82\x00\x02\x05\x00"),
+        ("5-byte length overflow", b"\x30\x85\x01\x00\x00\x00\x01\x00"),
+        ("high-tag 0x1f", b"\x1f\x01\x00"),
+        ("EOC 0x00", b"\x00\x00"),
+        (
+            "explicit v1",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x00",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "v2",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x01",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "v4",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x03",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "zero serial",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x00",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "negative serial",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\xff",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "non-minimal serial 00 01",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x02\x00\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "21-byte serial",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x15\x00\x80\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "outer/inner signatureAlgorithm mismatch",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_ed,
+                sig_ok,
+            ),
+        ),
+        (
+            "empty issuer",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                b"\x30\x00",
+                clone(ok_wrap),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "signature unused bits = 1",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                b"\x03\x05\x01\x01\x02\x03\x04",
+            ),
+        ),
+        (
+            "empty signature bitstring",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                clone(ok_wrap),
+                alg_p256,
+                b"\x03\x01\x00",
+            ),
+        ),
+        (
+            "explicit DEFAULT FALSE on critical",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([
+                        ari_der_seq([
+                            b"\x06\x03\x55\x1d\x23",
+                            b"\x01\x01\x00",
+                            ari_der_tlv(0x04u8, ari_der_seq([ari_der_tlv(0x80u8, b"\x01\x02")])),
+                        ]),
+                    ]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "non-canonical BOOLEAN 0x01 on critical",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([
+                        ari_der_seq([
+                            b"\x06\x03\x55\x1d\x23",
+                            b"\x01\x01\x01",
+                            ari_der_tlv(0x04u8, ari_der_seq([ari_der_tlv(0x80u8, b"\x01\x02")])),
+                        ]),
+                    ]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "duplicate AKI smuggling",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([
+                        clone(aki_ext),
+                        ari_der_ext(
+                            b"\x55\x1d\x23",
+                            false,
+                            ari_der_seq([ari_der_tlv(0x80u8, b"\xde\xad\xbe\xef")]),
+                        ),
+                    ]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "non-minimal VLQ 0x80 in sibling ext OID",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([ari_der_ext(b"\x55\x80\x01", false, b"\x05\x00"), clone(aki_ext)]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "empty AKI keyIdentifier",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([ari_der_ext(b"\x55\x1d\x23", false, ari_der_seq([b"\x80\x00"]))]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "empty AKI sequence",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([ari_der_ext(b"\x55\x1d\x23", false, b"\x30\x00")]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "AKI trailing garbage",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                ari_der_tlv(
+                    0xa3u8,
+                    ari_der_seq([
+                        ari_der_ext(
+                            b"\x55\x1d\x23",
+                            false,
+                            ari_der_seq([ari_der_tlv(0x80u8, b"\x01\x02"), b"\x05\x00"]),
+                        ),
+                    ]),
+                ),
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+        (
+            "non-minimal length inside extensions wrapper",
+            ari_forged_cert(
+                b"\xa0\x03\x02\x01\x02",
+                b"\x02\x01\x01",
+                alg_p256,
+                issuer_ok,
+                b"\xa3\x81\x15\x30\x13\x30\x11\x06\x03\x55\x1d\x23\x04\x0a\x30\x08\x80\x06\x01\x02\x03\x04\x05\x06",
+                alg_p256,
+                sig_ok,
+            ),
+        ),
+    ]
+    for (label, der) in bad_certs {
+        if acme.certificate_id(der) != None {
+            fail("certificate_id accepted invalid DER: \(label)")
+        }
+    }
+    // Trailing garbage after valid ARI cert.
+    for extra in [b"\x00", b"\xff", b"\x30\x00"] {
+        let mut bad = clone(base_cert)
+        list.append(mut bad, extra)
+        if acme.certificate_id(bad) != None {
+            fail("certificate_id accepted trailing bytes")
+        }
+    }
+
+    // 3. 2,000 PRNG raw/tag-biased streams + 1,000 structured mutations of ari_certificate().
+    let mut g = AriRng(state: 0x9773a5a1u64)
+    let tags: Bytes = b"\x30\x31\x02\x03\x04\x06\x01\x80\x81\x82\xa0\xa1\xa3\x1f\x00\xff"
+    for case_i in 0u64 .. 2000u64 {
+        let len = ari_rng_below(mut g, 200u64)
+        let mut buf: Bytes = list.with_capacity(len + 8)
+        if case_i % 3u64 == 0u64 {
+            for _ in 0u64 .. len {
+                list.push(mut buf, ari_rng_u8(mut g))
+            }
+        } else if case_i % 3u64 == 1u64 {
+            list.push(mut buf, 0x30u8)
+            for _ in 0u64 .. len {
+                if ari_rng_below(mut g, 3u64) == 0u64 {
+                    list.push(mut buf, tags[ari_rng_below(mut g, list.len(tags))])
+                } else {
+                    list.push(mut buf, ari_rng_u8(mut g))
+                }
+            }
+        } else {
+            list.push(mut buf, 0x30u8)
+            list.push(mut buf, 0x80u8 | int.truncate(ari_rng_below(mut g, 8u64)))
+            for _ in 0u64 .. len {
+                list.push(mut buf, ari_rng_u8(mut g))
+            }
+        }
+        if acme.certificate_id(buf) != None {
+            fail("certificate_id accepted PRNG fuzz stream \(case_i)")
+        }
+    }
+    let n_base = list.len(base_cert)
+    for m_i in 0u64 .. 1000u64 {
+        let mut mut_c = clone(base_cert)
+        let op = ari_rng_below(mut g, 5u64)
+        let pos = ari_rng_below(mut g, n_base)
+        if op == 0u64 {
+            mut_c[pos] = mut_c[pos] ^ (1u8 << int.truncate(ari_rng_below(mut g, 8u64)))
+        } else if op == 1u64 {
+            mut_c[pos] = tags[ari_rng_below(mut g, list.len(tags))]
+        } else if op == 2u64 {
+            let mut spliced: Bytes = list.with_capacity(n_base + 2)
+            list.append(mut spliced, list.slice(mut_c, 0, pos))
+            list.push(mut spliced, ari_rng_u8(mut g))
+            list.append(mut spliced, list.slice(mut_c, pos, n_base))
+            mut_c = take spliced
+        } else if op == 3u64 {
+            let mut cut: Bytes = list.with_capacity(n_base)
+            list.append(mut cut, list.slice(mut_c, 0, pos))
+            if pos + 1 < n_base {
+                list.append(mut cut, list.slice(mut_c, pos + 1, n_base))
+            }
+            mut_c = take cut
+        } else {
+            list.push(mut mut_c, ari_rng_u8(mut g))
+        }
+        if let Some(id) = acme.certificate_id(mut_c) {
+            if !ari_valid_b64url_id(id) {
+                fail("mutated ARI cert \(m_i) produced malformed identifier \(id)")
+            }
+        }
+    }
+
+    // 4. ACME hostname / wildcard / IP / NUL / label-limit security oracle.
+    let mut long63 = string.new()
+    for _ in 0u64 .. 63u64 {
+        string.push(mut long63, "a")
+    }
+    let mut long64 = clone(long63)
+    string.push(mut long64, "a")
+    let mut ok253 = string.new()
+    for _ in 0u64 .. 4u64 {
+        string.push(mut ok253, long63)
+        string.push(mut ok253, ".")
+    }
+    let name253 = string.from(string.slice(ok253, 2, 255))
+    let name254 = string.from(string.slice(ok253, 1, 255))
+    for good in [
+        "example.com",
+        "*.example.com",
+        "*.sub.example.org",
+        "a-1.b-2.example.test",
+        "xn--bcher-kva.example.com", "\(long63).example.com",
+        clone(name253),
+    ] {
+        assert(result.is_ok(acme.dns_names([clone(good)], Dns01, None)))
+        assert(result.is_ok(acme.parse_subject(good, Dns01)))
+    }
+    match acme.dns_names([], Dns01, None) {
+        Error(EmptySubject) => (),
+        _ => fail("empty dns_names did not return EmptySubject"),
+    }
+    let bad_hosts: List[
+        String,
+    ] = [
+        "",
+        "a.com\x00.evil.com",
+        "*.*.example.com",
+        "a*b.example.com",
+        "f*.example.com",
+        "*f.example.com",
+        "*.com",
+        "*.test",
+        "*",
+        "sub.*.example.com",
+        "example.com.",
+        ".example.com",
+        "a..example.com",
+        "-a.example.com",
+        "a-.example.com",
+        "_acme.example.com",
+        "a b.example.com",
+        "foo.123",
+        "*.123",
+        "127.0.0.1",
+        "127.0.0.1.",
+        "*.127.0.0.1",
+        "::1",
+        "::ffff:192.0.2.1", "\(long64).example.com",
+        clone(name254),
+        "münchen.de",
+    ]
+    for bad in bad_hosts {
+        if result.is_ok(acme.dns_names([clone(bad)], Dns01, None)) {
+            fail("acme.dns_names accepted forbidden host: \(bad)")
+        }
+    }
+    for ip_str in ["192.0.2.7", "127.0.0.1", "2001:db8::1", "::ffff:192.0.2.7"] {
+        assert(result.is_ok(acme.parse_subject(ip_str, Http01)))
+        assert(result.is_ok(acme.parse_subject(ip_str, TlsAlpn01)))
+        match acme.parse_subject(ip_str, Dns01) {
+            Error(IpChallengeRequired) => (),
+            _ => fail("IP parse_subject with Dns01 did not return IpChallengeRequired"),
+        }
+    }
+    // 300 PRNG adversarial hostname strings checked against strict structural oracle.
+    let fuzz_chars: Bytes = b"aA0-.*_ \x00/\n:\\\xff"
+    for h_i in 0u64 .. 300u64 {
+        let len = 1u64 + ari_rng_below(mut g, 48u64)
+        let mut raw: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut raw, fuzz_chars[ari_rng_below(mut g, list.len(fuzz_chars))])
+        }
+        if let Ok(s) = string.from_utf8(raw) {
+            if result.is_ok(acme.dns_names([clone(s)], Dns01, None)) {
+                let sb = string.as_bytes(s)
+                if list.len(sb) == 0 || sb[0] == b'.' || sb[list.len(sb) - 1] == b'.' {
+                    fail("dns_names accepted bad boundary dot: \(s)")
+                }
+                for i in 0u64 .. list.len(sb) {
+                    let c = sb[i]
+                    if c == 0u8 || c == b'_' || c == b' ' || c == b'/' || c == b':' || c == b'\\' {
+                        fail("dns_names accepted forbidden byte in \(s)")
+                    }
+                    if c == b'*' && (i != 0 || list.len(sb) < 3 || sb[1] != b'.') {
+                        fail("dns_names accepted misplaced wildcard in \(s)")
+                    }
+                }
+                if result.is_ok(std.net.parse_ip(s)) {
+                    fail("dns_names accepted IP address \(s)")
+                }
+            }
+            let _ = acme.parse_subject(s, Http01)
+            let _ = acme.parse_subject(s, Dns01)
+        }
+    }
+
+    // 5. RenewalInfo (RFC 9773 §4.2) boundary & 500-case PRNG JSON fuzz oracle.
+    let ok_win = result
+        .unwrap(acme
+        .renewal_window(acme.Response(
+        status: 200,
+        nonce: None,
+        location: None,
+        retry_after_ms: Some(60000),
+        body: b"{\"suggestedWindow\":{\"start\":\"2030-01-01T00:00:00Z\",\"end\":\"2030-01-02T00:00:00Z\"}}",
+    )))
+    assert(ok_win.start_ms < ok_win.end_ms && ok_win.retry_after_ms == Some(60000))
+    let eq_win = result
+        .unwrap(acme
+        .renewal_window(acme.Response(
+        status: 200,
+        nonce: None,
+        location: None,
+        retry_after_ms: None,
+        body: b"{\"suggestedWindow\":{\"start\":\"2030-01-01T00:00:00Z\",\"end\":\"2030-01-01T00:00:00Z\"}}",
+    )))
+    assert(eq_win.start_ms == eq_win.end_ms)
+    let bad_ari_replies: List[
+        (u16, Bytes),
+    ] = [
+        (
+            200,
+            b"{\"suggestedWindow\":{\"start\":\"2030-01-02T00:00:00Z\",\"end\":\"2030-01-01T00:00:00Z\"}}",
+        ),
+        (
+            200,
+            b"{\"suggestedWindow\":{\"start\":\"1969-12-31T23:59:59Z\",\"end\":\"2030-01-01T00:00:00Z\"}}",
+        ),
+        (200, b"{\"suggestedWindow\":{\"start\":\"not-a-date\",\"end\":\"2030-01-01T00:00:00Z\"}}"),
+        (200, b"{\"suggestedWindow\":{\"start\":\"2030-01-01T00:00:00Z\"}}"),
+        (200, b"{}"),
+        (200, b"\xff\xfe\xfd"),
+        (
+            199,
+            b"{\"suggestedWindow\":{\"start\":\"2030-01-01T00:00:00Z\",\"end\":\"2030-01-02T00:00:00Z\"}}",
+        ),
+        (
+            300,
+            b"{\"suggestedWindow\":{\"start\":\"2030-01-01T00:00:00Z\",\"end\":\"2030-01-02T00:00:00Z\"}}",
+        ),
+        (
+            500,
+            b"{\"suggestedWindow\":{\"start\":\"2030-01-01T00:00:00Z\",\"end\":\"2030-01-02T00:00:00Z\"}}",
+        ),
+    ]
+    for (status, body) in bad_ari_replies {
+        match acme
+            .renewal_window(acme.Response(
+            status: status,
+            nonce: None,
+            location: None,
+            retry_after_ms: None,
+            body: clone(body),
+        )) {
+            Error(Malformed(RenewalInfo)) => (),
+            _ => fail("renewal_window accepted invalid reply (status \(status))"),
+        }
+    }
+    let json_chars: Bytes = b"{}[]\":,0123456789TZ-startend \n\x00\xff"
+    for r_i in 0u64 .. 500u64 {
+        let len = ari_rng_below(mut g, 128u64)
+        let mut raw: Bytes = list.with_capacity(len)
+        for _ in 0u64 .. len {
+            list.push(mut raw, json_chars[ari_rng_below(mut g, list.len(json_chars))])
+        }
+        let _ = acme
+            .renewal_window(acme.Response(
+            status: 200,
+            nonce: None,
+            location: None,
+            retry_after_ms: None,
+            body: take raw,
+        ))
+    }
+    Ok(())
+}

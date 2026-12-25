@@ -96,15 +96,45 @@ pub fn dns_names(
 }
 
 fn check_dns_name(name: String) -> Result[(), SubjectError] {
-    let base = match std.string.strip_prefix(name, "*.") {
-        Some(suffix) => suffix,
-        None => view name,
-    }
-    let parsed = std.dns.name(base) ?=> |_| InvalidDnsName
-    if list.len(parsed.wire) <= 1u64 {
+    let b = string.as_bytes(name)
+    let end = list.len(b)
+    if end == 0u64 || end > 253u64 {
         return Error(InvalidDnsName)
     }
-    Ok(())
+    let wildcard = end > 2u64 && b[0u64] == b'*' && b[1u64] == b'.'
+    let mut start = if wildcard {
+        2u64
+    } else {
+        0u64
+    }
+    let mut labels = 0u64
+    let mut numeric = true
+    for i in start .. end + 1u64 {
+        if i == end || b[i] == b'.' {
+            if i == start || i - start > 63u64 || b[start] == b'-' || b[i - 1u64] == b'-' {
+                return Error(InvalidDnsName)
+            }
+            labels += 1u64
+            if i == end {
+                if numeric || (wildcard && labels < 2u64) {
+                    return Error(InvalidDnsName)
+                }
+                return Ok(())
+            }
+            numeric = true
+            start = i + 1u64
+        } else {
+            let c = b[i]
+            if c >= b'0' && c <= b'9' {
+                continue
+            }
+            if !((c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'-') {
+                return Error(InvalidDnsName)
+            }
+            numeric = false
+        }
+    }
+    Error(InvalidDnsName)
 }
 
 pub fn ip_addresses(ips: List[Ip], challenge: IpChallenge) -> Result[OrderSubject, SubjectError] {

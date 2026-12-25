@@ -10,13 +10,16 @@ pub opaque type IdentityMaterial: shareable + send {
 /// Prepare one certificate for a Latest publication. A malformed chain leaves the
 /// prior publication intact.
 pub fn identity_material(row: CertRow) -> Result[IdentityMaterial, Fault] {
+    if row.not_before >= row.not_after {
+        return Error(Csr)
+    }
     let mut chain: List[Bytes] = list.new()
     let mut reader = std.pem.reader(clone(row.chain))
     loop {
         match std.pem.next(mut reader, 65536u64) {
             Ok(Some(take block)) => {
                 let std.pem.Block(label: label, der: take der) = take block
-                if label != Certificate {
+                if label != Certificate || validity(der) == None {
                     return Error(Csr)
                 }
                 list.push(mut chain, take der)

@@ -217,10 +217,43 @@ fn algorithm(public: Key) -> Bytes {
     }
 }
 
+fn p256_coord_ok(coord: Bytes) -> bool noalloc {
+    let w0 = list.word_be(coord, 0)
+    if w0 != 0xffffffff00000001u64 {
+        return w0 < 0xffffffff00000001u64
+    }
+    let w1 = list.word_be(coord, 8)
+    if w1 != 0u64 {
+        return false
+    }
+    let w2 = list.word_be(coord, 16)
+    if w2 != 0x00000000ffffffffu64 {
+        return w2 < 0x00000000ffffffffu64
+    }
+    list.word_be(coord, 24) < 0xffffffffffffffffu64
+}
+
+fn p256_point_ok(point: Bytes) -> bool noalloc {
+    if list.len(point) != 65 || point[0] != 4u8 {
+        return false
+    }
+    let x = list.slice(point, 1, 33)
+    let y = list.slice(point, 33, 65)
+    if !p256_coord_ok(x) || !p256_coord_ok(y) {
+        return false
+    }
+    for b in list.slice(point, 1, 65) {
+        if b != 0u8 {
+            return true
+        }
+    }
+    false
+}
+
 fn key_ok(public: Key) -> bool noalloc {
     match public {
-        P256Key(point) => list.len(point) == 65 && point[0] == 4u8,
-        Ed25519Key(bits) => !ed25519.weak_point(bits),
+        P256Key(point) => p256_point_ok(point),
+        Ed25519Key(bits) => list.len(bits) == 32 && !ed25519.weak_point(bits),
     }
 }
 
@@ -269,6 +302,11 @@ fn attribute(mut out: Bytes, arc: u8, text: String, limit: u64) -> Result[(), Bu
         if size == 0 || size > limit {
             return Error(Invalid)
         }
+        for c in value {
+            if c == 0u8 {
+                return Error(Invalid)
+            }
+        }
         0x0cu8
     }
     let mut pair: Bytes = list.with_capacity(8 + size)
@@ -300,39 +338,49 @@ pub fn name(attrs: List[Attr]) -> Result[Bytes, BuildError] {
     Ok(take der)
 }
 
-// A DNS name of 1 to 253 bytes: dot-separated labels of 1 to 63 ASCII letters, digits and
-// hyphens, the first of which may be a lone "*".
-fn dns_name(b: Bytes) -> bool noalloc {
+// A DNS name of 1 to 253 bytes: dot-separated LDH labels of 1 to 63 bytes without
+// leading/trailing hyphens or an all-numeric rightmost label. When allow_wildcard is true,
+// the leftmost label may be a lone "*" followed by at least two labels.
+fn dns_domain(b: Bytes, allow_wildcard: bool) -> bool noalloc {
     let end = list.len(b)
     if end == 0 || end > 253 {
         return false
     }
-    let mut label = 0u64
-    let mut at = 0u64
-    if end > 2 && b[0] == b'*' && b[1] == b'.' {
-        at = 2
+    let wildcard = allow_wildcard && end > 2 && b[0] == b'*' && b[1] == b'.'
+    let mut start = if wildcard {
+        2u64
+    } else {
+        0u64
     }
-    while at < end {
-        let c = b[at]
-        if c == b'.' {
-            if label == 0 {
+    let mut labels = 0u64
+    let mut numeric = true
+    for i in start .. end + 1 {
+        if i == end || b[i] == b'.' {
+            if i == start || i - start > 63 || b[start] == b'-' || b[i - 1] == b'-' {
                 return false
             }
-            label = 0
-        } else if (c >= b'a' && c <= b'z')
-            || (c >= b'A' && c <= b'Z')
-            || (c >= b'0' && c <= b'9')
-            || c == b'-' {
-            label += 1
-            if label > 63 {
-                return false
+            labels += 1
+            if i == end {
+                return !numeric && (!wildcard || labels >= 2)
             }
+            numeric = true
+            start = i + 1
         } else {
-            return false
+            let c = b[i]
+            if c >= b'0' && c <= b'9' {
+                continue
+            }
+            if !((c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || c == b'-') {
+                return false
+            }
+            numeric = false
         }
-        at += 1
     }
-    label > 0
+    false
+}
+
+fn dns_name(b: Bytes) -> bool noalloc {
+    dns_domain(b, true)
 }
 
 fn visible_ascii(b: Bytes) -> bool noalloc {
@@ -388,7 +436,7 @@ fn mailbox(b: Bytes) -> bool noalloc {
             at_sign = i
         }
     }
-    at_sign > 0 && at_sign < end && dns_name(list.slice(b, at_sign + 1, end))
+    at_sign > 0 && at_sign < end && dns_domain(list.slice(b, at_sign + 1, end), false)
 }
 
 // The GeneralNames value of a subjectAltName extension.
@@ -631,6 +679,9 @@ fn extensions_der(
             },
             AuthorityKeyId => {
                 let Some(id) = authority else {
+                    return Error(Invalid)
+                }
+                if list.len(id) == 0 {
                     return Error(Invalid)
                 }
                 let mut identifier: Bytes = list.with_capacity(4 + list.len(id))
@@ -995,7 +1046,7 @@ type Span {
 
 // The element with tag at `at`, before end, in minimal DER length form; at moves past it.
 fn element(der: Bytes, mut at: u64, end: u64, tag: u8) -> Option[Span] noalloc {
-    if at >= end || end - at < 2 || der[at] != tag {
+    if tag == 0u8 || (tag & 0x1fu8) == 0x1fu8 || at >= end || end - at < 2 || der[at] != tag {
         return None
     }
     let first = der[at + 1]
@@ -1041,9 +1092,67 @@ fn body(der: Bytes, span: Span) -> View[Bytes] in der noalloc {
     list.slice(der, span.start, span.end)
 }
 
+fn valid_oid(oid: Bytes) -> bool noalloc {
+    let end = list.len(oid)
+    if end == 0 {
+        return false
+    }
+    let mut at = 0u64
+    while at < end {
+        let first = oid[at]
+        if first == 0x80u8 {
+            return false
+        }
+        let start = at
+        while at < end && (oid[at] & 0x80u8) != 0u8 {
+            at += 1
+            if at - start >= 19 {
+                return false
+            }
+        }
+        if at >= end {
+            return false
+        }
+        if at - start + 1 == 19 && first > 0x83u8 {
+            return false
+        }
+        at += 1
+    }
+    true
+}
+
+fn printable_char(c: u8) -> bool noalloc {
+    (c >= b'A' && c <= b'Z')
+        || (c >= b'a' && c <= b'z')
+        || (c >= b'0' && c <= b'9')
+        || c == b' '
+        || c == b'\''
+        || c == b'('
+        || c == b')'
+        || c == b'+'
+        || c == b','
+        || c == b'-'
+        || c == b'.'
+        || c == b'/'
+        || c == b':'
+        || c == b'='
+        || c == b'?'
+}
+
 fn known_text(value: Bytes, tag: u8) -> Option[String] {
     if tag != 0x0cu8 && tag != 0x13u8 && tag != 0x16u8 {
         return None
+    }
+    for c in value {
+        if c == 0u8 {
+            return None
+        }
+        if tag == 0x13u8 && !printable_char(c) {
+            return None
+        }
+        if tag == 0x16u8 && c >= 128u8 {
+            return None
+        }
     }
     match string.from_utf8(clone(value)) {
         Ok(text) => Some(text),
@@ -1081,6 +1190,9 @@ fn read_name(der: Bytes, span: Span) -> Result[List[Attr], ParseError] {
                 return Error(Malformed)
             }
             let id = body(der, oid)
+            if !valid_oid(id) {
+                return Error(Malformed)
+            }
             if list.len(id) == 3 && id[0] == 0x55u8 && id[1] == 0x04u8 {
                 let arc = id[2]
                 if arc == 3u8
@@ -1179,10 +1291,14 @@ fn read_key(der: Bytes, span: Span) -> Result[Key, ParseError] {
     let ed25519_prefix = b"\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00"
     let size = list.len(info)
     if size == 89 && list.slice(info, 0, 24) == list.slice(p256_prefix, 0, 24) {
-        if info[24] != 4u8 {
+        let point = list.slice(info, 24, 89)
+        if point[0] != 4u8 {
             return Error(Unsupported)
         }
-        return Ok(P256Key(clone(list.slice(info, 24, 89))))
+        if !p256_point_ok(point) {
+            return Error(Malformed)
+        }
+        return Ok(P256Key(clone(point)))
     }
     if size == 42 && list.slice(info, 0, 10) == ed25519_prefix {
         let bits = list.slice(info, 10, 42)
@@ -1313,6 +1429,9 @@ fn read_ext_key_usage(der: Bytes, span: Span) -> Result[List[ExtKeyUsage], Parse
             return Error(Malformed)
         }
         let id = body(der, oid)
+        if !valid_oid(id) {
+            return Error(Malformed)
+        }
         if list.len(id) == 8 && list.slice(id, 0, 7) == b"\x2b\x06\x01\x05\x05\x07\x03" {
             let arc = id[7]
             if arc == 1u8 {
@@ -1334,6 +1453,9 @@ fn read_ext_key_usage(der: Bytes, span: Span) -> Result[List[ExtKeyUsage], Parse
 }
 
 fn ascii_text(value: Bytes) -> Option[String] {
+    if list.len(value) == 0 {
+        return None
+    }
     for c in value {
         if c == 0u8 || c >= 128u8 {
             return None
@@ -1401,11 +1523,11 @@ fn read_names(der: Bytes, span: Span) -> Result[List[GeneralName], ParseError] {
             } else {
                 return Error(Malformed)
             }
-        } else if tag != 0xa0u8
-            && tag != 0xa3u8
-            && tag != 0xa4u8
-            && tag != 0xa5u8
-            && tag != 0x88u8 {
+        } else if tag == 0x88u8 {
+            if !valid_oid(value) {
+                return Error(Malformed)
+            }
+        } else if tag != 0xa0u8 && tag != 0xa3u8 && tag != 0xa4u8 && tag != 0xa5u8 {
             return Error(Malformed)
         }
     }
@@ -1417,7 +1539,7 @@ fn read_octets(der: Bytes, span: Span) -> Result[Bytes, ParseError] {
     let Some(octets) = element(der, mut at, span.end, 0x04) else {
         return Error(Malformed)
     }
-    if at != span.end {
+    if at != span.end || octets.start == octets.end {
         return Error(Malformed)
     }
     Ok(clone(body(der, octets)))
@@ -1428,7 +1550,7 @@ fn read_authority_key_id(der: Bytes, span: Span) -> Result[Option[Bytes], ParseE
     let Some(seq) = element(der, mut at, span.end, 0x30) else {
         return Error(Malformed)
     }
-    if at != span.end {
+    if at != span.end || seq.start == seq.end {
         return Error(Malformed)
     }
     at = seq.start
@@ -1437,14 +1559,23 @@ fn read_authority_key_id(der: Bytes, span: Span) -> Result[Option[Bytes], ParseE
         let Some(id) = element(der, mut at, seq.end, 0x80) else {
             return Error(Malformed)
         }
+        if id.start == id.end {
+            return Error(Malformed)
+        }
         key_id = Some(clone(body(der, id)))
     }
     if at < seq.end {
         // RFC 5280 section 4.2.1.1: the issuer's name and serial come together.
-        let Some(_) = element(der, mut at, seq.end, 0xa1) else {
+        let Some(issuer) = element(der, mut at, seq.end, 0xa1) else {
             return Error(Malformed)
         }
-        let Some(_) = element(der, mut at, seq.end, 0x82) else {
+        if issuer.start == issuer.end {
+            return Error(Malformed)
+        }
+        let Some(serial) = element(der, mut at, seq.end, 0x82) else {
+            return Error(Malformed)
+        }
+        if read_unsigned(der, serial) == None {
             return Error(Malformed)
         }
         if at != seq.end {
@@ -1485,7 +1616,7 @@ fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
             return Error(Malformed)
         }
         let id = clone(body(der, oid))
-        if list.contains(seen, id) {
+        if !valid_oid(id) || list.contains(seen, id) {
             return Error(Malformed)
         }
         if id == b"\x55\x1d\x13" {
@@ -1510,16 +1641,50 @@ fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
     Ok(take read)
 }
 
+fn valid_ecdsa_der(sig: Bytes) -> bool noalloc {
+    let end = list.len(sig)
+    let mut at = 0u64
+    let Some(seq) = element(sig, mut at, end, 0x30) else {
+        return false
+    }
+    if at != end {
+        return false
+    }
+    at = seq.start
+    let Some(r_span) = element(sig, mut at, seq.end, 0x02) else {
+        return false
+    }
+    let Some(s_span) = element(sig, mut at, seq.end, 0x02) else {
+        return false
+    }
+    if at != seq.end {
+        return false
+    }
+    let Some(r) = read_unsigned(sig, r_span) else {
+        return false
+    }
+    let Some(s) = read_unsigned(sig, s_span) else {
+        return false
+    }
+    list.len(r) <= 32
+        && list.len(s) <= 32
+        && !(list.len(r) == 1 && r[0] == 0u8)
+        && !(list.len(s) == 1 && s[0] == 0u8)
+}
+
 // The BIT STRING of a signature, without its unused-bits octet.
 fn read_signature(der: Bytes, span: Span, alg: Signature) -> Result[Bytes, ParseError] {
     if span.end - span.start < 2 || der[span.start] != 0u8 {
         return Error(Malformed)
     }
     let sig = list.slice(der, span.start + 1, span.end)
-    if let PureEd25519 = alg {
-        if list.len(sig) != 64 {
+    match alg {
+        PureEd25519 => if list.len(sig) != 64 {
             return Error(Malformed)
-        }
+        },
+        EcdsaP256Sha256 => if !valid_ecdsa_der(sig) {
+            return Error(Malformed)
+        },
     }
     Ok(clone(sig))
 }
@@ -1586,6 +1751,9 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let Some(issuer) = element(der, mut k, tbs.end, 0x30) else {
         return Error(Malformed)
     }
+    if issuer.start == issuer.end {
+        return Error(Malformed)
+    }
     let issuer_bytes = clone(list.slice(der, issuer_from, k))
     let _ = read_name(der, issuer)?
     let Some(validity) = element(der, mut k, tbs.end, 0x30) else {
@@ -1598,7 +1766,7 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let Some(not_after) = instant(der, mut w, validity.end) else {
         return Error(Malformed)
     }
-    if w != validity.end {
+    if w != validity.end || not_before > not_after {
         return Error(Malformed)
     }
     let subject_from = k
@@ -1613,6 +1781,9 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let public = read_key(der, spki)?
     let tag = tag_at(der, k, tbs.end)
     if tag == Some(0x81u8) || tag == Some(0x82u8) {
+        if !v3 {
+            return Error(Malformed)
+        }
         return Error(Unsupported)
     }
     let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
@@ -1765,8 +1936,12 @@ pub fn parse_request(der: Bytes) -> Result[ParsedRequest, ParseError] {
         let Some(oid) = element(der, mut inner, attribute.end, 0x06) else {
             return Error(Malformed)
         }
+        let oid_body = body(der, oid)
+        if !valid_oid(oid_body) {
+            return Error(Malformed)
+        }
         let values = Span(start: inner, end: attribute.end)
-        if body(der, oid) == b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x0e" {
+        if oid_body == b"\x2a\x86\x48\x86\xf7\x0d\x01\x09\x0e" {
             if found {
                 return Error(Malformed)
             }

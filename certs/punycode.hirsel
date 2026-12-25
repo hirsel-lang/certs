@@ -1,26 +1,31 @@
-fn ascii_label(label: String) -> String {
+fn try_ascii_label(label: String) -> Option[String] {
     if string.scalar_count(label) == string.byte_len(label) {
-        return string.from(label)
+        return Some(string.from(label))
+    }
+    let Ok(take encoded) = encodings.punycode.encode(label) else {
+        return None
     }
     let mut out = string.from("xn--")
-    string.push(mut out, result.unwrap(encodings.punycode.encode(label)))
-    out
+    string.push(mut out, encoded)
+    Some(take out)
 }
 
-fn ascii_name(name: String) -> String {
+fn try_ascii_name(name: String) -> Option[String] {
     if string.scalar_count(name) == string.byte_len(name) {
-        return string.from(name)
+        return Some(string.from(name))
     }
     let mut out = string.new()
     let mut start: u64 = 0
     let n = string.byte_len(name)
     while let Some(dot) = std.string.find(name, start, ".") {
-        string.push(mut out, ascii_label(string.slice(name, start, dot)))
+        let part = try_ascii_label(string.slice(name, start, dot))?
+        string.push(mut out, part)
         string.push_char(mut out, '.')
         start = dot + 1
     }
-    string.push(mut out, ascii_label(string.slice(name, start, n)))
-    out
+    let tail = try_ascii_label(string.slice(name, start, n))?
+    string.push(mut out, tail)
+    Some(take out)
 }
 
 fn suffix_bucket(rule: String) -> u8 noalloc {

@@ -19,14 +19,19 @@ fn psl_has(rule: String) -> bool {
 // Match whole labels from the root inward. An exception wins at any depth.
 // An ordinary rule needs a label to its left. A wildcard consumes one more label.
 fn registrable_start(name: String, end: u64) -> Option[u64] {
-    if end == 0 || std.string.contains(name, "|") {
+    if end == 0 {
         return None
     }
+    let raw = string.as_bytes(name)
     let mut starts: List[u64] = list.new()
     list.push(mut starts, 0)
     for i in 0 .. end {
-        if string.as_bytes(name)[i] == b'.' {
-            if i == 0 || i + 1 == end || string.as_bytes(name)[i - 1] == b'.' {
+        let c = raw[i]
+        if c <= 0x20u8 || c == 0x7fu8 || c == b'|' {
+            return None
+        }
+        if c == b'.' {
+            if i == 0 || i + 1 == end || raw[i - 1] == b'.' {
                 return None
             }
             list.push(mut starts, i + 1)
@@ -39,7 +44,7 @@ fn registrable_start(name: String, end: u64) -> Option[u64] {
     let mut right = end
     while i > 0 {
         i -= 1
-        let mut next = ascii_label(string.slice(name, starts[i], right))
+        let mut next = try_ascii_label(string.slice(name, starts[i], right))?
         if string.byte_len(candidate) != 0 {
             string.push_char(mut next, '.')
             string.push(mut next, candidate)
@@ -98,5 +103,9 @@ fn domain_bucket(name: String) -> String {
         Some(take found) => take found,
         None => lower_dns(host),
     }
-    joined("domain/", ascii_name(domain))
+    let key = match try_ascii_name(domain) {
+        Some(take ascii) => take ascii,
+        None => take domain,
+    }
+    joined("domain/", key)
 }

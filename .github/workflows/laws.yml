@@ -40,6 +40,7 @@ jobs:
       required: |-
         hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
         hirsel.ai/acme@1/laws/advances_each_authorization_after_nonce_and_doubt
+        hirsel.ai/acme@1/laws/ari_der_and_subject_security_fuzz_oracle
         hirsel.ai/acme@1/laws/issues_with_each_challenge
         hirsel.ai/acme@1/laws/renews_with_replaces
         hirsel.ai/acme@1/laws/resolves_a_doubtful_step_by_lookup
@@ -47,6 +48,7 @@ jobs:
         hirsel.ai/acme@1/laws/shortlived_ip_order
         hirsel.ai/acme@1/laws/signs_as_rfc_7515_a3_verifies
         hirsel.ai/acme@1/laws/stops_when_the_order_goes_invalid
+        hirsel.ai/certs@2/certs/leaf_der_pem_and_psl_fuzz_oracle
         hirsel.ai/certs@2/certs/read_edge_delivers_live_tickets_and_refuses_bad_rows
         hirsel.ai/certs@2/certs/ticket_place_rotates_and_serves_edge_snapshot
         hirsel.ai/certs@2/certs/ticket_rotation_keeps_only_live_generations
@@ -75,6 +77,9 @@ jobs:
         hirsel.ai/dns_records@1/laws/https_wire_encodes_target_and_alpn
         hirsel.ai/dns_route53@1/laws/address_records
         hirsel.ai/dns_route53@1/laws/https_service_binding
+        hirsel.ai/pki@1/fuzz_laws/chain_validation_constraints_validity_and_signature_fuzz_oracle
+        hirsel.ai/pki@1/fuzz_laws/der_canonicalization_and_wire_parser_fuzz_oracle
+        hirsel.ai/pki@1/fuzz_laws/hostname_san_wildcard_ip_and_name_constraint_oracle
         hirsel.ai/pki@1/laws/alt_names_encode_each_form_and_turn_critical_without_subject
         hirsel.ai/pki@1/laws/builder_refuses_what_rfc_5280_forbids
         hirsel.ai/pki@1/laws/chain_verifies_under_an_independent_verifier
@@ -91,7 +96,7 @@ jobs:
         hirsel.ai/pki@1/vector_laws/certificates_read_as_python_cryptography_reads_them
         hirsel.ai/pki@1/vector_laws/paths_match_their_published_verdicts
         hirsel.ai/pki@1/vector_laws/signatures_match_wycheproof
-      floors: '{"acme":9,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":16}'
+      floors: '{"acme":10,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":22,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":19}'
       corpus: |-
         acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
       corpus-required: |-

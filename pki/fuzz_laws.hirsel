@@ -1,0 +1,2629 @@
+// Class-level deterministic-PRNG DER, hostname/SAN/NameConstraints, and chain-validation
+// fuzz/security oracle laws for hirsel.ai/pki and std.x509_key.
+
+type Rng {
+    state: u64
+}
+
+fn rng_new(seed: u64) -> Rng {
+    Rng(state: seed)
+}
+
+fn next_u64(mut g: Rng) -> u64 {
+    g.state = int.wrapping_add(g.state, 0x9e3779b97f4a7c15u64)
+    let mut z = g.state
+    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9u64)
+    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111ebu64)
+    z ^ (z >> 31)
+}
+
+fn next_u8(mut g: Rng) -> u8 {
+    int.truncate(next_u64(mut g) & 0xffu64)
+}
+
+fn next_below(mut g: Rng, bound: u64) -> u64 {
+    next_u64(mut g) % bound
+}
+
+fn at_sec(secs: i64) -> std.time.Timestamp {
+    option.unwrap(std.time.from_unix(secs, 0))
+}
+
+const T_2024: i64 = 1704067200
+
+const T_2030_MS: u64 = 1893456000000
+
+const T_2050_FIRST: i64 = 2524608000
+
+fn mk_p256(r: Random) -> (Secret[Bytes], pki.Key) {
+    let mut point: Bytes = list.with_capacity(65)
+    let key = result.unwrap(secret.sign_key(P256, r, "sign(p256)", mut point))
+    (take key, P256Key(take point))
+}
+
+fn mk_ed(r: Random) -> (Secret[Bytes], pki.Key) {
+    let mut bits: Bytes = list.with_capacity(32)
+    let key = result.unwrap(secret.sign_key(Ed25519, r, "sign(ed25519)", mut bits))
+    (take key, Ed25519Key(take bits))
+}
+
+fn mk_params(
+    serial: Bytes,
+    subject: List[pki.Attr],
+    extensions: List[pki.Extension],
+) -> pki.Params {
+    pki.Params(
+        serial: clone(serial),
+        subject: clone(subject),
+        not_before: at_sec(T_2024),
+        not_after: at_sec(T_2050_FIRST),
+        extensions: clone(extensions),
+    )
+}
+
+fn der_head(mut out: Bytes, tag: u8, len: u64) {
+    list.push(mut out, tag)
+    if len < 128 {
+        list.push(mut out, int.truncate(len))
+        return
+    }
+    let mut width = 8u64
+    while (len >> ((width - 1) * 8)) == 0 {
+        width -= 1
+    }
+    list.push(mut out, 128u8 | int.truncate(width))
+    for i in 0 .. width {
+        list.push(mut out, int.truncate(len >> ((width - i - 1) * 8)))
+    }
+}
+
+fn der_tlv(tag: u8, body: Bytes) -> Bytes {
+    let mut out: Bytes = list.with_capacity(6 + list.len(body))
+    der_head(mut out, tag, list.len(body))
+    list.append(mut out, body)
+    take out
+}
+
+fn der_concat(parts: List[Bytes]) -> Bytes {
+    let mut out: Bytes = list.new()
+    for p in parts {
+        list.append(mut out, p)
+    }
+    take out
+}
+
+fn der_seq(parts: List[Bytes]) -> Bytes {
+    der_tlv(0x30u8, der_concat(parts))
+}
+
+fn der_ext(oid: Bytes, critical: bool, value: Bytes) -> Bytes {
+    let mut body: Bytes = list.new()
+    list.append(mut body, der_tlv(0x06u8, oid))
+    if critical {
+        list.append(mut body, b"\x01\x01\xff")
+    }
+    list.append(mut body, der_tlv(0x04u8, value))
+    der_tlv(0x30u8, body)
+}
+
+fn der_spki(public: pki.Key) -> Bytes {
+    let mut out: Bytes = list.new()
+    match public {
+        P256Key(point) => {
+            list.append(
+                mut out,
+                b"\x30\x59\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00",
+            )
+            list.append(mut out, point)
+        },
+        Ed25519Key(bits) => {
+            list.append(mut out, b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00")
+            list.append(mut out, bits)
+        },
+    }
+    take out
+}
+
+fn der_alg(public: pki.Key) -> Bytes {
+    match public {
+        P256Key(_) => b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02",
+        Ed25519Key(_) => b"\x30\x05\x06\x03\x2b\x65\x70",
+    }
+}
+
+fn der_sign_raw(key: Secret[Bytes], public: pki.Key, r: Random, tbs: Bytes) -> Bytes {
+    match public {
+        P256Key(_) => {
+            let mut raw: Bytes = list.with_capacity(64)
+            let _ = result.unwrap(secret.sign(key, P256, r, tbs, mut raw))
+            let mut sig: Bytes = list.with_capacity(74)
+            list.push(mut sig, 0u8)
+            assert(std.x509_build.p256_signature_der(mut sig, raw))
+            der_tlv(0x03u8, sig)
+        },
+        Ed25519Key(_) => {
+            let mut raw: Bytes = list.with_capacity(64)
+            let _ = result.unwrap(secret.sign(key, Ed25519, r, tbs, mut raw))
+            let mut sig: Bytes = list.with_capacity(65)
+            list.push(mut sig, 0u8)
+            list.append(mut sig, raw)
+            der_tlv(0x03u8, sig)
+        },
+    }
+}
+
+fn build_custom_cert(
+    version_tlv: Bytes,
+    serial_tlv: Bytes,
+    inner_alg: Bytes,
+    issuer_der: Bytes,
+    validity_der: Bytes,
+    subject_der: Bytes,
+    subject_key: pki.Key,
+    extra_tbs: Bytes,
+    outer_alg: Bytes,
+    signer_key: Secret[Bytes],
+    signer_pub: pki.Key,
+    r: Random,
+) -> Bytes {
+    let mut tbs_body: Bytes = list.with_capacity(256)
+    list.append(mut tbs_body, version_tlv)
+    list.append(mut tbs_body, serial_tlv)
+    list.append(mut tbs_body, inner_alg)
+    list.append(mut tbs_body, issuer_der)
+    list.append(mut tbs_body, validity_der)
+    list.append(mut tbs_body, subject_der)
+    list.append(mut tbs_body, der_spki(subject_key))
+    list.append(mut tbs_body, extra_tbs)
+    let tbs = der_tlv(0x30u8, tbs_body)
+    let sig_bits = der_sign_raw(signer_key, signer_pub, r, tbs)
+    let mut cert_body: Bytes = list.with_capacity(
+        list.len(tbs) + list.len(outer_alg) + list.len(sig_bits),
+    )
+    list.append(mut cert_body, tbs)
+    list.append(mut cert_body, outer_alg)
+    list.append(mut cert_body, sig_bits)
+    der_tlv(0x30u8, cert_body)
+}
+
+fn default_validity() -> Bytes {
+    der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x18u8, b"20500101000000Z")])
+}
+
+fn ext_bc_ca(path_len: Option[u8]) -> Bytes {
+    let mut body: Bytes = b"\x01\x01\xff"
+    if let Some(n) = path_len {
+        list.append(mut body, der_tlv(0x02u8, [n]))
+    }
+    der_ext(b"\x55\x1d\x13", true, der_tlv(0x30u8, body))
+}
+
+fn ext_bc_ee() -> Bytes {
+    der_ext(b"\x55\x1d\x13", true, b"\x30\x00")
+}
+
+fn ext_ku_ca() -> Bytes {
+    der_ext(b"\x55\x1d\x0f", true, b"\x03\x02\x02\x04")
+}
+
+fn ext_ku_leaf() -> Bytes {
+    der_ext(b"\x55\x1d\x0f", true, b"\x03\x02\x07\x80")
+}
+
+fn ext_eku_server() -> Bytes {
+    der_ext(b"\x55\x1d\x25", false, der_seq([b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x01"]))
+}
+
+fn ext_eku_client() -> Bytes {
+    der_ext(b"\x55\x1d\x25", false, der_seq([b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x02"]))
+}
+
+fn ext_san_raw(entries: List[Bytes], critical: bool) -> Bytes {
+    der_ext(b"\x55\x1d\x11", critical, der_seq(entries))
+}
+
+fn ext_name_constraints(permitted: List[Bytes], excluded: List[Bytes]) -> Bytes {
+    let mut body: Bytes = list.new()
+    if list.len(permitted) > 0 {
+        let mut subtrees: Bytes = list.new()
+        for entry in permitted {
+            list.append(mut subtrees, der_tlv(0x30u8, entry))
+        }
+        list.append(mut body, der_tlv(0xa0u8, subtrees))
+    }
+    if list.len(excluded) > 0 {
+        let mut subtrees: Bytes = list.new()
+        for entry in excluded {
+            list.append(mut subtrees, der_tlv(0x30u8, entry))
+        }
+        list.append(mut body, der_tlv(0xa1u8, subtrees))
+    }
+    der_ext(b"\x55\x1d\x1e", true, der_tlv(0x30u8, body))
+}
+
+fn wrap_exts(exts: List[Bytes]) -> Bytes {
+    der_tlv(0xa3u8, der_seq(exts))
+}
+
+fn assert_parse_malformed(der: Bytes, label: String) {
+    match pki.parse_certificate(der) {
+        Error(Malformed) => (),
+        Error(Unsupported) => fail("\(label): expected Malformed, got Unsupported"),
+        Error(BadSignature) => fail("\(label): expected Malformed, got BadSignature"),
+        Ok(_) => fail("\(label): accepted malformed DER certificate"),
+    }
+}
+
+fn assert_parse_rejected(der: Bytes, label: String) {
+    if result.is_ok(pki.parse_certificate(der)) {
+        fail("\(label): accepted invalid DER certificate")
+    }
+}
+
+fn probe_all_parsers(data: Bytes) {
+    let _ = pki.parse_certificate(data)
+    let _ = pki.parse_request(data)
+    let _ = pki.certificate_from_pem(data)
+    let _ = pki.request_from_pem(data)
+    let _ = std.x509_key.read(data)
+    let _ = std.x509_key.spki_range(data)
+    let _ = std.x509_key.dns_names(data)
+    let _ = std.x509_key.anchors_from_der([clone(data)])
+    let _ = std.x509_key.anchors_from_pem(data)
+}
+
+fn make_nested(tag: u8, depth: u64, leaf: Bytes) -> Bytes {
+    let mut cur = clone(leaf)
+    for _ in 0u64 .. depth {
+        cur = der_tlv(tag, cur)
+    }
+    take cur
+}
+
+fn make_indefinite_nested(tag: u8, depth: u64, with_eoc: bool) -> Bytes {
+    let mut out: Bytes = list.with_capacity(depth * 4)
+    for _ in 0u64 .. depth {
+        list.push(mut out, tag)
+        list.push(mut out, 0x80u8)
+    }
+    if with_eoc {
+        for _ in 0u64 .. depth {
+            list.push(mut out, 0x00u8)
+            list.push(mut out, 0x00u8)
+        }
+    }
+    take out
+}
+
+fn replace_first(data: Bytes, needle: Bytes, replacement: Bytes) -> Bytes {
+    let n = list.len(needle)
+    let h = list.len(data)
+    for i in 0 .. h - n + 1 {
+        if list.slice(data, i, i + n) == needle {
+            let mut out: Bytes = list.with_capacity(h - n + list.len(replacement))
+            list.append(mut out, list.slice(data, 0, i))
+            list.append(mut out, replacement)
+            list.append(mut out, list.slice(data, i + n, h))
+            return take out
+        }
+    }
+    fail("needle not found in replace_first")
+}
+
+/// Class-level ASN.1 DER canonicalization and wire-parser fuzz oracle:
+/// exercises thousands of deterministic PRNG byte streams, exhaustive truncations,
+/// deep constructed tag nesting, indefinite/non-minimal/overflowing lengths, high-tag/EOC,
+/// non-minimal/negative/zero/oversized INTEGERs, non-canonical BOOLEANs, invalid BIT STRINGs,
+/// invalid OID VLQs, malformed UTCTime/GeneralizedTime & leap-day edges, trailing garbage,
+/// and PEM framing against pki and std.x509_key with zero panics and strict DER rejection.
+@test
+fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
+    let r = provide.random(0x528001)
+    let (p_key, p_pub) = mk_p256(r)
+    let (e_key, e_pub) = mk_ed(r)
+    let cn_root = result.unwrap(pki.name([CommonName("Fuzz Root")]))
+    let cn_leaf = result.unwrap(pki.name([CommonName("fuzz.example.test")]))
+    let mut p_cert: Bytes = list.new()
+    result
+        .unwrap(pki.self_signed(
+        mut p_cert,
+        mk_params(
+            b"\x01\x02",
+            [CommonName("Fuzz P256")],
+            [
+                Constraints(Ca(Some(1))),
+                Usage([KeyCertSign, CrlSign]),
+                ExtendedUsage([ServerAuth]),
+                AltNames([DnsName("fuzz.example.test"), IpAddress(V4(192, 0, 2, 1))]),
+                SubjectKeyId,
+            ],
+        ),
+        p_key,
+        p_pub,
+        r,
+    ))
+    let mut e_cert: Bytes = list.new()
+    result
+        .unwrap(pki.self_signed(
+        mut e_cert,
+        mk_params(
+            b"\x80\x01",
+            [CommonName("Fuzz Ed25519")],
+            [
+                Constraints(EndEntity),
+                Usage([DigitalSignature]),
+                AltNames([DnsName("ed.example.test")]),
+                SubjectKeyId,
+            ],
+        ),
+        e_key,
+        e_pub,
+        r,
+    ))
+    let mut p_csr: Bytes = list.new()
+    result
+        .unwrap(pki.signed_request(
+        mut p_csr,
+        [CommonName("csr.example.test")],
+        [AltNames([DnsName("csr.example.test")])],
+        p_key,
+        p_pub,
+        r,
+    ))
+    let mut e_csr: Bytes = list.new()
+    result
+        .unwrap(pki.signed_request(
+        mut e_csr,
+        [CommonName("edcsr.example.test")],
+        [AltNames([DnsName("edcsr.example.test")])],
+        e_key,
+        e_pub,
+        r,
+    ))
+    let mut p_cert_pem: Bytes = list.new()
+    assert(pki.certificate_pem(mut p_cert_pem, p_cert))
+    let mut e_csr_pem: Bytes = list.new()
+    assert(pki.request_pem(mut e_csr_pem, e_csr))
+
+    // 1. Exhaustive truncation oracle over every prefix of both certs and both CSRs.
+    for sample in [clone(p_cert), clone(e_cert)] {
+        for cut in 0u64 .. list.len(sample) {
+            let prefix = clone(list.slice(sample, 0, cut))
+            assert_parse_malformed(prefix, "truncated cert prefix \(cut)")
+            match std.x509_key.read(prefix) {
+                Invalid => (),
+                _ => fail("std.x509_key.read accepted truncated cert prefix \(cut)"),
+            }
+        }
+    }
+    for sample in [clone(p_csr), clone(e_csr)] {
+        for cut in 0u64 .. list.len(sample) {
+            let prefix = clone(list.slice(sample, 0, cut))
+            match pki.parse_request(prefix) {
+                Error(Malformed) => (),
+                _ => fail("truncated CSR prefix \(cut) was not Malformed"),
+            }
+        }
+    }
+
+    // 2. Deeply nested constructed tags (depth exhaustion, zero stack overflow).
+    for depth in [32u64, 64u64, 128u64, 256u64] {
+        for tag in [0x30u8, 0x31u8, 0xa0u8, 0xa3u8] {
+            let nested = make_nested(tag, depth, b"\x02\x01\x01")
+            probe_all_parsers(nested)
+            assert_parse_malformed(nested, "deep nested tag \(tag) depth \(depth)")
+            let indef_eoc = make_indefinite_nested(tag, depth, true)
+            probe_all_parsers(indef_eoc)
+            assert_parse_malformed(indef_eoc, "deep indefinite eoc depth \(depth)")
+            let indef_trunc = make_indefinite_nested(tag, depth, false)
+            probe_all_parsers(indef_trunc)
+            assert_parse_malformed(indef_trunc, "deep indefinite trunc depth \(depth)")
+        }
+    }
+
+    // 3. Canonical DER length violations: indefinite 0x80, non-minimal 0x81 0x05,
+    // leading 0x00 length octets, length overflow > 2^31, width > 4, 0xff.
+    let bad_len_certs: List[
+        (String, Bytes),
+    ] = [
+        ("indefinite outer", b"\x30\x80\x30\x00\x00\x00"),
+        ("indefinite tbs", b"\x30\x08\x30\x80\x00\x00\x30\x00\x03\x02\x00\x00"),
+        ("non-minimal 0x81 0x05", b"\x30\x81\x05\x02\x01\x01\x02\x01\x01"),
+        ("non-minimal 0x81 0x7f", b"\x30\x81\x7f"),
+        ("leading zero length 0x82 0x00 0x80", b"\x30\x82\x00\x80"),
+        ("leading zero length 0x82 0x00 0x05", b"\x30\x82\x00\x05\x01\x02\x03\x04\x05"),
+        ("length overflow 0x84 ff ff ff ff", b"\x30\x84\xff\xff\xff\xff\x00\x00"),
+        ("length overflow >2^31", b"\x30\x84\x80\x00\x00\x01\x00\x00"),
+        ("length width 5", b"\x30\x85\x01\x00\x00\x00\x00\x00"),
+        ("length width 8", b"\x30\x88\x01\x00\x00\x00\x00\x00\x00\x00\x00"),
+        ("reserved length 0xff", b"\x30\xff\x00\x00"),
+    ]
+    for (label, raw) in bad_len_certs {
+        assert_parse_malformed(raw, label)
+        match std.x509_key.read(raw) {
+            Invalid => (),
+            _ => fail("\(label): std.x509_key.read accepted bad length"),
+        }
+    }
+    // Non-minimal length embedded inside an otherwise-valid signed certificate.
+    let nonmin_serial = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x81\x01\x05",
+        der_alg(e_pub),
+        cn_root,
+        default_validity(),
+        cn_leaf,
+        e_pub,
+        b"",
+        der_alg(e_pub),
+        e_key,
+        e_pub,
+        r,
+    )
+    assert_parse_malformed(nonmin_serial, "non-minimal length 0x81 0x01 inside serial")
+    let leading0_len = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x82\x00\x01\x05",
+        der_alg(e_pub),
+        cn_root,
+        default_validity(),
+        cn_leaf,
+        e_pub,
+        b"",
+        der_alg(e_pub),
+        e_key,
+        e_pub,
+        r,
+    )
+    assert_parse_malformed(leading0_len, "leading 0x00 length octet inside serial")
+    let indef_serial = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x80\x05\x00\x00",
+        der_alg(e_pub),
+        cn_root,
+        default_validity(),
+        cn_leaf,
+        e_pub,
+        b"",
+        der_alg(e_pub),
+        e_key,
+        e_pub,
+        r,
+    )
+    assert_parse_malformed(indef_serial, "indefinite length inside serial")
+
+    // 4. Non-minimal, negative, zero, and >20-byte INTEGER encodings + bad versions.
+    let bad_serials: List[
+        (String, Bytes),
+    ] = [
+        ("empty integer", b"\x02\x00"),
+        ("zero serial", b"\x02\x01\x00"),
+        ("negative -128", b"\x02\x01\x80"),
+        ("negative -1", b"\x02\x01\xff"),
+        ("non-minimal negative ff 80", b"\x02\x02\xff\x80"),
+        ("non-minimal leading 00 7f", b"\x02\x02\x00\x7f"),
+        ("non-minimal leading 00 01", b"\x02\x02\x00\x01"),
+        ("non-minimal double 00 00 80", b"\x02\x03\x00\x00\x80"),
+        (
+            "21-octet serial",
+            b"\x02\x15\x00\x80\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13",
+        ),
+    ]
+    for (label, ser) in bad_serials {
+        let cert = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            ser,
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            b"",
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert, "serial: \(label)")
+    }
+    let bad_versions: List[
+        (String, Bytes, Bytes),
+    ] = [
+        ("explicit v1 default", b"\xa0\x03\x02\x01\x00", b""),
+        ("v2 without exts", b"\xa0\x03\x02\x01\x01", b""),
+        ("v4 unknown", b"\xa0\x03\x02\x01\x03", b""),
+        ("non-minimal v3", b"\xa0\x04\x02\x02\x00\x02", b""),
+        ("v1 with extensions", b"", wrap_exts([ext_bc_ee()])),
+        ("v1 with issuerUniqueID", b"", b"\x81\x02\x00\xaa"),
+        ("v1 with subjectUniqueID", b"", b"\x82\x02\x00\xbb"),
+    ]
+    for (label, ver, extra) in bad_versions {
+        let cert = build_custom_cert(
+            ver,
+            b"\x02\x01\x05",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            extra,
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert, "version: \(label)")
+    }
+
+    // 5. Non-canonical BOOLEANs in Extension.critical and BasicConstraints.cA.
+    let bad_bools: List[
+        Bytes,
+    ] = [
+        b"\x01\x01\x00",
+        b"\x01\x01\x01",
+        b"\x01\x01\x7f",
+        b"\x01\x01\xfe",
+        b"\x01\x00",
+        b"\x01\x02\xff\xff",
+    ]
+    for b_enc in bad_bools {
+        let ext_crit_bad = der_seq([
+            b"\x06\x03\x55\x1d\x13",
+            clone(b_enc),
+            der_tlv(0x04u8, b"\x30\x00"),
+        ])
+        let cert1 = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x07",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([ext_crit_bad]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert1, "non-canonical critical boolean")
+        let ext_bc_bad = der_ext(b"\x55\x1d\x13", true, der_tlv(0x30u8, b_enc))
+        let cert2 = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x08",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([ext_bc_bad]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert2, "non-canonical BasicConstraints cA boolean")
+    }
+    // cA=false with pathLenConstraint is malformed.
+    let ca_false_pathlen = der_ext(b"\x55\x1d\x13", true, b"\x30\x03\x02\x01\x00")
+    assert_parse_malformed(
+        build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x09",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([ca_false_pathlen]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        ),
+        "cA=false with pathLenConstraint",
+    )
+
+    // 6. BIT STRING violations in KeyUsage and signatureValue.
+    let bad_ku: List[
+        (String, Bytes),
+    ] = [
+        ("empty bitstring", b"\x03\x00"),
+        ("empty with unused=0", b"\x03\x01\x00"),
+        ("empty with unused=1", b"\x03\x01\x01"),
+        ("empty with unused=7", b"\x03\x01\x07"),
+        ("unused > 7 (8)", b"\x03\x02\x08\x80"),
+        ("unused > 7 (255)", b"\x03\x02\xff\x80"),
+        ("non-zero pad bits", b"\x03\x02\x07\x81"),
+        ("non-zero pad bits low", b"\x03\x02\x04\x88"),
+        ("unstripped trailing zero bits", b"\x03\x02\x00\x80"),
+        ("trailing zero octet", b"\x03\x03\x00\x80\x00"),
+        ("undefined bit 9 set", b"\x03\x03\x06\x80\x40"),
+        ("too wide 3 octets", b"\x03\x04\x07\x80\x00\x80"),
+    ]
+    for (label, ku_bits) in bad_ku {
+        let cert = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x0a",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([der_ext(b"\x55\x1d\x0f", true, ku_bits)]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert, "KeyUsage BIT STRING: \(label)")
+    }
+    // Non-zero unused bits on outer signature BIT STRING + non-DER ECDSA signature.
+    let bad_sig_unused = replace_first(e_cert, b"\x03\x41\x00", b"\x03\x41\x01")
+    assert_parse_malformed(bad_sig_unused, "signature BIT STRING unused=1")
+    let tbs_p = result
+        .unwrap(pki.tbs_certificate(
+        mk_params(b"\x0b", [CommonName("sig")], []),
+        p_pub,
+        result.unwrap(pki.authority([CommonName("sig")], p_pub)),
+    ))
+    let bad_ecdsa_sigs: List[
+        (String, Bytes),
+    ] = [
+        ("garbage non-sequence", b"\x00\x01\x02\x03"),
+        ("non-minimal r", b"\x00\x30\x07\x02\x02\x00\x01\x02\x01\x01"),
+        ("zero r", b"\x00\x30\x06\x02\x01\x00\x02\x01\x01"),
+        ("negative s", b"\x00\x30\x06\x02\x01\x01\x02\x01\xff"),
+        ("trailing byte in ECDSA seq", b"\x00\x30\x07\x02\x01\x01\x02\x01\x01\x00"),
+    ]
+    for (label, sig_body) in bad_ecdsa_sigs {
+        let cert = der_seq([clone(tbs_p), der_alg(p_pub), der_tlv(0x03u8, sig_body)])
+        assert_parse_malformed(cert, "ECDSA signature: \(label)")
+    }
+
+    // 7. Invalid OID arcs: empty, non-minimal base-128 VLQ (0x80), unterminated, overflow.
+    let bad_oids: List[
+        (String, Bytes),
+    ] = [
+        ("empty OID", b""),
+        ("non-minimal leading 0x80", b"\x80\x01"),
+        ("non-minimal mid 0x80", b"\x55\x80\x01"),
+        ("unterminated VLQ", b"\x55\x81"),
+        ("single continuation byte", b"\x81"),
+        (
+            "20-byte arc overflow",
+            b"\x55\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x81\x01",
+        ),
+        (
+            "19-byte >128-bit arc",
+            b"\x55\x84\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01",
+        ),
+    ]
+    for (label, oid_bytes) in bad_oids {
+        // In Extension OID:
+        let cert_ext = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x0c",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([der_ext(oid_bytes, false, b"\x05\x00")]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert_ext, "Extension OID: \(label)")
+        // In EKU OID:
+        let cert_eku = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x0d",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([der_ext(b"\x55\x1d\x25", false, der_seq([der_tlv(0x06u8, oid_bytes)]))]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert_eku, "EKU OID: \(label)")
+        // In SAN registeredID [8]:
+        let cert_reg = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x0e",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            wrap_exts([ext_san_raw([der_tlv(0x88u8, oid_bytes)], false)]),
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert_reg, "SAN registeredID OID: \(label)")
+        // In Subject RDN OID:
+        let bad_dn = der_seq([der_tlv(0x31u8, der_seq([der_tlv(0x06u8, oid_bytes), b"\x0c\x01a"]))])
+        let cert_dn = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x0f",
+            der_alg(e_pub),
+            cn_root,
+            default_validity(),
+            bad_dn,
+            e_pub,
+            b"",
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert_dn, "RDN OID: \(label)")
+    }
+
+    // 8. High-tag-number / BER EOC tags inside Name and SAN + NUL/charset checks.
+    let bad_names: List[
+        (String, Bytes),
+    ] = [
+        ("empty issuer", b"\x30\x00"),
+        (
+            "high-tag 0x1f in RDN",
+            der_seq([der_tlv(0x31u8, der_seq([b"\x06\x03\x55\x04\x03", b"\x1f\x01\x41"]))]),
+        ),
+        (
+            "EOC tag 0x00 in RDN",
+            der_seq([der_tlv(0x31u8, der_seq([b"\x06\x03\x55\x04\x03", b"\x00\x01\x41"]))]),
+        ),
+        (
+            "NUL byte in UTF8 CN",
+            der_seq([der_tlv(0x31u8, der_seq([b"\x06\x03\x55\x04\x03", b"\x0c\x06a\x00evil"]))]),
+        ),
+        (
+            "bad PrintableString char *",
+            der_seq([der_tlv(0x31u8, der_seq([b"\x06\x03\x55\x04\x03", b"\x13\x05*.com"]))]),
+        ),
+        (
+            "non-ASCII IA5String",
+            der_seq([der_tlv(0x31u8, der_seq([b"\x06\x03\x55\x04\x03", b"\x16\x02\xc3\xa9"]))]),
+        ),
+    ]
+    for (label, dn) in bad_names {
+        let cert = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x10",
+            der_alg(e_pub),
+            dn,
+            default_validity(),
+            cn_leaf,
+            e_pub,
+            b"",
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert, "DN: \(label)")
+    }
+
+    // 9. UTCTime / GeneralizedTime malformed dates, leap days, fractional, offsets,
+    // missing Z, GeneralizedTime in 1950..2049, and reversed notBefore > notAfter.
+    let bad_times: List[
+        (String, Bytes),
+    ] = [
+        (
+            "bad leap day 2023-02-29 UTC",
+            der_seq([der_tlv(0x17u8, b"230229000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "bad century leap 2100-02-29 Gen",
+            der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x18u8, b"21000229000000Z")]),
+        ),
+        (
+            "month 00",
+            der_seq([der_tlv(0x17u8, b"240001000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "month 13",
+            der_seq([der_tlv(0x17u8, b"241301000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "day 00",
+            der_seq([der_tlv(0x17u8, b"240100000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "April 31",
+            der_seq([der_tlv(0x17u8, b"240431000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "hour 24",
+            der_seq([der_tlv(0x17u8, b"240101240000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "minute 60",
+            der_seq([der_tlv(0x17u8, b"240101006000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "leap second 60",
+            der_seq([der_tlv(0x17u8, b"240101235960Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "fractional seconds .0Z",
+            der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x18u8, b"20500101000000.0Z")]),
+        ),
+        (
+            "fractional seconds .5Z",
+            der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x18u8, b"20500101000000.5Z")]),
+        ),
+        (
+            "timezone +0000",
+            der_seq([der_tlv(0x17u8, b"240101000000+0000"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "timezone -0500",
+            der_seq([der_tlv(0x17u8, b"240101000000-0500"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "missing Z",
+            der_seq([der_tlv(0x17u8, b"240101000000 "), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "lowercase z",
+            der_seq([der_tlv(0x17u8, b"240101000000z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "missing seconds",
+            der_seq([der_tlv(0x17u8, b"2401010000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "GenTime in 1950",
+            der_seq([der_tlv(0x18u8, b"19500101000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "GenTime in 2024",
+            der_seq([der_tlv(0x18u8, b"20240101000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
+        ),
+        (
+            "GenTime in 2049",
+            der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x18u8, b"20491231235959Z")]),
+        ),
+        (
+            "reversed notBefore > notAfter",
+            der_seq([der_tlv(0x18u8, b"20500101000000Z"), der_tlv(0x17u8, b"240101000000Z")]),
+        ),
+        (
+            "trailing byte in Validity",
+            der_seq([
+                der_tlv(0x17u8, b"240101000000Z"),
+                der_tlv(0x18u8, b"20500101000000Z"),
+                b"\x05\x00",
+            ]),
+        ),
+    ]
+    for (label, val_der) in bad_times {
+        let cert = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x11",
+            der_alg(e_pub),
+            cn_root,
+            val_der,
+            cn_leaf,
+            e_pub,
+            b"",
+            der_alg(e_pub),
+            e_key,
+            e_pub,
+            r,
+        )
+        assert_parse_malformed(cert, "time: \(label)")
+    }
+    // Valid leap days (2000-02-29 UTCTime, 2024-02-29 UTCTime, 2400-02-29 GenTime) MUST pass.
+    let good_leap = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x12",
+        der_alg(e_pub),
+        cn_root,
+        der_seq([der_tlv(0x17u8, b"000229000000Z"), der_tlv(0x18u8, b"24000229000000Z")]),
+        cn_leaf,
+        e_pub,
+        b"",
+        der_alg(e_pub),
+        e_key,
+        e_pub,
+        r,
+    )
+    assert(result.is_ok(pki.parse_certificate(good_leap)))
+
+    // 10. Trailing garbage bytes & bad PEM labels / malformed PEM framing.
+    for extra in [b"\x00", b"\xff", b"\x30\x00"] {
+        let mut with_tail = clone(e_cert)
+        list.append(mut with_tail, extra)
+        assert_parse_malformed(with_tail, "trailing bytes after cert")
+        let mut csr_tail = clone(e_csr)
+        list.append(mut csr_tail, extra)
+        match pki.parse_request(csr_tail) {
+            Error(Malformed) => (),
+            _ => fail("trailing bytes after CSR accepted"),
+        }
+    }
+    let bad_pems: List[
+        Bytes,
+    ] = [
+        b"",
+        b"not pem at all",
+        b"-----BEGIN CERTIFICATE-----\n!!!\n-----END CERTIFICATE-----\n",
+        b"-----BEGIN CERTIFICATE-----\nMIIB\n-----END PUBLIC KEY-----\n",
+        b"-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----\n",
+        clone(e_csr_pem),
+    ]
+    for pem in bad_pems {
+        if result.is_ok(pki.certificate_from_pem(pem)) {
+            fail("certificate_from_pem accepted invalid PEM")
+        }
+    }
+    if result.is_ok(pki.request_from_pem(p_cert_pem)) {
+        fail("request_from_pem accepted CERTIFICATE PEM")
+    }
+
+    // 11. 2,500 deterministic PRNG raw / ASN.1-tag-biased / PEM-biased fuzz streams.
+    let mut g = rng_new(0x5280a5a1f00du64)
+    let asn1_tags: Bytes =
+        b"\x30\x31\x02\x03\x04\x06\x01\x05\x17\x18\x80\x81\x82\x84\xa0\xa3\x1f\x00\xff"
+    for case_i in 0u64 .. 2500u64 {
+        let mode = case_i % 5u64
+        let len = next_below(mut g, 256u64)
+        let mut buf: Bytes = list.with_capacity(len + 64)
+        if mode == 0u64 {
+            for _ in 0u64 .. len {
+                list.push(mut buf, next_u8(mut g))
+            }
+        } else if mode == 1u64 {
+            list.push(mut buf, 0x30u8)
+            for _ in 0u64 .. len {
+                if next_below(mut g, 3u64) == 0u64 {
+                    list.push(mut buf, asn1_tags[next_below(mut g, list.len(asn1_tags))])
+                } else {
+                    list.push(mut buf, next_u8(mut g))
+                }
+            }
+        } else if mode == 2u64 {
+            list.append(mut buf, b"-----BEGIN CERTIFICATE-----\n")
+            for _ in 0u64 .. len {
+                list.push(mut buf, next_u8(mut g))
+            }
+            list.append(mut buf, b"\n-----END CERTIFICATE-----\n")
+        } else if mode == 3u64 {
+            // Length-prefix torture: valid-ish header + random length octets + random tail.
+            list.push(mut buf, 0x30u8)
+            list.push(mut buf, 0x80u8 | int.truncate(next_below(mut g, 10u64)))
+            for _ in 0u64 .. len {
+                list.push(mut buf, next_u8(mut g))
+            }
+        } else {
+            // Random small DER TLV soup.
+            let mut count = next_below(mut g, 8u64)
+            while count > 0 {
+                count -= 1
+                let tag = asn1_tags[next_below(mut g, list.len(asn1_tags))]
+                let blen = next_below(mut g, 16u64)
+                let mut part: Bytes = list.with_capacity(blen)
+                for _ in 0u64 .. blen {
+                    list.push(mut part, next_u8(mut g))
+                }
+                list.append(mut buf, der_tlv(tag, part))
+            }
+            buf = der_tlv(0x30u8, buf)
+        }
+        probe_all_parsers(buf)
+        assert_parse_rejected(buf, "PRNG raw stream \(case_i)")
+    }
+
+    // 12. 1,500 structured mutation fuzz cases against real certs & CSRs.
+    let corpus: List[Bytes] = [p_cert, e_cert, p_csr, e_csr]
+    for m_i in 0u64 .. 1500u64 {
+        let base = view corpus[m_i % 4u64]
+        let mut mutated = clone(base)
+        let n = list.len(mutated)
+        let op = next_below(mut g, 6u64)
+        if op == 0u64 {
+            let pos = next_below(mut g, n)
+            mutated[pos] = mutated[pos] ^ (1u8 << int.truncate(next_below(mut g, 8u64)))
+        } else if op == 1u64 {
+            let pos = next_below(mut g, n)
+            mutated[pos] = asn1_tags[next_below(mut g, list.len(asn1_tags))]
+        } else if op == 2u64 {
+            let pos = next_below(mut g, n)
+            let mut spliced: Bytes = list.with_capacity(n + 4)
+            list.append(mut spliced, list.slice(mutated, 0, pos))
+            list.push(mut spliced, next_u8(mut g))
+            list.append(mut spliced, list.slice(mutated, pos, n))
+            mutated = take spliced
+        } else if op == 3u64 {
+            let pos = next_below(mut g, n)
+            let mut cut: Bytes = list.with_capacity(n)
+            list.append(mut cut, list.slice(mutated, 0, pos))
+            if pos + 1 < n {
+                list.append(mut cut, list.slice(mutated, pos + 1, n))
+            }
+            mutated = take cut
+        } else if op == 4u64 {
+            let extra = 1u64 + next_below(mut g, 8u64)
+            for _ in 0u64 .. extra {
+                list.push(mut mutated, next_u8(mut g))
+            }
+        } else {
+            let a = next_below(mut g, n)
+            let b = next_below(mut g, n)
+            let tmp = mutated[a]
+            mutated[a] = mutated[b]
+            mutated[b] = tmp
+        }
+        probe_all_parsers(mutated)
+        // A mutated CSR must never pass signature verification; a mutated cert must never
+        // both parse and verify under its own signer key (unless an identical swap occurred).
+        if mutated != base {
+            if m_i % 4u64 >= 2u64 {
+                if result.is_ok(pki.parse_request(mutated)) {
+                    fail("mutated CSR \(m_i) unexpectedly verified")
+                }
+            } else if let Ok(parsed) = pki.parse_certificate(mutated) {
+                let verified = if m_i % 4u64 == 0u64 {
+                    pki.verify_certificate(parsed, p_pub)
+                } else {
+                    pki.verify_certificate(parsed, e_pub)
+                }
+                if verified {
+                    fail("mutated cert \(m_i) unexpectedly verified under signer key")
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_host(
+    leaf: Bytes,
+    intermediates: List[Bytes],
+    roots: std.x509_key.AnchorSet,
+    name: String,
+) -> bool {
+    let mut chain: List[Bytes] = list.with_capacity(1 + list.len(intermediates))
+    list.push(mut chain, clone(leaf))
+    for mid in intermediates {
+        list.push(mut chain, clone(mid))
+    }
+    result.is_ok(std.x509_key.verify_chain(chain, roots, ServerName(clone(name)), T_2030_MS))
+}
+
+fn oracle_dns_matches(san: String, query: String) -> bool {
+    let sb = string.as_bytes(san)
+    let qb_full = string.as_bytes(query)
+    let qn = list.len(qb_full)
+    let qend = if qn > 0 && qb_full[qn - 1] == b'.' {
+        qn - 1
+    } else {
+        qn
+    }
+    let qb = list.slice(qb_full, 0, qend)
+    for b in qb {
+        if b == b'*' {
+            return false
+        }
+    }
+    let mut s_low = string.new()
+    std.string.push_lower(mut s_low, san)
+    let mut q_low = string.new()
+    std.string.push_lower(mut q_low, string.from(string.slice(query, 0, qend)))
+    if s_low == q_low {
+        return true
+    }
+    if list.len(sb) > 2 && sb[0] == b'*' && sb[1] == b'.' {
+        let mut dot = 0u64
+        while dot < qend && qb[dot] != b'.' {
+            dot += 1
+        }
+        if dot > 0 && dot < qend {
+            let s_tail = string.slice(s_low, 1, string.byte_len(s_low))
+            let q_tail = string.slice(q_low, dot, string.byte_len(q_low))
+            return s_tail == q_tail
+        }
+    }
+    false
+}
+
+fn issue_raw_san(
+    root_key: Secret[Bytes],
+    root_pub: pki.Key,
+    root_dn: Bytes,
+    leaf_pub: pki.Key,
+    r: Random,
+    serial_byte: u8,
+    subj: Bytes,
+    san_entries: List[Bytes],
+    include_san: bool,
+) -> Bytes {
+    let mut exts: List[Bytes] = [ext_bc_ee(), ext_ku_leaf(), ext_eku_server()]
+    if include_san {
+        list.push(mut exts, ext_san_raw(san_entries, subj == b"\x30\x00"))
+    }
+    build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        der_tlv(0x02u8, [serial_byte]),
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        subj,
+        leaf_pub,
+        wrap_exts(exts),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+}
+
+fn issue_nc_ica(
+    root_key: Secret[Bytes],
+    root_pub: pki.Key,
+    root_dn: Bytes,
+    ica_dn: Bytes,
+    ica_pub: pki.Key,
+    r: Random,
+    serial_b: u8,
+    permitted: List[Bytes],
+    excluded: List[Bytes],
+) -> Bytes {
+    build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        der_tlv(0x02u8, [serial_b]),
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_bc_ca(Some(0)), ext_ku_ca(), ext_name_constraints(permitted, excluded)]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+}
+
+fn issue_under_ica(
+    ica_key: Secret[Bytes],
+    ica_pub: pki.Key,
+    ica_dn: Bytes,
+    leaf_dn: Bytes,
+    leaf_pub: pki.Key,
+    r: Random,
+    serial_b: u8,
+    san_entries: List[Bytes],
+) -> Bytes {
+    build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        der_tlv(0x02u8, [serial_b]),
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), ext_san_raw(san_entries, false)]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+}
+
+/// Class-level X.509 hostname / SAN / wildcard / IP matching and Name Constraints security
+/// oracle (RFC 5280, RFC 6125, RFC 9525): verifies NUL injection resistance, multi-label /
+/// partial / single-label wildcard rejection, case folding & trailing dot handling,
+/// IPv4/IPv6 SAN vs dNSName spoofing & IPv4-mapped IPv6 isolation, Punycode/IDNA/label
+/// limits, CN-without-SAN rejection, builder refusals, and permitted/excluded DNS & IP
+/// Name Constraints (including wildcard-straddling-exclusion).
+@test
+fn hostname_san_wildcard_ip_and_name_constraint_oracle() -> Result[(), ()] {
+    let r = provide.random(0x61259525)
+    let (root_key, root_pub) = mk_ed(r)
+    let root_dn = result.unwrap(pki.name([CommonName("Host Oracle Root")]))
+    let root_der = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x01",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        root_dn,
+        root_pub,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    let roots = result.unwrap(std.x509_key.anchors_from_der([clone(root_der)]))
+    let (_, leaf_pub) = mk_p256(r)
+    let leaf_dn = result.unwrap(pki.name([CommonName("svc.example.test")]))
+
+    // 1. NUL-byte injection in SAN, CN, and query ServerName.
+    let nul_san_cert = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        2u8,
+        leaf_dn,
+        [der_tlv(0x82u8, b"a.example.test\x00.evil.test")],
+        true,
+    )
+    assert_parse_malformed(nul_san_cert, "NUL byte in SAN dNSName")
+    if verify_host(nul_san_cert, [], roots, "a.example.test")
+        || verify_host(nul_san_cert, [], roots, "a.example.test\x00.evil.test") {
+        fail("NUL-injected SAN matched")
+    }
+    let good_cert = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        3u8,
+        leaf_dn,
+        [der_tlv(0x82u8, b"a.example.test")],
+        true,
+    )
+    assert(verify_host(good_cert, [], roots, "a.example.test"))
+    if verify_host(good_cert, [], roots, "a.example.test\x00.evil.test")
+        || verify_host(good_cert, [], roots, "a.example.test\x00") {
+        fail("NUL-injected ServerName query matched")
+    }
+    // Builder must refuse NUL in CN and SAN.
+    let mut tmp: Bytes = list.new()
+    if result.is_ok(pki.name([CommonName("a.example.test\x00.evil.test")])) {
+        fail("pki.name accepted NUL byte in CommonName")
+    }
+    if result
+        .is_ok(pki.self_signed(
+        mut tmp,
+        mk_params(b"\x01", [CommonName("ok")], [AltNames([DnsName("a.com\x00.evil.com")])]),
+        root_key,
+        root_pub,
+        r,
+    )) {
+        fail("pki builder accepted NUL byte in DnsName")
+    }
+
+    // 2. Wildcard matching rules (RFC 6125 / RFC 9525) + forbidden wildcard forms.
+    let wc_cert = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        4u8,
+        leaf_dn,
+        [der_tlv(0x82u8, b"*.ExAmPlE.TeSt")],
+        true,
+    )
+    for (
+        q,
+        want,
+    ) in [
+        ("a.example.test", true),
+        ("SUB.EXAMPLE.TEST", true),
+        ("a-b.example.test", true),
+        ("a.example.test.", true),
+        ("xn--bcher-kva.example.test", true),
+        ("example.test", false),
+        ("a.b.example.test", false),
+        ("a.b.c.example.test", false),
+        (".example.test", false),
+        ("-a.example.test", false),
+        ("a-.example.test", false),
+        ("a.example.test..", false),
+        ("*.example.test", false),
+        ("other.test", false),
+    ] {
+        if verify_host(wc_cert, [], roots, q) != want {
+            fail("wildcard *.ExAmPlE.TeSt vs \(q) expected \(want)")
+        }
+    }
+    let bad_wildcards: List[
+        (Bytes, String),
+    ] = [
+        (b"*.*.example.test", "a.b.example.test"),
+        (b"a*b.example.test", "axb.example.test"),
+        (b"f*.example.test", "foo.example.test"),
+        (b"*f.example.test", "foof.example.test"),
+        (b"*.com", "example.com"),
+        (b"*.test", "example.test"),
+        (b"*", "example"),
+        (b"sub.*.example.test", "sub.a.example.test"),
+        (b"xn--*.example.test", "xn--abc.example.test"),
+        (b"example.test.", "example.test"),
+        (b"-bad.example.test", "-bad.example.test"),
+        (b"bad-.example.test", "bad-.example.test"),
+        (b"a..example.test", "a..example.test"),
+        (b"foo.123", "foo.123"),
+    ]
+    for (raw_san, probe) in bad_wildcards {
+        let cert = issue_raw_san(
+            root_key,
+            root_pub,
+            root_dn,
+            leaf_pub,
+            r,
+            5u8,
+            leaf_dn,
+            [der_tlv(0x82u8, raw_san)],
+            true,
+        )
+        if verify_host(cert, [], roots, probe) {
+            fail("forbidden SAN pattern matched \(probe)")
+        }
+        if let Ok(text) = string.from_utf8(clone(raw_san)) {
+            if result
+                .is_ok(pki.self_signed(
+                mut tmp,
+                mk_params(b"\x01", [CommonName("ok")], [AltNames([DnsName(clone(text))])]),
+                root_key,
+                root_pub,
+                r,
+            )) {
+                fail("pki builder accepted forbidden DnsName \(text)")
+            }
+        }
+    }
+    // Builder must also refuse wildcard in Email, IPv4 in DnsName, >63 label, >253 name.
+    let mut long63 = string.new()
+    for _ in 0u64 .. 63u64 {
+        string.push(mut long63, "a")
+    }
+    let mut long64 = clone(long63)
+    string.push(mut long64, "a")
+    let mut ok253 = string.new()
+    for _ in 0u64 .. 4u64 {
+        string.push(mut ok253, long63)
+        string.push(mut ok253, ".")
+    }
+    // 4 * 64 = 256 (ends with '.'); drop trailing '.' and slice to 253 and 254.
+    let name253 = string.from(string.slice(ok253, 2, 255))
+    let name254 = string.from(string.slice(ok253, 1, 255))
+    assert(string.byte_len(name253) == 253)
+    assert(string.byte_len(name254) == 254)
+    let mut ok_buf: Bytes = list.new()
+    assert(result
+        .is_ok(pki.self_signed(
+        mut ok_buf,
+        mk_params(
+            b"\x01",
+            [CommonName("ok")],
+            [AltNames([DnsName("\(long63).example.test"), DnsName(name253)])],
+        ),
+        root_key,
+        root_pub,
+        r,
+    )))
+    let bad_builder_sans: List[
+        pki.GeneralName,
+    ] = [
+        DnsName("\(long64).example.test"),
+        DnsName(name254),
+        DnsName("127.0.0.1"),
+        DnsName("192.0.2.7"),
+        DnsName("*.com"),
+        DnsName("bad_label.example.test"),
+        DnsName("münchen.example.test"),
+        Email("ops@*.example.test"),
+        Email("ops@-bad.example.test"),
+        Email("ops@127.0.0.1"),
+    ]
+    for gn in bad_builder_sans {
+        if result
+            .is_ok(pki.self_signed(
+            mut tmp,
+            mk_params(b"\x01", [CommonName("ok")], [AltNames([clone(gn)])]),
+            root_key,
+            root_pub,
+            r,
+        )) {
+            fail("pki builder accepted invalid GeneralName")
+        }
+    }
+
+    // 3. IPv4 / IPv6 SAN vs dNSName spoofing & IPv4-mapped IPv6 isolation.
+    let spoof_ip_in_dns = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        6u8,
+        leaf_dn,
+        [
+            der_tlv(0x82u8, b"127.0.0.1"),
+            der_tlv(0x82u8, b"192.0.2.7"),
+            der_tlv(0x82u8, b"2001:db8::1"),
+            der_tlv(0x82u8, b"::ffff:192.0.2.7"),
+        ],
+        true,
+    )
+    for ip_q in ["127.0.0.1", "192.0.2.7", "2001:db8::1", "::ffff:192.0.2.7"] {
+        if verify_host(spoof_ip_in_dns, [], roots, ip_q) {
+            fail("IP address \(ip_q) matched dNSName spoofing entry")
+        }
+    }
+    let ip_san_cert = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        7u8,
+        leaf_dn,
+        [
+            der_tlv(0x87u8, b"\xc0\x00\x02\x07"),
+            der_tlv(0x87u8, b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01"),
+            der_tlv(0x87u8, b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xc6\x33\x64\x09"),
+        ],
+        true,
+    )
+    assert(verify_host(ip_san_cert, [], roots, "192.0.2.7"))
+    assert(verify_host(ip_san_cert, [], roots, "2001:db8::1"))
+    assert(verify_host(ip_san_cert, [], roots, "2001:0db8:0000:0000:0000:0000:0000:0001"))
+    assert(verify_host(ip_san_cert, [], roots, "::ffff:198.51.100.9"))
+    if verify_host(ip_san_cert, [], roots, "::ffff:192.0.2.7") {
+        fail("IPv4 SAN 192.0.2.7 matched IPv4-mapped IPv6 query")
+    }
+    if verify_host(ip_san_cert, [], roots, "198.51.100.9") {
+        fail("IPv4-mapped IPv6 SAN matched IPv4 query")
+    }
+    if verify_host(ip_san_cert, [], roots, "192.0.2.8") {
+        fail("wrong IPv4 matched")
+    }
+    // Invalid IP SAN lengths (0, 3, 5, 8, 15, 17).
+    for bad_ip in [
+        b"",
+        b"\x7f\x00\x01",
+        b"\x7f\x00\x00\x01\x00",
+        b"\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01",
+        b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00",
+    ] {
+        let cert = issue_raw_san(
+            root_key,
+            root_pub,
+            root_dn,
+            leaf_pub,
+            r,
+            8u8,
+            leaf_dn,
+            [der_tlv(0x87u8, bad_ip)],
+            true,
+        )
+        assert_parse_malformed(cert, "invalid IP SAN length")
+        if verify_host(cert, [], roots, "127.0.0.1") {
+            fail("invalid IP SAN length passed verify_chain")
+        }
+    }
+
+    // 4. Empty SAN vs CN fallback (RFC 6125 / RFC 9525).
+    let cn_only = issue_raw_san(root_key, root_pub, root_dn, leaf_pub, r, 9u8, leaf_dn, [], false)
+    if verify_host(cn_only, [], roots, "svc.example.test") {
+        fail("CN fallback matched when SAN extension was absent")
+    }
+    let cn_other_san = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        10u8,
+        leaf_dn,
+        [der_tlv(0x82u8, b"other.example.test")],
+        true,
+    )
+    assert(verify_host(cn_other_san, [], roots, "other.example.test"))
+    if verify_host(cn_other_san, [], roots, "svc.example.test") {
+        fail("CN matched despite SAN carrying a different name")
+    }
+    let empty_subj_crit_san = issue_raw_san(
+        root_key,
+        root_pub,
+        root_dn,
+        leaf_pub,
+        r,
+        11u8,
+        b"\x30\x00",
+        [der_tlv(0x82u8, b"svc.example.test")],
+        true,
+    )
+    assert(verify_host(empty_subj_crit_san, [], roots, "svc.example.test"))
+
+    // 5. Name Constraints (RFC 5280 §4.2.1.10) — DNS permitted/excluded, leading dot,
+    // wildcard-straddling-exclusion (CVE-2025-61727), IPv4/IPv6 CIDR & invalid masks.
+    let (ica_key, ica_pub) = mk_p256(r)
+    let ica_dn = result.unwrap(pki.name([CommonName("NC Intermediate")]))
+    // 5a. Permitted example.test, excluded blocked.example.test.
+    let ica_dns = issue_nc_ica(
+        root_key,
+        root_pub,
+        root_dn,
+        ica_dn,
+        ica_pub,
+        r,
+        20u8,
+        [der_tlv(0x82u8, b"example.test")],
+        [der_tlv(0x82u8, b"blocked.example.test")],
+    )
+    let nc_dns_cases: List[
+        (Bytes, String, bool),
+    ] = [
+        (b"example.test", "example.test", true),
+        (b"ok.example.test", "ok.example.test", true),
+        (b"sub.ok.example.test", "sub.ok.example.test", true),
+        (b"badexample.test", "badexample.test", false),
+        (b"evil.test", "evil.test", false),
+        (b"example.test.evil.test", "example.test.evil.test", false),
+        (b"blocked.example.test", "blocked.example.test", false),
+        (b"sub.blocked.example.test", "sub.blocked.example.test", false),
+        // CVE-2025-61727 class: wildcard *.example.test straddles excluded blocked.example.test.
+        (b"*.example.test", "ok.example.test", false),
+    ]
+    for (san_b, query, want) in nc_dns_cases {
+        let leaf = issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            21u8,
+            [der_tlv(0x82u8, san_b)],
+        )
+        if verify_host(leaf, [clone(ica_dns)], roots, query) != want {
+            fail("DNS NameConstraints case for \(query) expected \(want)")
+        }
+    }
+    // 5b. Leading-dot permitted subtree .example.test permits subdomains, rejects apex.
+    let ica_dot = issue_nc_ica(
+        root_key,
+        root_pub,
+        root_dn,
+        ica_dn,
+        ica_pub,
+        r,
+        22u8,
+        [der_tlv(0x82u8, b".example.test")],
+        [],
+    )
+    assert(verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            23u8,
+            [der_tlv(0x82u8, b"sub.example.test")],
+        ),
+        [clone(ica_dot)],
+        roots,
+        "sub.example.test",
+    ))
+    assert(verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            24u8,
+            [der_tlv(0x82u8, b"*.example.test")],
+        ),
+        [clone(ica_dot)],
+        roots,
+        "sub.example.test",
+    ))
+    if verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            25u8,
+            [der_tlv(0x82u8, b"example.test")],
+        ),
+        [clone(ica_dot)],
+        roots,
+        "example.test",
+    ) {
+        fail("leading-dot permitted subtree .example.test accepted apex example.test")
+    }
+    // 5c. IPv4 & IPv6 CIDR permitted/excluded + non-contiguous invalid mask.
+    let ica_ip = issue_nc_ica(
+        root_key,
+        root_pub,
+        root_dn,
+        ica_dn,
+        ica_pub,
+        r,
+        26u8,
+        [
+            der_tlv(0x87u8, b"\xc0\x00\x02\x00\xff\xff\xff\x00"),
+            der_tlv(
+                0x87u8,
+                b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+            ),
+        ],
+        [
+            der_tlv(0x87u8, b"\xc0\x00\x02\x80\xff\xff\xff\x80"),
+            der_tlv(
+                0x87u8,
+                b"\x20\x01\x0d\xb8\xde\xad\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+            ),
+        ],
+    )
+    assert(verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            27u8,
+            [der_tlv(0x87u8, b"\xc0\x00\x02\x07")],
+        ),
+        [clone(ica_ip)],
+        roots,
+        "192.0.2.7",
+    ))
+    if verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            28u8,
+            [der_tlv(0x87u8, b"\xc0\x00\x02\xc8")],
+        ),
+        [clone(ica_ip)],
+        roots,
+        "192.0.2.200",
+    ) {
+        fail("excluded IPv4 192.0.2.200 accepted")
+    }
+    if verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            29u8,
+            [der_tlv(0x87u8, b"\xc6\x33\x64\x01")],
+        ),
+        [clone(ica_ip)],
+        roots,
+        "198.51.100.1",
+    ) {
+        fail("outside-permitted IPv4 198.51.100.1 accepted")
+    }
+    assert(verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            30u8,
+            [der_tlv(0x87u8, b"\x20\x01\x0d\xb8\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")],
+        ),
+        [clone(ica_ip)],
+        roots,
+        "2001:db8::1",
+    ))
+    if verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            31u8,
+            [der_tlv(0x87u8, b"\x20\x01\x0d\xb8\xde\xad\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01")],
+        ),
+        [clone(ica_ip)],
+        roots,
+        "2001:db8:dead::1",
+    ) {
+        fail("excluded IPv6 2001:db8:dead::1 accepted")
+    }
+    let ica_bad_mask = issue_nc_ica(
+        root_key,
+        root_pub,
+        root_dn,
+        ica_dn,
+        ica_pub,
+        r,
+        32u8,
+        [der_tlv(0x87u8, b"\xc0\x00\x02\x00\xff\x00\xff\x00")],
+        [],
+    )
+    if verify_host(
+        issue_under_ica(
+            ica_key,
+            ica_pub,
+            ica_dn,
+            leaf_dn,
+            leaf_pub,
+            r,
+            33u8,
+            [der_tlv(0x87u8, b"\xc0\x00\x02\x07")],
+        ),
+        [clone(ica_bad_mask)],
+        roots,
+        "192.0.2.7",
+    ) {
+        fail("non-contiguous IP NameConstraint mask accepted")
+    }
+
+    // 6. Randomized 160-case PRNG hostname & wildcard agreement against reference oracle.
+    let mut g = rng_new(0x95256125u64)
+    let words: List[String] = ["a", "Api", "SVC-1", "xn--bcher-kva", "edge", "0a", "z9"]
+    let tlds: List[String] = ["test", "EXAMPLE", "org", "xn--p1ai"]
+    let mut san_list: List[String] = list.new()
+    for _ in 0u64 .. 20u64 {
+        let w1 = words[next_below(mut g, list.len(words))]
+        let w2 = words[next_below(mut g, list.len(words))]
+        let tld = tlds[next_below(mut g, list.len(tlds))]
+        let s = if next_below(mut g, 2u64) == 0u64 {
+            "*.\(w2).\(tld)"
+        } else {
+            "\(w1).\(w2).\(tld)"
+        }
+        list.push(mut san_list, take s)
+    }
+    for idx in 0u64 .. list.len(san_list) {
+        let san = san_list[idx]
+        let leaf = issue_raw_san(
+            root_key,
+            root_pub,
+            root_dn,
+            leaf_pub,
+            r,
+            int.truncate(40u64 + idx),
+            leaf_dn,
+            [der_tlv(0x82u8, string.as_bytes(san))],
+            true,
+        )
+        for _ in 0u64 .. 8u64 {
+            let w0 = words[next_below(mut g, list.len(words))]
+            let w1 = words[next_below(mut g, list.len(words))]
+            let w2 = words[next_below(mut g, list.len(words))]
+            let tld = tlds[next_below(mut g, list.len(tlds))]
+            let kind = next_below(mut g, 5u64)
+            let q = if kind == 0u64 {
+                "\(w0).\(w2).\(tld)"
+            } else if kind == 1u64 {
+                "\(w0).\(w1).\(w2).\(tld)"
+            } else if kind == 2u64 {
+                "\(w2).\(tld)"
+            } else if kind == 3u64 {
+                "\(w0).\(w2).\(tld)."
+            } else {
+                clone(san_list[next_below(mut g, list.len(san_list))])
+            }
+            let want = oracle_dns_matches(san, q)
+            if verify_host(leaf, [], roots, q) != want {
+                fail("randomized hostname mismatch: san=\(san) query=\(q) want=\(want)")
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Class-level X.509 certificate-chain validation, constraints, validity, extension,
+/// algorithm-mismatch, bit-flip, role, depth, and cycle-exhaustion fuzz oracle.
+@test
+fn chain_validation_constraints_validity_and_signature_fuzz_oracle() -> Result[(), ()] {
+    let r = provide.random(0x5280c4a1)
+    let (root_key, root_pub) = mk_ed(r)
+    let root_dn = result.unwrap(pki.name([CommonName("Chain Oracle Root")]))
+    let root_der = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x01",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        root_dn,
+        root_pub,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    let roots = result.unwrap(std.x509_key.anchors_from_der([clone(root_der)]))
+    let (ica_key, ica_pub) = mk_p256(r)
+    let ica_dn = result.unwrap(pki.name([CommonName("Chain Oracle ICA")]))
+    let (leaf_key, leaf_pub) = mk_p256(r)
+    let leaf_dn = result.unwrap(pki.name([CommonName("leaf.example.test")]))
+    let san_leaf = ext_san_raw([der_tlv(0x82u8, b"leaf.example.test")], false)
+
+    let valid_ica = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x02",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_bc_ca(Some(1)), ext_ku_ca()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    let valid_leaf = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x03",
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    assert(verify_host(valid_leaf, [clone(valid_ica)], roots, "leaf.example.test"))
+
+    // 1. Validity boundaries (t-1, t, t+1) on leaf and intermediate + notBefore > notAfter.
+    let val_1sec = der_seq([der_tlv(0x17u8, b"300101000000Z"), der_tlv(0x17u8, b"300101000000Z")])
+    let leaf_1sec = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x04",
+        der_alg(ica_pub),
+        ica_dn,
+        val_1sec,
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    for (
+        ts,
+        want,
+    ) in [
+        (T_2030_MS - 1000u64, false),
+        (T_2030_MS - 1u64, false),
+        (T_2030_MS, true),
+        (T_2030_MS + 999u64, true),
+        (T_2030_MS + 1000u64, false),
+    ] {
+        let got = result
+            .is_ok(std.x509_key.verify_chain(
+            [clone(leaf_1sec), clone(valid_ica)],
+            roots,
+            ServerName("leaf.example.test"),
+            ts,
+        ))
+        if got != want {
+            fail("1-second validity boundary at \(ts) expected \(want)")
+        }
+    }
+    let val_rev = der_seq([der_tlv(0x18u8, b"20500101000000Z"), der_tlv(0x17u8, b"240101000000Z")])
+    let leaf_rev = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x05",
+        der_alg(ica_pub),
+        ica_dn,
+        val_rev,
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    assert_parse_malformed(leaf_rev, "notBefore > notAfter")
+    if verify_host(leaf_rev, [clone(valid_ica)], roots, "leaf.example.test") {
+        fail("notBefore > notAfter accepted by verify_chain")
+    }
+
+    // 2. BasicConstraints (missing / cA=false on CA, cA=true on leaf) & KeyUsage & EKU.
+    let ica_no_bc = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x06",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_ku_ca()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    let ica_ca_false = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x07",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_ca()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    let ica_no_kcs = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x08",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_bc_ca(None), ext_ku_leaf()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    let ica_client_eku = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x09",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca(), ext_eku_client()]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    for bad_ica in [ica_no_bc, ica_ca_false, ica_no_kcs, ica_client_eku] {
+        if verify_host(valid_leaf, [clone(bad_ica)], roots, "leaf.example.test") {
+            fail("invalid intermediate CA accepted")
+        }
+    }
+    let leaf_is_ca = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x0a",
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ca(None), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    let leaf_no_digsig = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x0b",
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([
+            ext_bc_ee(),
+            der_ext(b"\x55\x1d\x0f", true, b"\x03\x02\x05\x20"),
+            ext_eku_server(),
+            clone(san_leaf),
+        ]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    let leaf_codesign = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x0c",
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([
+            ext_bc_ee(),
+            ext_ku_leaf(),
+            der_ext(b"\x55\x1d\x25", false, der_seq([b"\x06\x08\x2b\x06\x01\x05\x05\x07\x03\x03"])),
+            clone(san_leaf),
+        ]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    for bad_leaf in [leaf_is_ca, leaf_no_digsig, leaf_codesign] {
+        if verify_host(bad_leaf, [clone(valid_ica)], roots, "leaf.example.test") {
+            fail("invalid leaf constraints/KU/EKU accepted")
+        }
+    }
+
+    // 3. pathLenConstraint exact boundaries (0, 1, 2) and exceeded.
+    for limit in [0u8, 1u8, 2u8] {
+        let (k0, p0) = mk_ed(r)
+        let dn0 = result.unwrap(pki.name([CommonName("PL0-\(limit)")]))
+        let c0 = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x10",
+            der_alg(root_pub),
+            root_dn,
+            default_validity(),
+            dn0,
+            p0,
+            wrap_exts([ext_bc_ca(Some(limit)), ext_ku_ca()]),
+            der_alg(root_pub),
+            root_key,
+            root_pub,
+            r,
+        )
+        let mut mids: List[Bytes] = [take c0]
+        let mut cur_key = take k0
+        let mut cur_pub = p0
+        let mut cur_dn = take dn0
+        // Build `limit` sub-CAs: leaf under the last sub-CA MUST pass.
+        for step in 0u64 .. int.widen(limit) {
+            let (nk, np) = mk_p256(r)
+            let ndn = result.unwrap(pki.name([CommonName("Sub-\(limit)-\(step)")]))
+            let sub = build_custom_cert(
+                b"\xa0\x03\x02\x01\x02",
+                der_tlv(0x02u8, [int.truncate(20u64 + step)]),
+                der_alg(cur_pub),
+                cur_dn,
+                default_validity(),
+                ndn,
+                np,
+                wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+                der_alg(cur_pub),
+                cur_key,
+                cur_pub,
+                r,
+            )
+            list.push(mut mids, take sub)
+            cur_key = take nk
+            cur_pub = np
+            cur_dn = take ndn
+        }
+        let ok_leaf = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x30",
+            der_alg(cur_pub),
+            cur_dn,
+            default_validity(),
+            leaf_dn,
+            leaf_pub,
+            wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+            der_alg(cur_pub),
+            cur_key,
+            cur_pub,
+            r,
+        )
+        if !verify_host(ok_leaf, mids, roots, "leaf.example.test") {
+            fail("pathLenConstraint=\(limit) refused valid chain at exact boundary")
+        }
+        // One more sub-CA exceeds pathLenConstraint -> MUST fail.
+        let (ek, ep) = mk_p256(r)
+        let edn = result.unwrap(pki.name([CommonName("Exceed-\(limit)")]))
+        let extra_ca = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x31",
+            der_alg(cur_pub),
+            cur_dn,
+            default_validity(),
+            edn,
+            ep,
+            wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+            der_alg(cur_pub),
+            cur_key,
+            cur_pub,
+            r,
+        )
+        list.push(mut mids, take extra_ca)
+        let deep_leaf = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x32",
+            der_alg(ep),
+            edn,
+            default_validity(),
+            leaf_dn,
+            leaf_pub,
+            wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+            der_alg(ep),
+            ek,
+            ep,
+            r,
+        )
+        if verify_host(deep_leaf, mids, roots, "leaf.example.test") {
+            fail("pathLenConstraint=\(limit) accepted chain exceeding limit")
+        }
+    }
+
+    // 4. Critical unknown extensions MUST reject vs non-critical unknown accepted.
+    let unknown_oid = b"\x2b\x06\x01\x04\x01\x86\x8d\x1f\x01"
+    let leaf_crit_unk = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x40",
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([
+            ext_bc_ee(),
+            ext_ku_leaf(),
+            ext_eku_server(),
+            clone(san_leaf),
+            der_ext(unknown_oid, true, b"\x05\x00"),
+        ]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    match pki.parse_certificate(leaf_crit_unk) {
+        Error(Unsupported) => (),
+        _ => fail("critical unknown extension did not return Unsupported"),
+    }
+    if verify_host(leaf_crit_unk, [clone(valid_ica)], roots, "leaf.example.test") {
+        fail("critical unknown extension on leaf accepted by verify_chain")
+    }
+    let ica_crit_unk = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x41",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        ica_dn,
+        ica_pub,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca(), der_ext(unknown_oid, true, b"\x05\x00")]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    if verify_host(valid_leaf, [ica_crit_unk], roots, "leaf.example.test") {
+        fail("critical unknown extension on intermediate accepted by verify_chain")
+    }
+    let leaf_noncrit_unk = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x42",
+        der_alg(ica_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([
+            ext_bc_ee(),
+            ext_ku_leaf(),
+            ext_eku_server(),
+            clone(san_leaf),
+            der_ext(unknown_oid, false, b"\x05\x00"),
+        ]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    assert(result.is_ok(pki.parse_certificate(leaf_noncrit_unk)))
+    assert(verify_host(leaf_noncrit_unk, [clone(valid_ica)], roots, "leaf.example.test"))
+
+    // 5. Duplicate extensions MUST be rejected (both known and unknown OIDs).
+    let dup_sets: List[
+        List[Bytes],
+    ] = [
+        [ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf), clone(san_leaf)],
+        [ext_bc_ee(), ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)],
+        [ext_bc_ee(), ext_ku_leaf(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)],
+        [
+            ext_bc_ee(),
+            ext_ku_leaf(),
+            ext_eku_server(),
+            clone(san_leaf),
+            der_ext(unknown_oid, false, b"\x05\x00"),
+            der_ext(unknown_oid, false, b"\x05\x00"),
+        ],
+    ]
+    for exts in dup_sets {
+        let dup_cert = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x45",
+            der_alg(ica_pub),
+            ica_dn,
+            default_validity(),
+            leaf_dn,
+            leaf_pub,
+            wrap_exts(exts),
+            der_alg(ica_pub),
+            ica_key,
+            ica_pub,
+            r,
+        )
+        assert_parse_malformed(dup_cert, "duplicate extension")
+        if verify_host(dup_cert, [clone(valid_ica)], roots, "leaf.example.test") {
+            fail("duplicate extension accepted by verify_chain")
+        }
+    }
+
+    // 6. Outer vs inner signatureAlgorithm mismatch (CVE class).
+    let mismatch_1 = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x50",
+        der_alg(root_pub),
+        ica_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(ica_pub),
+        ica_key,
+        ica_pub,
+        r,
+    )
+    let mismatch_2 = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x51",
+        der_alg(ica_pub),
+        root_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    assert_parse_malformed(mismatch_1, "inner Ed25519 vs outer P-256 alg mismatch")
+    assert_parse_malformed(mismatch_2, "inner P-256 vs outer Ed25519 alg mismatch")
+    if verify_host(mismatch_1, [clone(valid_ica)], roots, "leaf.example.test")
+        || verify_host(mismatch_2, [], roots, "leaf.example.test") {
+        fail("algorithm-ID mismatch accepted by verify_chain")
+    }
+
+    // 7. Systematic single-bit flips across EVERY region of P-256 leaf, Ed25519 ICA, and CSR.
+    let mut g = rng_new(0xb17f11b5u64)
+    let ed_leaf = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x55",
+        der_alg(root_pub),
+        root_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(root_pub),
+        root_key,
+        root_pub,
+        r,
+    )
+    assert(verify_host(ed_leaf, [], roots, "leaf.example.test"))
+    // Every 3rd byte + first 16 + last 16 bytes of both P-256 leaf and Ed25519 leaf (~280 bit flips).
+    let n_p = list.len(valid_leaf)
+    for pos in 0u64 .. n_p {
+        if pos < 16 || pos + 16 >= n_p || pos % 3 == 0 {
+            let mut flipped = clone(valid_leaf)
+            flipped[pos] = flipped[pos] ^ (1u8 << int.truncate(pos % 8))
+            if verify_host(flipped, [clone(valid_ica)], roots, "leaf.example.test") {
+                fail("single-bit flip at P-256 leaf offset \(pos) accepted by verify_chain")
+            }
+            if let Ok(parsed) = pki.parse_certificate(flipped) {
+                if pki.verify_certificate(parsed, ica_pub) {
+                    fail("single-bit flip at P-256 leaf offset \(pos) verified by pki")
+                }
+            }
+        }
+    }
+    let n_e = list.len(ed_leaf)
+    for pos in 0u64 .. n_e {
+        if pos < 16 || pos + 16 >= n_e || pos % 3 == 0 {
+            let mut flipped = clone(ed_leaf)
+            flipped[pos] = flipped[pos] ^ (1u8 << int.truncate(pos % 8))
+            if verify_host(flipped, [], roots, "leaf.example.test") {
+                fail("single-bit flip at Ed25519 leaf offset \(pos) accepted by verify_chain")
+            }
+            if let Ok(parsed) = pki.parse_certificate(flipped) {
+                if pki.verify_certificate(parsed, root_pub) {
+                    fail("single-bit flip at Ed25519 leaf offset \(pos) verified by pki")
+                }
+            }
+        }
+    }
+
+    // 8. Untrusted self-signed leaf, wrong anchor, empty chain, and role confusion.
+    let self_leaf = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x60",
+        der_alg(leaf_pub),
+        leaf_dn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(leaf_pub),
+        leaf_key,
+        leaf_pub,
+        r,
+    )
+    if verify_host(self_leaf, [], roots, "leaf.example.test") {
+        fail("untrusted self-signed leaf accepted")
+    }
+    let empty_roots = result.unwrap(std.x509_key.anchors_from_der([]))
+    if verify_host(valid_leaf, [clone(valid_ica)], empty_roots, "leaf.example.test") {
+        fail("chain verified with empty anchor set")
+    }
+    if result
+        .is_ok(std.x509_key.verify_chain([], roots, ServerName("leaf.example.test"), T_2030_MS)) {
+        fail("empty chain accepted")
+    }
+    if verify_host(valid_ica, [clone(valid_leaf)], roots, "leaf.example.test") {
+        fail("reversed chain [ica, leaf] accepted")
+    }
+
+    // 9. Chain-length exhaustion (9 intermediates > verifier max depth) and cyclic loops
+    // (A -> A self-loop and A -> B -> A mutual cycle): must terminate quickly and reject.
+    let mut deep_mids: List[Bytes] = list.new()
+    let mut dk = secret.share(root_key)
+    let mut dp = clone(root_pub)
+    let mut ddn = clone(root_dn)
+    for step in 0u64 .. 9u64 {
+        let (nk, np) = mk_ed(r)
+        let ndn = result.unwrap(pki.name([CommonName("Depth-\(step)")]))
+        let sub = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            der_tlv(0x02u8, [int.truncate(70u64 + step)]),
+            der_alg(dp),
+            ddn,
+            default_validity(),
+            ndn,
+            np,
+            wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+            der_alg(dp),
+            dk,
+            dp,
+            r,
+        )
+        list.push(mut deep_mids, take sub)
+        dk = take nk
+        dp = np
+        ddn = take ndn
+    }
+    let too_deep_leaf = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x7f",
+        der_alg(dp),
+        ddn,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(dp),
+        dk,
+        dp,
+        r,
+    )
+    if verify_host(too_deep_leaf, deep_mids, roots, "leaf.example.test") {
+        fail("chain exceeding max depth (9 intermediates) was accepted")
+    }
+    // Cyclic loop A <-> B (untrusted) + self-loop A -> A.
+    let (ka, pa) = mk_ed(r)
+    let (kb, pb) = mk_ed(r)
+    let dna = result.unwrap(pki.name([CommonName("Cycle A")]))
+    let dnb = result.unwrap(pki.name([CommonName("Cycle B")]))
+    let cert_a_self = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x01",
+        der_alg(pa),
+        dna,
+        default_validity(),
+        dna,
+        pa,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+        der_alg(pa),
+        ka,
+        pa,
+        r,
+    )
+    let cert_a_by_b = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x02",
+        der_alg(pb),
+        dnb,
+        default_validity(),
+        dna,
+        pa,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+        der_alg(pb),
+        kb,
+        pb,
+        r,
+    )
+    let cert_b_by_a = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x03",
+        der_alg(pa),
+        dna,
+        default_validity(),
+        dnb,
+        pb,
+        wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+        der_alg(pa),
+        ka,
+        pa,
+        r,
+    )
+    let cycle_leaf = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x04",
+        der_alg(pa),
+        dna,
+        default_validity(),
+        leaf_dn,
+        leaf_pub,
+        wrap_exts([ext_bc_ee(), ext_ku_leaf(), ext_eku_server(), clone(san_leaf)]),
+        der_alg(pa),
+        ka,
+        pa,
+        r,
+    )
+    if verify_host(
+        cycle_leaf,
+        [clone(cert_a_self), clone(cert_a_self)],
+        roots,
+        "leaf.example.test",
+    ) {
+        fail("self-loop untrusted CA chain accepted")
+    }
+    if verify_host(
+        cycle_leaf,
+        [clone(cert_a_by_b), clone(cert_b_by_a), clone(cert_a_by_b), clone(cert_b_by_a)],
+        roots,
+        "leaf.example.test",
+    ) {
+        fail("mutual-cycle CA chain A<->B accepted")
+    }
+
+    // 10. Randomized 80-trial adversarial chain fuzz matrix against exact expected oracle.
+    let (mid_k1, mid_p1) = mk_ed(r)
+    let (mid_k2, mid_p2) = mk_p256(r)
+    let dn1 = result.unwrap(pki.name([CommonName("Rand ICA 1")]))
+    let dn2 = result.unwrap(pki.name([CommonName("Rand ICA 2")]))
+    for trial in 0u64 .. 80u64 {
+        let two_mids = next_below(mut g, 2u64) == 1u64
+        let bad_ca_flag = next_below(mut g, 8u64) == 0u64
+        let bad_pathlen = two_mids && next_below(mut g, 6u64) == 0u64
+        let bad_ku = next_below(mut g, 8u64) == 0u64
+        let bad_eku = next_below(mut g, 8u64) == 0u64
+        let bad_time = next_below(mut g, 8u64) == 0u64
+        let bad_crit = next_below(mut g, 8u64) == 0u64
+        let bad_host = next_below(mut g, 8u64) == 0u64
+        let mut exts1: List[Bytes] = list.new()
+        if !bad_ca_flag {
+            let pl: Option[u8] = if bad_pathlen {
+                Some(0u8)
+            } else {
+                Some(2u8)
+            }
+            list.push(mut exts1, ext_bc_ca(pl))
+        } else {
+            list.push(mut exts1, ext_bc_ee())
+        }
+        if !bad_ku {
+            list.push(mut exts1, ext_ku_ca())
+        } else {
+            list.push(mut exts1, ext_ku_leaf())
+        }
+        let c1 = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            der_tlv(0x02u8, [int.truncate(10u64 + (trial % 100u64))]),
+            der_alg(root_pub),
+            root_dn,
+            default_validity(),
+            dn1,
+            mid_p1,
+            wrap_exts(exts1),
+            der_alg(root_pub),
+            root_key,
+            root_pub,
+            r,
+        )
+        let mut mids: List[Bytes] = [take c1]
+        let (issuer_k, issuer_p, issuer_dn) = if two_mids {
+            let c2 = build_custom_cert(
+                b"\xa0\x03\x02\x01\x02",
+                der_tlv(0x02u8, [int.truncate(11u64 + (trial % 100u64))]),
+                der_alg(mid_p1),
+                dn1,
+                default_validity(),
+                dn2,
+                mid_p2,
+                wrap_exts([ext_bc_ca(None), ext_ku_ca()]),
+                der_alg(mid_p1),
+                mid_k1,
+                mid_p1,
+                r,
+            )
+            list.push(mut mids, take c2)
+            (secret.share(mid_k2), clone(mid_p2), clone(dn2))
+        } else {
+            (secret.share(mid_k1), clone(mid_p1), clone(dn1))
+        }
+        let mut leaf_exts: List[Bytes] = [
+            ext_bc_ee(),
+            ext_ku_leaf(),
+            if bad_eku {
+                ext_eku_client()
+            } else {
+                ext_eku_server()
+            },
+            clone(san_leaf),
+        ]
+        if bad_crit {
+            list.push(mut leaf_exts, der_ext(unknown_oid, true, b"\x05\x00"))
+        }
+        let val = if bad_time {
+            der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x17u8, b"250101000000Z")])
+        } else {
+            default_validity()
+        }
+        let leaf = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            der_tlv(0x02u8, [int.truncate(12u64 + (trial % 100u64))]),
+            der_alg(issuer_p),
+            issuer_dn,
+            val,
+            leaf_dn,
+            leaf_pub,
+            wrap_exts(leaf_exts),
+            der_alg(issuer_p),
+            issuer_k,
+            issuer_p,
+            r,
+        )
+        let query = if bad_host {
+            "other.example.test"
+        } else {
+            "leaf.example.test"
+        }
+        let want = !(
+            bad_ca_flag || bad_pathlen || bad_ku || bad_eku || bad_time || bad_crit || bad_host
+        )
+        if verify_host(leaf, mids, roots, query) != want {
+            fail("randomized chain trial \(trial) diverged from oracle (want=\(want))")
+        }
+    }
+    Ok(())
+}

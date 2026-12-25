@@ -10,7 +10,9 @@ fn encode_rule(rule: String) -> String {
     } else {
         ("", string.from(rule))
     }
-    let ascii = ascii_name(name)
+    let Some(ascii) = try_ascii_name(name) else {
+        fail("punycode failed for \(rule)")
+    }
     if string.is_empty(ascii) {
         fail("empty suffix")
     }
