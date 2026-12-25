@@ -2484,20 +2484,17 @@ pub fn startup_closed(
     let mut plan = runner.empty_startup(PLACE_BYTES, MAX_SESSIONS, Some(PLACE_BYTES))
     plan.needs = take needs
     plan
-        .triggers = Some(runner.GroupFact(
-        mode: "Triggers",
-        identities: list.new(),
-        routes: list.new(),
-        entries: runner.triggers.entry_facts(trigger_entries()),
-        limits: list.new(),
-        slots: list.new(),
-    ))
-    plan
-        .attempt = Some(runner.MintFact(
-        identity: clone(code.identity(code.describe(make_grants))),
-        mint_bytes: MINT_BYTES,
-        mint_steps: runner.DEFAULT_STEPS,
-        slots: take attempt_slots,
+        .triggers = Some(runner.TriggerPlan(
+        group: runner.GroupFact(
+            entries: runner.triggers.entry_facts(trigger_entries()),
+            slots: list.new(),
+        ),
+        attempt: Some(runner.MintFact(
+            identity: clone(code.identity(code.describe(make_grants))),
+            mint_bytes: MINT_BYTES,
+            mint_steps: runner.DEFAULT_STEPS,
+            slots: take attempt_slots,
+        )),
     ))
     take plan
 }
@@ -2514,10 +2511,11 @@ pub fn startup_live(
     Ok(runner.StartupLive(
         wire: None,
         http: None,
-        author: Some(store.Caller(issuer: 0u8, subject: list.new())),
+        triggers: Some(runner.LiveTriggers(
+            author: store.Caller(issuer: 0u8, subject: list.new()),
+            attempt: Some(runner.LiveMint(seed: take seed, mint: code.describe(make_grants))),
+        )),
         members: None,
-        attempt: Some(runner.LiveMint(seed: take seed, mint: code.describe(make_grants))),
-        bind: None,
         claim: None,
         call: None,
     ))

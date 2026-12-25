@@ -1597,7 +1597,7 @@ fn takeover(r: Random) -> store.ClaimAuth {
     let mut raw: Bytes = list.with_capacity(16u64)
     host.random(r, mut raw)
     let attempt = store.AttemptId(lo: list.word_le(raw, 0), hi: list.word_le(raw, 8))
-    store.ClaimAuth(expect: None, expect_progress: None, attempt, class: Adopt)
+    store.ClaimAuth(attempt, mode: Adopt(None))
 }
 
 fn bucket(n: Net, r: Random, endpoint: String, key: Secret[Bytes]) -> runner.Backing {
