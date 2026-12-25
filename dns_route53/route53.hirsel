@@ -450,50 +450,90 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
     }
 }
 
-fn unescaped(text: String) -> String {
-    let mut out = string.new()
-    std.string.push_replaced(mut out, text, "&quot;", "\"")
-    let mut b = string.new()
-    std.string.push_replaced(mut b, out, "&lt;", "<")
-    let mut c = string.new()
-    std.string.push_replaced(mut c, b, "&gt;", ">")
-    let mut d = string.new()
-    std.string.push_replaced(mut d, c, "&apos;", "'")
-    let mut e = string.new()
-    std.string.push_replaced(mut e, d, "&amp;", "&")
-    e
-}
+const MAX_XML_BYTES: u64 = 1048576u64
 
-// The text of the first <tag> element at or after `from` and before `end`, with the
-// offset after its close tag.
-fn element(s: String, tag: String, from: u64, end: u64) -> Option[(String, u64)] {
-    let mut open = string.from("<")
-    string.push(mut open, tag)
-    string.push(mut open, ">")
-    let mut close = string.from("</")
-    string.push(mut close, tag)
-    string.push(mut close, ">")
-    let start = std.string.find(s, from, open)?
-    let body = start + string.byte_len(open)
-    let stop = std.string.find(s, body, close)?
-    if stop + string.byte_len(close) > end {
-        return None
-    }
-    Some((unescaped(string.from(string.slice(s, body, stop))), stop + string.byte_len(close)))
-}
-
-fn text_of(take body: Bytes) -> Option[String] {
-    match string.from_utf8(take body) {
-        Ok(take s) => Some(take s),
+fn parse_xml(take body: Bytes) -> Option[xml.Document] {
+    let limits = xml.Limits(
+        max_bytes: MAX_XML_BYTES,
+        max_depth: 16u64,
+        max_attributes: 32u64,
+        max_name_bytes: 256u64,
+        max_steps: 524288u64,
+    )
+    match xml.parse(take body, limits) {
+        Ok(take doc) => Some(take doc),
         Error(_) => None,
     }
 }
 
+fn find_tag(nodes: List[xml.Node], parent: u64, name: String) -> Option[u64] {
+    let mut cur = nodes[parent].first_child
+    while let Some(i) = cur {
+        if let Tag(el) = nodes[i].content {
+            if el.name.local == name {
+                return Some(i)
+            }
+            if let Some(found) = find_tag(nodes, i, name) {
+                return Some(found)
+            }
+        }
+        cur = nodes[i].next_sibling
+    }
+    None
+}
+
+fn child_tag(nodes: List[xml.Node], parent: u64, name: String) -> Option[u64] {
+    let mut cur = nodes[parent].first_child
+    while let Some(i) = cur {
+        if let Tag(el) = nodes[i].content {
+            if el.name.local == name {
+                return Some(i)
+            }
+        }
+        cur = nodes[i].next_sibling
+    }
+    None
+}
+
+fn node_text(nodes: List[xml.Node], node: u64) -> String {
+    let mut out = string.new()
+    let mut cur = nodes[node].first_child
+    while let Some(i) = cur {
+        if let Characters(t) = nodes[i].content {
+            string.push(mut out, t)
+        }
+        cur = nodes[i].next_sibling
+    }
+    take out
+}
+
+fn child_text(nodes: List[xml.Node], parent: u64, name: String) -> Option[String] {
+    let node = child_tag(nodes, parent, name)?
+    Some(node_text(nodes, node))
+}
+
+fn collect_values(nodes: List[xml.Node], parent: u64, mut out: List[String]) {
+    let mut cur = nodes[parent].first_child
+    while let Some(i) = cur {
+        if let Tag(el) = nodes[i].content {
+            if el.name.local == "Value" {
+                list.push(mut out, node_text(nodes, i))
+            } else {
+                collect_values(nodes, i, mut out)
+            }
+        }
+        cur = nodes[i].next_sibling
+    }
+}
+
 fn refusal(status: u16, take body: Bytes) -> Phase {
-    let code = match text_of(take body) {
-        Some(take s) => match element(s, "Code", 0u64, string.byte_len(s)) {
-            Some((take found, _)) => take found,
-            None => string.new(),
+    let code = match parse_xml(take body) {
+        Some(take doc) => {
+            let nodes = xml.nodes(doc)
+            match find_tag(nodes, xml.root(doc), "Code") {
+                Some(i) => node_text(nodes, i),
+                None => string.new(),
+            }
         },
         None => string.new(),
     }
@@ -510,36 +550,35 @@ type Set {
     special: bool
 }
 
-// The name's TXT set from a ListResourceRecordSets reply: empty when the first set
-// returned is another name or type.
-fn read_set(c: Call, s: String) -> Option[Set] {
-    let end = string.byte_len(s)
-    let _ = std.string.find(s, 0u64, "<ListResourceRecordSetsResponse")?
+fn read_set(c: Call, doc: xml.Document) -> Option[Set] {
+    let nodes = xml.nodes(doc)
+    let root = xml.root(doc)
+    let Tag(root_el) = nodes[root].content else {
+        return None
+    }
+    if root_el.name.local != "ListResourceRecordSetsResponse" {
+        return None
+    }
     let mut out = Set(values: list.new(), ttl: None, special: false)
-    let Some(start) = std.string.find(s, 0u64, "<ResourceRecordSet>") else {
+    let Some(rrset) = find_tag(nodes, root, "ResourceRecordSet") else {
         return Some(take out)
     }
-    let stop = std.string.find(s, start, "</ResourceRecordSet>")?
-    let (name, _) = element(s, "Name", start, stop)?
-    let (kind, _) = element(s, "Type", start, stop)?
+    let name = child_text(nodes, rrset, "Name")?
+    let kind = child_text(nodes, rrset, "Type")?
     if !same_name(name, c.name) || kind != kind_text(c.record) {
         return Some(take out)
     }
-    if let Some((ttl, _)) = element(s, "TTL", start, stop) {
+    if let Some(ttl) = child_text(nodes, rrset, "TTL") {
         if let Ok(n) = int.parse_uint(ttl, 10u32) {
             out.ttl = int.try_narrow(n)
         }
     }
     for tag in ["SetIdentifier", "AliasTarget", "HealthCheckId", "TrafficPolicyInstanceId"] {
-        if let Some(_) = element(s, tag, start, stop) {
+        if let Some(_) = child_tag(nodes, rrset, tag) {
             out.special = true
         }
     }
-    let mut at = start
-    while let Some((value, after)) = element(s, "Value", at, stop) {
-        list.push(mut out.values, take value)
-        at = after
-    }
+    collect_values(nodes, rrset, mut out.values)
     Some(take out)
 }
 
@@ -603,38 +642,54 @@ pub fn step(take c: Call, status: u16, take body: Bytes) -> Call {
         out.phase = refusal(status, take body)
         return out
     }
-    let Some(take s) = text_of(take body) else {
+    let Some(take doc) = parse_xml(take body) else {
         out.phase = Broken(Unreadable)
         return out
     }
     out.phase = match view out.phase {
-        Read => match read_set(out, s) {
+        Read => match read_set(out, doc) {
             None => Broken(Unreadable),
             Some(take set) => change(out, set),
         },
-        Write(..) => match element(s, "Id", 0u64, string.byte_len(s)) {
-            Some((take id, _)) if change_id(id) => match out.record {
-                Addr(_) => match std.string.strip_prefix(id, "/change/") {
-                    Some(bare) => Accepted(string.from(bare)),
-                    None => Broken(Unreadable),
+        Write(..) => {
+            let nodes = xml.nodes(doc)
+            match find_tag(nodes, xml.root(doc), "Id") {
+                Some(i) => {
+                    let id = node_text(nodes, i)
+                    if change_id(id) {
+                        match out.record {
+                            Addr(_) => match std.string.strip_prefix(id, "/change/") {
+                                Some(bare) => Accepted(string.from(bare)),
+                                None => Broken(Unreadable),
+                            },
+                            _ => if out.op == Present || guarded(out.record) {
+                                Sync(take id, 0u64)
+                            } else {
+                                Finished(false)
+                            },
+                        }
+                    } else {
+                        Broken(Unreadable)
+                    }
                 },
-                _ => if out.op == Present || guarded(out.record) {
-                    Sync(take id, 0u64)
-                } else {
-                    Finished(false)
-                },
-            },
-            _ => Broken(Unreadable),
+                None => Broken(Unreadable),
+            }
         },
-        Sync(id, _) => match element(s, "Status", 0u64, string.byte_len(s)) {
-            Some((status_text, _)) => if status_text == "INSYNC" {
-                Finished(out.op != Clear)
-            } else if status_text == "PENDING" {
-                Sync(clone(id), out.poll_ms)
-            } else {
-                Broken(Unreadable)
-            },
-            None => Broken(Unreadable),
+        Sync(id, _) => {
+            let nodes = xml.nodes(doc)
+            match find_tag(nodes, xml.root(doc), "Status") {
+                Some(i) => {
+                    let status_text = node_text(nodes, i)
+                    if status_text == "INSYNC" {
+                        Finished(out.op != Clear)
+                    } else if status_text == "PENDING" {
+                        Sync(clone(id), out.poll_ms)
+                    } else {
+                        Broken(Unreadable)
+                    }
+                },
+                None => Broken(Unreadable),
+            }
         },
         Accepted(id) => Accepted(clone(id)),
         Finished(x) => Finished(x),

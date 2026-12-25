@@ -10,13 +10,7 @@ fn hex(text: String) -> Bytes {
 }
 
 fn hex_of(value: Bytes) -> String {
-    let digits = b"0123456789abcdef"
-    let mut out: Bytes = list.with_capacity(2 * list.len(value))
-    for c in value {
-        list.push(mut out, digits[int.widen(c >> 4)])
-        list.push(mut out, digits[int.widen(c & 15)])
-    }
-    result.unwrap(string.from_utf8(take out))
+    std.hex.encode(value)
 }
 
 fn base64(text: String) -> Bytes {
@@ -26,12 +20,7 @@ fn base64(text: String) -> Bytes {
 }
 
 fn number(text: String) -> u64 {
-    let mut n = 0u64
-    for c in string.as_bytes(text) {
-        assert(c >= b'0' && c <= b'9')
-        n = n * 10 + int.widen(c - b'0')
-    }
-    n
+    result.unwrap(int.parse_uint(text, 10u32))
 }
 
 fn split(text: String, by: String) -> List[String] {

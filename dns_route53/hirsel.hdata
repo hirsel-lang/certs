@@ -22,6 +22,20 @@ pkg_v1.Package(
             Path(package: "hirsel.ai/dns_records", major: 1, path: "../dns_records", authority: []),
         ),
         ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "xml",
+            Published(
+                package: "hirsel.ai/xml",
+                major: 1,
+                root: "sha256:fa46d27fe6033628629fd1c3bba780ce4670d50f07ca8c4aa3b95b4058622857",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/formats",
+                    rev: "3b35fe6c49f2151a5142b524b0ea2271b81f6725",
+                    dir: Some("packages/xml"),
+                ),
+                authority: [],
+            ),
+        ),
     ],
     tests: Some(Tests(
         sources: [("laws.hirsel", "laws")],
