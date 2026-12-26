@@ -501,28 +501,6 @@ fn usage_bit(u: KeyUsage) -> u64 noalloc {
     }
 }
 
-fn usage_of(bit: u64) -> KeyUsage noalloc {
-    if bit == 0 {
-        DigitalSignature
-    } else if bit == 1 {
-        ContentCommitment
-    } else if bit == 2 {
-        KeyEncipherment
-    } else if bit == 3 {
-        DataEncipherment
-    } else if bit == 4 {
-        KeyAgreement
-    } else if bit == 5 {
-        KeyCertSign
-    } else if bit == 6 {
-        CrlSign
-    } else if bit == 7 {
-        EncipherOnly
-    } else {
-        DecipherOnly
-    }
-}
-
 fn trailing_zeros(byte: u8) -> u8 noalloc {
     let mut count = 0u8
     let mut rest = byte
@@ -1100,10 +1078,15 @@ fn valid_oid(oid: Bytes) -> bool noalloc {
     let mut at = 0u64
     while at < end {
         let first = oid[at]
+        if first < 0x80u8 {
+            at += 1
+            continue
+        }
         if first == 0x80u8 {
             return false
         }
         let start = at
+        at += 1
         while at < end && (oid[at] & 0x80u8) != 0u8 {
             at += 1
             if at - start >= 19 {
@@ -1122,42 +1105,166 @@ fn valid_oid(oid: Bytes) -> bool noalloc {
 }
 
 fn printable_char(c: u8) -> bool noalloc {
-    (c >= b'A' && c <= b'Z')
-        || (c >= b'a' && c <= b'z')
-        || (c >= b'0' && c <= b'9')
-        || c == b' '
-        || c == b'\''
-        || c == b'('
-        || c == b')'
-        || c == b'+'
-        || c == b','
-        || c == b'-'
-        || c == b'.'
-        || c == b'/'
-        || c == b':'
-        || c == b'='
-        || c == b'?'
+    if c < 64u8 {
+        ((0xa7fffb8100000000u64 >> int.widen(c)) & 1u64) != 0u64
+    } else if c < 128u8 {
+        ((0x07fffffe07fffffeu64 >> int.widen(c - 64u8)) & 1u64) != 0u64
+    } else {
+        false
+    }
+}
+
+fn valid_utf8_nonzero(value: Bytes) -> bool noalloc {
+    let end = list.len(value)
+    let mut i = 0u64
+    while i < end {
+        let b0 = value[i]
+        if b0 < 0x80u8 {
+            if b0 == 0u8 {
+                return false
+            }
+            i += 1
+        } else if b0 < 0xc2u8 {
+            return false
+        } else if b0 < 0xe0u8 {
+            if i + 1 >= end || (value[i + 1] & 0xc0u8) != 0x80u8 {
+                return false
+            }
+            i += 2
+        } else if b0 < 0xf0u8 {
+            if i + 2 >= end {
+                return false
+            }
+            let b1 = value[i + 1]
+            let b2 = value[i + 2]
+            if (b1 & 0xc0u8) != 0x80u8 || (b2 & 0xc0u8) != 0x80u8 {
+                return false
+            }
+            if (b0 == 0xe0u8 && b1 < 0xa0u8) || (b0 == 0xedu8 && b1 >= 0xa0u8) {
+                return false
+            }
+            i += 3
+        } else if b0 <= 0xf4u8 {
+            if i + 3 >= end {
+                return false
+            }
+            let b1 = value[i + 1]
+            let b2 = value[i + 2]
+            let b3 = value[i + 3]
+            if (b1 & 0xc0u8) != 0x80u8 || (b2 & 0xc0u8) != 0x80u8 || (b3 & 0xc0u8) != 0x80u8 {
+                return false
+            }
+            if (b0 == 0xf0u8 && b1 < 0x90u8) || (b0 == 0xf4u8 && b1 >= 0x90u8) {
+                return false
+            }
+            i += 4
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+fn valid_known_text(value: Bytes, tag: u8) -> bool noalloc {
+    if tag == 0x0cu8 {
+        valid_utf8_nonzero(value)
+    } else if tag == 0x13u8 {
+        for c in value {
+            if !printable_char(c) {
+                return false
+            }
+        }
+        true
+    } else if tag == 0x16u8 {
+        for c in value {
+            if c == 0u8 || c >= 128u8 {
+                return false
+            }
+        }
+        true
+    } else {
+        false
+    }
 }
 
 fn known_text(value: Bytes, tag: u8) -> Option[String] {
-    if tag != 0x0cu8 && tag != 0x13u8 && tag != 0x16u8 {
+    if tag == 0x0cu8 {
+        for c in value {
+            if c == 0u8 {
+                return None
+            }
+        }
+    } else if tag == 0x13u8 {
+        for c in value {
+            if !printable_char(c) {
+                return None
+            }
+        }
+    } else if tag == 0x16u8 {
+        for c in value {
+            if c == 0u8 || c >= 128u8 {
+                return None
+            }
+        }
+    } else {
         return None
-    }
-    for c in value {
-        if c == 0u8 {
-            return None
-        }
-        if tag == 0x13u8 && !printable_char(c) {
-            return None
-        }
-        if tag == 0x16u8 && c >= 128u8 {
-            return None
-        }
     }
     match string.from_utf8(clone(value)) {
         Ok(text) => Some(text),
         Error(_) => None,
     }
+}
+
+fn validate_name(der: Bytes, span: Span) -> Result[(), ParseError] noalloc {
+    let mut at = span.start
+    while at < span.end {
+        let Some(set) = element(der, mut at, span.end, 0x31) else {
+            return Error(Malformed)
+        }
+        if set.start == set.end {
+            return Error(Malformed)
+        }
+        let mut inner = set.start
+        while inner < set.end {
+            let Some(pair) = element(der, mut inner, set.end, 0x30) else {
+                return Error(Malformed)
+            }
+            let mut k = pair.start
+            let Some(oid) = element(der, mut k, pair.end, 0x06) else {
+                return Error(Malformed)
+            }
+            let Some(tag) = tag_at(der, k, pair.end) else {
+                return Error(Malformed)
+            }
+            let Some(value) = element(der, mut k, pair.end, tag) else {
+                return Error(Malformed)
+            }
+            if k != pair.end {
+                return Error(Malformed)
+            }
+            if oid.end - oid.start == 3
+                && der[oid.start] == 0x55u8
+                && der[oid.start + 1] == 0x04u8 {
+                let arc = der[oid.start + 2]
+                if arc >= 0x80u8 {
+                    return Error(Malformed)
+                }
+                if arc == 3u8
+                    || arc == 6u8
+                    || arc == 7u8
+                    || arc == 8u8
+                    || arc == 10u8
+                    || arc == 11u8 {
+                    if !valid_known_text(body(der, value), tag) {
+                        return Error(Malformed)
+                    }
+                }
+            } else if !valid_oid(body(der, oid)) {
+                return Error(Malformed)
+            }
+        }
+    }
+    Ok(())
 }
 
 // The known attributes of a DER Name, in order. Unknown attribute types are skipped.
@@ -1189,12 +1296,13 @@ fn read_name(der: Bytes, span: Span) -> Result[List[Attr], ParseError] {
             if k != pair.end {
                 return Error(Malformed)
             }
-            let id = body(der, oid)
-            if !valid_oid(id) {
-                return Error(Malformed)
-            }
-            if list.len(id) == 3 && id[0] == 0x55u8 && id[1] == 0x04u8 {
-                let arc = id[2]
+            if oid.end - oid.start == 3
+                && der[oid.start] == 0x55u8
+                && der[oid.start + 1] == 0x04u8 {
+                let arc = der[oid.start + 2]
+                if arc >= 0x80u8 {
+                    return Error(Malformed)
+                }
                 if arc == 3u8
                     || arc == 6u8
                     || arc == 7u8
@@ -1219,6 +1327,8 @@ fn read_name(der: Bytes, span: Span) -> Result[List[Attr], ParseError] {
                     }
                     list.push(mut attrs, take attr)
                 }
+            } else if !valid_oid(body(der, oid)) {
+                return Error(Malformed)
             }
         }
     }
@@ -1287,10 +1397,10 @@ fn instant(der: Bytes, mut at: u64, end: u64) -> Option[i64] {
 fn read_key(der: Bytes, span: Span) -> Result[Key, ParseError] {
     let info = body(der, span)
     let p256_prefix =
-        b"\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00\x04"
+        b"\x30\x13\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07\x03\x42\x00"
     let ed25519_prefix = b"\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00"
     let size = list.len(info)
-    if size == 89 && list.slice(info, 0, 24) == list.slice(p256_prefix, 0, 24) {
+    if size == 89 && list.slice(info, 0, 24) == p256_prefix {
         let point = list.slice(info, 24, 89)
         if point[0] != 4u8 {
             return Error(Unsupported)
@@ -1401,15 +1511,47 @@ fn read_key_usage(der: Bytes, span: Span) -> Result[List[KeyUsage], ParseError] 
     if last == 0u8 || unused != trailing_zeros(last) {
         return Error(Malformed)
     }
-    let mut usages: List[KeyUsage] = list.new()
-    for i in 0 .. (size - 1) * 8 {
-        let byte = der[bits.start + 1 + i / 8]
-        if (byte & (128u8 >> int.truncate(i % 8))) != 0u8 {
-            if i > 8 {
-                return Error(Malformed)
-            }
-            list.push(mut usages, usage_of(i))
-        }
+    if size == 3 && last != 0x80u8 {
+        return Error(Malformed)
+    }
+    let first = der[bits.start + 1]
+    let mut count = if size == 3 {
+        1u64
+    } else {
+        0u64
+    }
+    let mut bits_left: u64 = int.widen(first)
+    while bits_left != 0 {
+        bits_left = bits_left & (bits_left - 1)
+        count += 1
+    }
+    let mut usages: List[KeyUsage] = list.with_capacity(count)
+    if (first & 0x80u8) != 0u8 {
+        list.push(mut usages, DigitalSignature)
+    }
+    if (first & 0x40u8) != 0u8 {
+        list.push(mut usages, ContentCommitment)
+    }
+    if (first & 0x20u8) != 0u8 {
+        list.push(mut usages, KeyEncipherment)
+    }
+    if (first & 0x10u8) != 0u8 {
+        list.push(mut usages, DataEncipherment)
+    }
+    if (first & 0x08u8) != 0u8 {
+        list.push(mut usages, KeyAgreement)
+    }
+    if (first & 0x04u8) != 0u8 {
+        list.push(mut usages, KeyCertSign)
+    }
+    if (first & 0x02u8) != 0u8 {
+        list.push(mut usages, CrlSign)
+    }
+    if (first & 0x01u8) != 0u8 {
+        list.push(mut usages, EncipherOnly)
+    }
+    if size == 3 {
+        list.push(mut usages, DecipherOnly)
     }
     Ok(take usages)
 }
@@ -1429,10 +1571,9 @@ fn read_ext_key_usage(der: Bytes, span: Span) -> Result[List[ExtKeyUsage], Parse
             return Error(Malformed)
         }
         let id = body(der, oid)
-        if !valid_oid(id) {
-            return Error(Malformed)
-        }
-        if list.len(id) == 8 && list.slice(id, 0, 7) == b"\x2b\x06\x01\x05\x05\x07\x03" {
+        if list.len(id) == 8
+            && id[7] < 0x80u8
+            && list.slice(id, 0, 7) == b"\x2b\x06\x01\x05\x05\x07\x03" {
             let arc = id[7]
             if arc == 1u8 {
                 list.push(mut purposes, ServerAuth)
@@ -1447,6 +1588,8 @@ fn read_ext_key_usage(der: Bytes, span: Span) -> Result[List[ExtKeyUsage], Parse
             } else if arc == 9u8 {
                 list.push(mut purposes, OcspSigning)
             }
+        } else if !valid_oid(id) {
+            return Error(Malformed)
         }
     }
     Ok(take purposes)
@@ -1595,12 +1738,27 @@ type Read {
     authority_key_id: Option[Bytes]
 }
 
+fn span_eq(der: Bytes, span: Span, target: Bytes) -> bool noalloc {
+    span.end - span.start == list.len(target) && body(der, span) == target
+}
+
+fn ensure_ext_cap(mut exts: List[Extension]) {
+    if list.is_empty(exts) {
+        exts = list.with_capacity(6)
+    }
+}
+
 // A SEQUENCE OF Extension: the known ones in order. A repeated extension is Malformed
 // and an unknown critical one Unsupported (RFC 5280 section 4.2).
 fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
     let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
     let mut seen = 0u64
-    let mut other: Map[Bytes, ()] = map.new()
+    let mut other_count = 0u64
+    let mut other0 = Span(start: 0, end: 0)
+    let mut other1 = Span(start: 0, end: 0)
+    let mut other2 = Span(start: 0, end: 0)
+    let mut other3 = Span(start: 0, end: 0)
+    let mut other_map: Option[Map[Bytes, ()]] = None
     let mut at = span.start
     if at == span.end {
         return Error(Malformed)
@@ -1620,39 +1778,101 @@ fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
         if inner != ext.end {
             return Error(Malformed)
         }
-        let id = body(der, oid)
-        if list.len(id) != 3 || id[0] != 0x55u8 || id[1] != 0x1du8 || id[2] >= 64u8 {
-            if !valid_oid(id) || map.contains(other, id) {
+        if oid.end - oid.start != 3
+            || der[oid.start] != 0x55u8
+            || der[oid.start + 1] != 0x1du8
+            || der[oid.start + 2] >= 64u8 {
+            let id = body(der, oid)
+            if !valid_oid(id) {
+                return Error(Malformed)
+            }
+            if other_count <= 4 {
+                if (other_count >= 1 && span_eq(der, other0, id))
+                    || (other_count >= 2 && span_eq(der, other1, id))
+                    || (other_count >= 3 && span_eq(der, other2, id))
+                    || (other_count >= 4 && span_eq(der, other3, id)) {
+                    return Error(Malformed)
+                }
+                if critical {
+                    return Error(Unsupported)
+                }
+                if other_count == 0 {
+                    other0 = oid
+                    other_count = 1
+                } else if other_count == 1 {
+                    other1 = oid
+                    other_count = 2
+                } else if other_count == 2 {
+                    other2 = oid
+                    other_count = 3
+                } else if other_count == 3 {
+                    other3 = oid
+                    other_count = 4
+                } else {
+                    let mut m: Map[Bytes, ()] = map.new()
+                    map.insert(mut m, clone(body(der, other0)), ())
+                    map.insert(mut m, clone(body(der, other1)), ())
+                    map.insert(mut m, clone(body(der, other2)), ())
+                    map.insert(mut m, clone(body(der, other3)), ())
+                    map.insert(mut m, clone(id), ())
+                    other_map = Some(take m)
+                    other_count = 5
+                }
+                continue
+            }
+            let Some(mut m) = take other_map else {
+                return Error(Malformed)
+            }
+            if map.contains(m, id) {
                 return Error(Malformed)
             }
             if critical {
                 return Error(Unsupported)
             }
-            map.insert(mut other, clone(id), ())
+            map.insert(mut m, clone(id), ())
+            other_map = Some(take m)
             continue
         }
-        let arc = id[2]
+        let arc = der[oid.start + 2]
         let bit = 1u64 << int.widen(arc)
         if (seen & bit) != 0 {
             return Error(Malformed)
         }
         seen = seen | bit
-        if arc == 0x13u8 {
-            list.push(mut read.extensions, Constraints(read_basic(der, value)?))
-        } else if arc == 0x0fu8 {
-            list.push(mut read.extensions, Usage(read_key_usage(der, value)?))
-        } else if arc == 0x25u8 {
-            list.push(mut read.extensions, ExtendedUsage(read_ext_key_usage(der, value)?))
-        } else if arc == 0x11u8 {
-            list.push(mut read.extensions, AltNames(read_names(der, value)?))
-        } else if arc == 0x0eu8 {
-            read.subject_key_id = Some(read_octets(der, value)?)
-            list.push(mut read.extensions, SubjectKeyId)
-        } else if arc == 0x23u8 {
-            read.authority_key_id = read_authority_key_id(der, value)?
-            list.push(mut read.extensions, AuthorityKeyId)
-        } else if critical {
-            return Error(Unsupported)
+        match arc {
+            0x13u8 => {
+                let parsed = read_basic(der, value)?
+                ensure_ext_cap(mut read.extensions)
+                list.push(mut read.extensions, Constraints(parsed))
+            },
+            0x0fu8 => {
+                let parsed = read_key_usage(der, value)?
+                ensure_ext_cap(mut read.extensions)
+                list.push(mut read.extensions, Usage(take parsed))
+            },
+            0x25u8 => {
+                let parsed = read_ext_key_usage(der, value)?
+                ensure_ext_cap(mut read.extensions)
+                list.push(mut read.extensions, ExtendedUsage(take parsed))
+            },
+            0x11u8 => {
+                let parsed = read_names(der, value)?
+                ensure_ext_cap(mut read.extensions)
+                list.push(mut read.extensions, AltNames(take parsed))
+            },
+            0x0eu8 => {
+                read.subject_key_id = Some(read_octets(der, value)?)
+                ensure_ext_cap(mut read.extensions)
+                list.push(mut read.extensions, SubjectKeyId)
+            },
+            0x23u8 => {
+                read.authority_key_id = read_authority_key_id(der, value)?
+                ensure_ext_cap(mut read.extensions)
+                list.push(mut read.extensions, AuthorityKeyId)
+            },
+            _ => if critical {
+                return Error(Unsupported)
+            },
         }
     }
     Ok(take read)
@@ -1725,7 +1945,7 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let Some(tbs) = element(der, mut at, outer.end, 0x30) else {
         return Error(Malformed)
     }
-    let tbs_bytes = clone(list.slice(der, tbs_from, at))
+    let tbs_end = at
     let Some(outer_alg) = element(der, mut at, outer.end, 0x30) else {
         return Error(Malformed)
     }
@@ -1771,8 +1991,8 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     if issuer.start == issuer.end {
         return Error(Malformed)
     }
-    let issuer_bytes = clone(list.slice(der, issuer_from, k))
-    let _ = read_name(der, issuer)?
+    let issuer_end = k
+    validate_name(der, issuer)?
     let Some(validity) = element(der, mut k, tbs.end, 0x30) else {
         return Error(Malformed)
     }
@@ -1790,7 +2010,7 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let Some(subject) = element(der, mut k, tbs.end, 0x30) else {
         return Error(Malformed)
     }
-    let subject_bytes = clone(list.slice(der, subject_from, k))
+    let subject_end = k
     let subject_attrs = read_name(der, subject)?
     let Some(spki) = element(der, mut k, tbs.end, 0x30) else {
         return Error(Malformed)
@@ -1803,8 +2023,7 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
         }
         return Error(Unsupported)
     }
-    let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
-    if tag == Some(0xa3u8) {
+    let read = if tag == Some(0xa3u8) {
         if !v3 {
             return Error(Malformed)
         }
@@ -1818,7 +2037,9 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
         if e != wrapper.end {
             return Error(Malformed)
         }
-        read = read_extensions(der, sequence)?
+        read_extensions(der, sequence)?
+    } else {
+        Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
     }
     if k != tbs.end {
         return Error(Malformed)
@@ -1830,11 +2051,11 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
         authority_key_id: take authority_key_id,
     ) = take read
     Ok(ParsedCertificate(
-        tbs: take tbs_bytes,
+        tbs: clone(list.slice(der, tbs_from, tbs_end)),
         serial: clone(serial),
         signature_algorithm: alg,
-        issuer: take issuer_bytes,
-        subject: take subject_bytes,
+        issuer: clone(list.slice(der, issuer_from, issuer_end)),
+        subject: clone(list.slice(der, subject_from, subject_end)),
         subject_attrs: take subject_attrs,
         not_before: not_before,
         not_after: not_after,
