@@ -1,4 +1,22 @@
-fn lower_dns(name: String) -> String {
+fn ascii_case_state(s: String) -> u8 noalloc {
+    let mut state: u8 = 0
+    for c in string.as_bytes(s) {
+        if c >= 0x80u8 {
+            return 2u8
+        }
+        if c >= b'A' && c <= b'Z' {
+            state = 1u8
+        }
+    }
+    state
+}
+
+fn lower_dns_with_state(name: String, state: u8) -> String {
+    if state == 1u8 {
+        let mut lower = string.from(name)
+        string.make_ascii_lower(mut lower)
+        return take lower
+    }
     let mut lower = string.new()
     std.string.push_lower(mut lower, name)
     if string.scalar_count(lower) == string.byte_len(lower) {
@@ -9,20 +27,215 @@ fn lower_dns(name: String) -> String {
     normalized
 }
 
-fn psl_has(mut key: String, prefix: String, candidate: String) -> bool {
-    string.clear(mut key)
-    string.push(mut key, prefix)
-    string.push(mut key, candidate)
-    let bucket = suffix_bucket(string.slice(key, 1, string.byte_len(key)))
-    string.push_char(mut key, '|')
-    std.string.contains(psl_bucket(bucket), key)
+fn label_start(inline_starts: Inline[u64, 16], overflow: List[u64], idx: u64) -> u64 noalloc {
+    if idx < 16 {
+        inline_starts[idx]
+    } else {
+        overflow[idx - 16]
+    }
+}
+
+fn psl_has_excl(bucket: u8, cand: Bytes) -> bool {
+    let tb = string.as_bytes(psl_bucket(bucket))
+    let tn = list.len(tb)
+    let cn = list.len(cand)
+    let mut pos: u64 = 0
+    while pos + 2 < tn && tb[pos + 1] == b'!' {
+        let start = pos + 2
+        if start + cn < tn && tb[start + cn] == b'|' && list.slice(tb, start, start + cn) == cand {
+            return true
+        }
+        let Some(next) = std.list.find_byte(tb, start, tn, b'|') else {
+            return false
+        }
+        pos = next
+    }
+    false
+}
+
+fn psl_has_wild(bucket: u8, cand: Bytes) -> bool {
+    let tb = string.as_bytes(psl_bucket(bucket))
+    let tn = list.len(tb)
+    let cn = list.len(cand)
+    let mut pos: u64 = 0
+    while pos + 2 < tn && tb[pos + 1] == b'!' {
+        let Some(next) = std.list.find_byte(tb, pos + 2, tn, b'|') else {
+            return false
+        }
+        pos = next
+    }
+    while pos + 3 < tn && tb[pos + 1] == b'*' && tb[pos + 2] == b'.' {
+        let start = pos + 3
+        if start + cn < tn && tb[start + cn] == b'|' && list.slice(tb, start, start + cn) == cand {
+            return true
+        }
+        let Some(next) = std.list.find_byte(tb, start, tn, b'|') else {
+            return false
+        }
+        pos = next
+    }
+    false
+}
+
+fn psl_has_plain(bucket: u8, cand: Bytes) -> bool {
+    let tb = string.as_bytes(psl_bucket(bucket))
+    let tn = list.len(tb)
+    if tn < 2 {
+        return false
+    }
+    let mut lo: u64 = 0
+    let mut hi: u64 = tn - 1
+    while lo + 1 < hi {
+        let mid = lo + ((hi - lo) >> 1)
+        let mut s = mid
+        while tb[s] != b'|' {
+            s -= 1
+        }
+        let mut e = mid + 1
+        while tb[e] != b'|' {
+            e += 1
+        }
+        match list.compare_bytes(list.slice(tb, s + 1, e), cand) {
+            Equal => {
+                return true
+            },
+            Less => {
+                lo = e
+            },
+            Greater => {
+                hi = s
+            },
+        }
+    }
+    false
+}
+
+fn match_ascii_suffix(
+    data: Bytes,
+    end: u64,
+    inline_starts: Inline[u64, 16],
+    overflow: List[u64],
+    count: u64,
+    bad_label: u64,
+) -> Option[u64] {
+    let mut i = count
+    // The implicit "*" rule consumes the last label.
+    let mut suffix = count - 1
+    let mut hash: u8 = 0
+    let mut pow31: u8 = 1
+    let mut right = end
+    while i > 0 {
+        i -= 1
+        if i == bad_label {
+            return None
+        }
+        let start = label_start(inline_starts, overflow, i)
+        let mut h_l: u8 = 0
+        let mut p_l: u8 = 1
+        for j in start .. right {
+            h_l = int.wrapping_add(int.wrapping_mul(h_l, 31u8), data[j])
+            p_l = int.wrapping_mul(p_l, 31u8)
+        }
+        if i + 1 == count {
+            hash = h_l
+            pow31 = p_l
+        } else {
+            h_l = int.wrapping_add(int.wrapping_mul(h_l, 31u8), b'.')
+            p_l = int.wrapping_mul(p_l, 31u8)
+            hash = int.wrapping_add(int.wrapping_mul(h_l, pow31), hash)
+            pow31 = int.wrapping_mul(p_l, pow31)
+        }
+        let cand = list.slice(data, start, end)
+        if psl_has_excl(int.wrapping_add(int.wrapping_mul(b'!', pow31), hash), cand) {
+            suffix = i + 1
+            break
+        }
+        if i < suffix && psl_has_plain(hash, cand) {
+            suffix = i
+        }
+        if i > 0 {
+            if psl_has_wild(int.wrapping_add(int.wrapping_mul(68u8, pow31), hash), cand) {
+                suffix = i - 1
+            }
+            right = start - 1
+        }
+    }
+    if suffix == 0 {
+        None
+    } else {
+        Some(suffix)
+    }
+}
+
+fn registrable_start_idn(
+    name: String,
+    raw: Bytes,
+    n: u64,
+    end: u64,
+    inline_starts: Inline[u64, 16],
+    overflow: List[u64],
+    count: u64,
+    mut candidate: String,
+) -> Option[(u64, u64)] {
+    let mut ascii_inline: Inline[u64, 16] = [0; 16]
+    let mut ascii_overflow: List[u64] = list.new()
+    let mut bad_label: u64 = count
+    string.clear(mut candidate)
+    string.reserve(mut candidate, end + 16)
+    for k in 0 .. count {
+        if k > 0 {
+            string.push_char(mut candidate, '.')
+        }
+        let pos = string.byte_len(candidate)
+        if k < 16 {
+            ascii_inline[k] = pos
+        } else {
+            list.push(mut ascii_overflow, pos)
+        }
+        let l_start = label_start(inline_starts, overflow, k)
+        let l_end = if k + 1 < count {
+            label_start(inline_starts, overflow, k + 1) - 1
+        } else {
+            end
+        }
+        let mut label_non_ascii: u8 = 0
+        for j in l_start .. l_end {
+            label_non_ascii = label_non_ascii | raw[j]
+        }
+        let label = string.slice(name, l_start, l_end)
+        if (label_non_ascii & 0x80u8) == 0u8 {
+            string.push(mut candidate, label)
+        } else if let Ok(encoded) = encodings.punycode.encode(label) {
+            string.push(mut candidate, "xn--")
+            string.push(mut candidate, encoded)
+        } else {
+            bad_label = k
+        }
+    }
+    let ascii_end = string.byte_len(candidate)
+    let suffix = match_ascii_suffix(
+        string.as_bytes(candidate),
+        ascii_end,
+        ascii_inline,
+        ascii_overflow,
+        count,
+        bad_label,
+    )?
+    let dom_start = label_start(inline_starts, overflow, suffix - 1)
+    let mut domain_len = ascii_end - label_start(ascii_inline, ascii_overflow, suffix - 1)
+    if end < n {
+        string.push_char(mut candidate, '.')
+        domain_len += 1
+    }
+    Some((dom_start, domain_len))
 }
 
 // Match whole labels from the root inward. An exception wins at any depth.
 // An ordinary rule needs a label to its left. A wildcard consumes one more label.
 fn registrable_start(name: String, mut candidate: String) -> Option[(u64, u64)] {
-    let n = string.byte_len(name)
-    let end = if std.string.ends_with(name, ".") {
+    let raw = string.as_bytes(name)
+    let n = list.len(raw)
+    let end = if n > 0 && raw[n - 1] == b'.' {
         n - 1
     } else {
         n
@@ -30,70 +243,53 @@ fn registrable_start(name: String, mut candidate: String) -> Option[(u64, u64)] 
     if end == 0 {
         return None
     }
-    let raw = string.as_bytes(name)
-    let mut starts: List[u64] = list.new()
-    list.push(mut starts, 0)
+    let mut inline_starts: Inline[u64, 16] = [0; 16]
+    let mut overflow: List[u64] = list.new()
+    let mut count: u64 = 1
+    let mut non_ascii: u8 = 0
     for i in 0 .. end {
         let c = raw[i]
         if c <= 0x20u8 || c == 0x7fu8 || c == b'|' {
             return None
         }
+        non_ascii = non_ascii | c
         if c == b'.' {
             if i == 0 || i + 1 == end || raw[i - 1] == b'.' {
                 return None
             }
-            list.push(mut starts, i + 1)
-        }
-    }
-    let mut i = list.len(starts)
-    // The implicit "*" rule consumes the last label.
-    let mut suffix = i - 1
-    let mut key = string.with_capacity(end + 4)
-    let mut domain_len = 0u64
-    let mut right = end
-    while i > 0 {
-        i -= 1
-        let mut next = try_ascii_label(string.slice(name, starts[i], right))?
-        if string.byte_len(candidate) != 0 {
-            string.push_char(mut next, '.')
-            string.push(mut next, candidate)
-        }
-        candidate = take next
-        if psl_has(mut key, "|!", candidate) {
-            suffix = i + 1
-            domain_len = string.byte_len(candidate)
-            break
-        }
-        if i < suffix && psl_has(mut key, "|", candidate) {
-            suffix = i
-        }
-        if i > 0 {
-            if psl_has(mut key, "|*.", candidate) {
-                suffix = i - 1
+            if count < 16 {
+                inline_starts[count] = i + 1
+            } else {
+                list.push(mut overflow, i + 1)
             }
-            right = starts[i] - 1
-        }
-        if i + 1 == suffix {
-            domain_len = string.byte_len(candidate)
+            count += 1
         }
     }
-    if suffix == 0 {
-        None
-    } else {
-        if end < n {
-            string.push_char(mut candidate, '.')
-            domain_len += 1
-        }
-        Some((starts[suffix - 1], domain_len))
+    if count == 1 {
+        return None
     }
+    if (non_ascii & 0x80u8) == 0u8 {
+        let suffix = match_ascii_suffix(raw, end, inline_starts, overflow, count, count)?
+        let dom_start = label_start(inline_starts, overflow, suffix - 1)
+        return Some((dom_start, n - dom_start))
+    }
+    registrable_start_idn(name, raw, n, end, inline_starts, overflow, count, mut candidate)
 }
 
 /// The PSL registrable domain, lowercased, preserving a trailing root dot.
 /// A suffix itself has no registrable domain.
 pub fn registered(name: String) -> Option[String] {
-    let lower = lower_dns(name)
+    let state = ascii_case_state(name)
     let mut candidate = string.new()
+    if state == 0u8 {
+        let (start, _) = registrable_start(name, mut candidate)?
+        return Some(string.from(string.slice(name, start, string.byte_len(name))))
+    }
+    let lower = lower_dns_with_state(name, state)
     let (start, _) = registrable_start(lower, mut candidate)?
+    if start == 0 {
+        return Some(take lower)
+    }
     Some(string.from(string.slice(lower, start, string.byte_len(lower))))
 }
 
@@ -112,11 +308,24 @@ fn domain_bucket(name: String) -> String {
         n
     }
     let host = string.slice(name, start, end)
-    let lower = lower_dns(host)
+    let state = ascii_case_state(host)
     let mut candidate = string.new()
-    if let Some((_, len)) = registrable_start(lower, mut candidate) {
+    if state == 0u8 {
+        if let Some((dom_start, _)) = registrable_start(host, mut candidate) {
+            return joined("domain/", string.slice(host, dom_start, string.byte_len(host)))
+        }
+        return joined("domain/", host)
+    }
+    let lower = lower_dns_with_state(host, state)
+    if let Some((dom_start, len)) = registrable_start(lower, mut candidate) {
+        if string.is_empty(candidate) {
+            return joined("domain/", string.slice(lower, dom_start, string.byte_len(lower)))
+        }
         let size = string.byte_len(candidate)
         return joined("domain/", string.slice(candidate, size - len, size))
+    }
+    if state == 1u8 {
+        return joined("domain/", lower)
     }
     let key = match try_ascii_name(lower) {
         Some(take ascii) => take ascii,

@@ -1478,15 +1478,16 @@ fn read_names(der: Bytes, span: Span) -> Result[List[GeneralName], ParseError] {
     let mut names: List[GeneralName] = list.new()
     at = seq.start
     while at < seq.end {
-        let Some(tag) = tag_at(der, at, seq.end) else {
-            return Error(Malformed)
-        }
+        let tag = der[at]
         let Some(entry) = element(der, mut at, seq.end, tag) else {
             return Error(Malformed)
         }
         let value = body(der, entry)
         if tag == 0x81u8 || tag == 0x82u8 || tag == 0x86u8 {
             let Some(text) = ascii_text(value) else {
+                return Error(Malformed)
+            }
+            if list.is_empty(names) && !reserve_san_names(mut names, der, at, seq.end) {
                 return Error(Malformed)
             }
             if tag == 0x81u8 {
@@ -1499,27 +1500,30 @@ fn read_names(der: Bytes, span: Span) -> Result[List[GeneralName], ParseError] {
         } else if tag == 0x87u8 {
             let size = list.len(value)
             if size == 4 {
-                list.push(mut names, IpAddress(V4(value[0], value[1], value[2], value[3])))
-            } else if size == 16 {
-                let mut words: List[u16] = list.with_capacity(8)
-                for i in 0 .. 8u64 {
-                    let high: u16 = int.widen(value[2 * i])
-                    let low: u16 = int.widen(value[2 * i + 1])
-                    list.push(mut words, (high << 8) | low)
+                if list.is_empty(names) && !reserve_san_names(mut names, der, at, seq.end) {
+                    return Error(Malformed)
                 }
-                list.push(
-                    mut names,
-                    IpAddress(V6(
-                        words[0],
-                        words[1],
-                        words[2],
-                        words[3],
-                        words[4],
-                        words[5],
-                        words[6],
-                        words[7],
-                    )),
-                )
+                let ip: u32 = list.word_be(value, 0)
+                let a: u8 = int.truncate(ip >> 24)
+                let b: u8 = int.truncate(ip >> 16)
+                let c: u8 = int.truncate(ip >> 8)
+                let d: u8 = int.truncate(ip)
+                list.push(mut names, IpAddress(V4(a, b, c, d)))
+            } else if size == 16 {
+                if list.is_empty(names) && !reserve_san_names(mut names, der, at, seq.end) {
+                    return Error(Malformed)
+                }
+                let hi: u64 = list.word_be(value, 0)
+                let lo: u64 = list.word_be(value, 8)
+                let w0: u16 = int.truncate(hi >> 48)
+                let w1: u16 = int.truncate(hi >> 32)
+                let w2: u16 = int.truncate(hi >> 16)
+                let w3: u16 = int.truncate(hi)
+                let w4: u16 = int.truncate(lo >> 48)
+                let w5: u16 = int.truncate(lo >> 32)
+                let w6: u16 = int.truncate(lo >> 16)
+                let w7: u16 = int.truncate(lo)
+                list.push(mut names, IpAddress(V6(w0, w1, w2, w3, w4, w5, w6, w7)))
             } else {
                 return Error(Malformed)
             }
@@ -1983,4 +1987,63 @@ pub fn parse_request(der: Bytes) -> Result[ParsedRequest, ParseError] {
         signature_algorithm: alg,
         signature: take signature,
     ))
+}
+
+fn reserve_san_names(mut names: List[GeneralName], der: Bytes, start: u64, end: u64) -> bool {
+    if start == end {
+        names = list.with_capacity(1)
+        return true
+    }
+    let mut count = 1u64
+    let mut scan = start
+    while scan < end {
+        if end - scan < 2 {
+            return false
+        }
+        let t = der[scan]
+        if t == 0u8 || (t & 0x1fu8) == 0x1fu8 {
+            return false
+        }
+        let first = der[scan + 1]
+        let mut pos = scan + 2
+        let mut len = 0u64
+        if first < 128u8 {
+            len = int.widen(first)
+        } else {
+            let width: u64 = int.widen(first - 128u8)
+            if width == 0 || width > 4 || width > end - pos || der[pos] == 0 {
+                return false
+            }
+            for i in pos .. pos + width {
+                len = (len << 8) | int.widen(der[i])
+            }
+            if len < 128 {
+                return false
+            }
+            pos += width
+        }
+        if len > end - pos {
+            return false
+        }
+        if t == 0x81u8 || t == 0x82u8 || t == 0x86u8 {
+            if len == 0 {
+                return false
+            }
+            count += 1
+        } else if t == 0x87u8 {
+            if len != 4 && len != 16 {
+                return false
+            }
+            count += 1
+        } else if t == 0x88u8 {
+            if len == 0 {
+                return false
+            }
+        } else if t != 0xa0u8 && t != 0xa3u8 && t != 0xa4u8 && t != 0xa5u8 {
+            return false
+        }
+        scan = pos + len
+    }
+    names = list.with_capacity(count)
+    true
 }
