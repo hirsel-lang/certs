@@ -4,7 +4,8 @@
 pub opaque type HttpsRecord: send {
     priority: u16,
     target: std.dns.Name,
-    alpn: List[Bytes]
+    alpn: List[Bytes],
+    alpn_len: u16
 }
 
 pub type Error: send = InvalidHttps()
@@ -29,57 +30,88 @@ pub fn https_record(
             return Error(InvalidHttps())
         }
     }
-    Ok(HttpsRecord(priority: priority, target: take parsed, alpn: take alpn))
-}
-
-fn alpn_wire(record: HttpsRecord) -> Bytes {
-    let mut out: Bytes = list.new()
-    for id in record.alpn {
-        list.push(mut out, int.truncate(list.len(id)))
-        list.append(mut out, id)
-    }
-    take out
+    Ok(HttpsRecord(
+        priority: priority,
+        target: take parsed,
+        alpn: take alpn,
+        alpn_len: int.narrow(len),
+    ))
 }
 
 /// RFC 9460 sections 2.2 and 7.1.1. TargetName is uncompressed.
 pub fn https_wire(record: HttpsRecord) -> Bytes {
-    let mut out: Bytes = list.new()
+    let extra: u64 = if record.alpn_len == 0 {
+        0
+    } else {
+        4 + int.widen(record.alpn_len)
+    }
+    let mut out: Bytes = list.with_capacity(2 + list.len(record.target.wire) + extra)
     list.put_word_be(mut out, record.priority)
     list.append(mut out, record.target.wire)
-    if list.len(record.alpn) != 0u64 {
-        let encoded = alpn_wire(record)
+    if record.alpn_len != 0 {
         list.put_word_be(mut out, 1u16)
-        let n: u16 = int.narrow(list.len(encoded))
-        list.put_word_be(mut out, n)
-        list.append(mut out, encoded)
+        list.put_word_be(mut out, record.alpn_len)
+        for id in record.alpn {
+            list.push(mut out, int.truncate(list.len(id)))
+            list.append(mut out, id)
+        }
     }
     take out
 }
 
-pub fn svcparams(record: HttpsRecord) -> String {
-    if list.len(record.alpn) == 0u64 {
-        return ""
+fn decimal_escape(b: u8) -> bool {
+    b < 33 || b > 126 || b == b'"' || b == b'\\'
+}
+
+fn push_ascii(mut out: String, run: Bytes) {
+    if let Some(text) = string.view_utf8(run) {
+        string.push(mut out, text)
+    } else {
+        fail("non-ASCII ALPN run")
     }
-    let mut out = string.from("alpn=\"")
+}
+
+fn push_svcparams(mut out: String, record: HttpsRecord) {
+    string.push(mut out, "alpn=\"")
     let mut first = true
     for id in record.alpn {
         if !first {
             string.push(mut out, ",")
         }
         first = false
+        let mut start = 0u64
+        let mut at = 0u64
         for b in id {
-            if b == b',' || b == b'\\' {
-                string.push(mut out, "\\\\")
+            if b == b',' || decimal_escape(b) {
+                if start < at {
+                    push_ascii(mut out, list.slice(id, start, at))
+                }
+                if b == b',' || b == b'\\' {
+                    string.push(mut out, "\\\\")
+                }
+                if b == b',' {
+                    string.push(mut out, ",")
+                } else {
+                    string.push(mut out, "\\")
+                    string.push_radix(mut out, int.widen(b), 10, 3, '0')
+                }
+                start = at + 1
             }
-            if b < 33u8 || b > 126u8 || b == b'"' || b == b'\\' {
-                string.push(mut out, "\\")
-                string.push(mut out, "\(b:03d)")
-            } else {
-                string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
-            }
+            at += 1
+        }
+        if start < at {
+            push_ascii(mut out, list.slice(id, start, at))
         }
     }
     string.push(mut out, "\"")
+}
+
+pub fn svcparams(record: HttpsRecord) -> String {
+    if record.alpn_len == 0 {
+        return ""
+    }
+    let mut out = string.with_capacity(6 + int.widen(record.alpn_len))
+    push_svcparams(mut out, record)
     take out
 }
 
@@ -95,32 +127,75 @@ pub fn push_https_target(mut out: String, record: HttpsRecord) {
 }
 
 pub fn https_text(record: HttpsRecord) -> String {
-    let mut out = string.new()
+    let mut out = string.with_capacity(
+        13 + list.len(record.target.wire) + int.widen(record.alpn_len),
+    )
     string.push(mut out, "\(record.priority)")
     string.push(mut out, " ")
     push_https_target(mut out, record)
-    if list.len(record.alpn) != 0u64 {
+    if record.alpn_len != 0 {
         string.push(mut out, " ")
-        string.push(mut out, svcparams(record))
+        push_svcparams(mut out, record)
     }
     take out
 }
 
 fn https_params_match(record: HttpsRecord, value: String) -> bool {
-    let want = svcparams(record)
-    if value == want {
-        return true
-    }
-    let Some(quoted) = std.string.strip_prefix(want, "alpn=\"") else {
-        return false
-    }
-    let Some(ids) = std.string.strip_suffix(quoted, "\"") else {
-        return false
+    if record.alpn_len == 0 {
+        return value == ""
     }
     let Some(actual) = std.string.strip_prefix(value, "alpn=") else {
         return false
     }
-    actual == ids
+    let raw = string.as_bytes(actual)
+    let n = list.len(raw)
+    if n < int.widen(record.alpn_len) - 1 {
+        return false
+    }
+    let quoted = raw[0] == b'"'
+    let mut at = if quoted {
+        1u64
+    } else {
+        0u64
+    }
+    let end = n - at
+    if quoted && raw[end] != b'"' {
+        return false
+    }
+    let mut first = true
+    for id in record.alpn {
+        if !first {
+            if at >= end || raw[at] != b',' {
+                return false
+            }
+            at += 1
+        }
+        first = false
+        for b in id {
+            if b == b',' || b == b'\\' {
+                if at + 2 > end || raw[at] != b'\\' || raw[at + 1] != b'\\' {
+                    return false
+                }
+                at += 2
+            }
+            if decimal_escape(b) {
+                if at + 4 > end
+                    || raw[at] != b'\\'
+                    || raw[at + 1] != b'0' + b / 100
+                    || raw[at + 2] != b'0' + b / 10 % 10
+                    || raw[at + 3] != b'0' + b % 10 {
+                    return false
+                }
+                at += 4
+            } else {
+                if at >= end || raw[at] != b {
+                    return false
+                }
+                at += 1
+            }
+        }
+    }
+    at == end
 }
 
 pub fn https_matches(record: HttpsRecord, priority: u64, target: String, params: String) -> bool {

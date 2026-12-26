@@ -12,3 +12,130 @@ fn https_wire_encodes_target_and_alpn() -> Result[(), ()] {
     }
     Ok(())
 }
+
+@test
+fn empty_and_ordered_params() -> Result[(), ()] {
+    let empty = result.unwrap(dns_records.https_record(1, ".", []))
+    if dns_records.https_wire(empty) != b"\x00\x01\x00"
+        || dns_records.svcparams(empty) != ""
+        || dns_records.https_text(empty) != "1 ."
+        || !dns_records.https_text_matches(empty, " 1 . ")
+        || dns_records.https_matches(empty, 1, ".", "alpn=\"\"") {
+        fail("absent ALPN must omit both key and value")
+    }
+    let record = result.unwrap(dns_records.https_record(2, "svc.example.org.", [b"h3", b"h2"]))
+    if dns_records.https_text(record) != "2 svc.example.org. alpn=\"h3,h2\""
+        || !dns_records.https_text_matches(record, " 2  svc.example.org.  alpn=h3,h2 ")
+        || dns_records.https_matches(record, 1, "svc.example.org.", "alpn=h3,h2")
+        || dns_records.https_matches(record, 2, ".", "alpn=h3,h2") {
+        fail("service binding text, priority or target mismatch")
+    }
+    for bad in [
+        "",
+        "alpn=",
+        "alpn=\"",
+        "alpn=\"h3,h2",
+        "alpn=h3,h2\"",
+        "alpn=h2,h3",
+        "alpn=h3,h3",
+        "alpn=h3,h2,",
+        "alpn=h3,,h2",
+        "alpn=h3 h2",
+        "alpn=h3,h2 port=443",
+    ] {
+        if dns_records.https_matches(record, 2, "svc.example.org.", bad) {
+            fail("accepted a different ALPN sequence")
+        }
+    }
+    Ok(())
+}
+
+fn reference_octet(b: u8) -> String {
+    if b == b',' {
+        return "\\\\,"
+    }
+    if b == b'\\' {
+        return "\\\\\\092"
+    }
+    if b < 33 || b > 126 || b == b'"' {
+        return "\\\(b:03d)"
+    }
+    let mut out = string.new()
+    string.push_char(mut out, option.unwrap(char.from_u32(int.widen(b))))
+    take out
+}
+
+@test
+fn alpn_octets_match_only_their_exact_presentation() -> Result[(), ()] {
+    let mut i = 0u64
+    while i < 256 {
+        let b: u8 = int.truncate(i)
+        let record = result.unwrap(dns_records.https_record(1, ".", [[b, b'a', b, b'z', b], b"h2"]))
+        let escaped = reference_octet(b)
+        let ids = "\(escaped)a\(escaped)z\(escaped),h2"
+        let quoted = "alpn=\"\(ids)\""
+        let bare = "alpn=\(ids)"
+        if dns_records.svcparams(record) != quoted
+            || dns_records.https_text(record) != "1 . \(quoted)"
+            || !dns_records.https_matches(record, 1, ".", quoted)
+            || !dns_records.https_matches(record, 1, ".", bare)
+            || !dns_records.https_text_matches(record, "1 . \(bare)") {
+            fail("wrong escaping or matching for octet \(i)")
+        }
+        let mut at = 0u64
+        while at < string.byte_len(bare) {
+            let prefix = string.slice(bare, 0, at)
+            let suffix = string.slice(bare, at + 1, string.byte_len(bare))
+            if dns_records.https_matches(record, 1, ".", prefix)
+                || dns_records.https_matches(record, 1, ".", "\(prefix) \(suffix)") {
+                fail("accepted truncated or altered ALPN at \(at) for octet \(i)")
+            }
+            at += 1
+        }
+        i += 1
+    }
+    Ok(())
+}
+
+fn full_ids(last: u64) -> List[Bytes] {
+    let mut block: Bytes = list.with_capacity(255)
+    while list.len(block) < 255 {
+        list.push(mut block, b'x')
+    }
+    let mut ids: List[Bytes] = list.with_capacity(256)
+    while list.len(ids) < 255 {
+        list.push(mut ids, clone(block))
+    }
+    list.push(mut ids, clone(list.slice(block, 0, last)))
+    take ids
+}
+
+@test
+fn alpn_length_limits() -> Result[(), ()] {
+    if let Ok(_) = dns_records.https_record(1, ".", [b""]) {
+        fail("accepted an empty protocol")
+    }
+    let mut long: Bytes = list.with_capacity(256)
+    while list.len(long) < 256 {
+        list.push(mut long, b'x')
+    }
+    if let Ok(_) = dns_records.https_record(1, ".", [take long]) {
+        fail("accepted a 256-byte protocol")
+    }
+    let full = result.unwrap(dns_records.https_record(65535, ".", full_ids(247)))
+    let wire = dns_records.https_wire(full)
+    if list.len(wire) != 65535
+        || list.slice(wire, 0, 8) != b"\xff\xff\x00\x00\x01\xff\xf8\xff"
+        || wire[65287] != 247
+        || wire[65534] != b'x' {
+        fail("incorrect lengths in maximum-size HTTPS RDATA")
+    }
+    let params = dns_records.svcparams(full)
+    if string.byte_len(params) != 65534 || !dns_records.https_matches(full, 65535, ".", params) {
+        fail("maximum ALPN list did not round-trip")
+    }
+    if let Ok(_) = dns_records.https_record(1, ".", full_ids(248)) {
+        fail("accepted oversized RDATA")
+    }
+    Ok(())
+}
