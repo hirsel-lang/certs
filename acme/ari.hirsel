@@ -90,7 +90,8 @@ fn authority_key(data: Bytes, extensions: Span) -> Option[Span] {
         return None
     }
     let mut pos = extensions.start
-    let mut seen: List[Bytes] = list.new()
+    let mut seen: std.set.Set[Bytes] = std.set.new()
+    let mut seen_authority = false
     let mut found: Option[Span] = None
     while pos < extensions.end {
         let one = element(data, mut pos, extensions.end, 0x30)?
@@ -98,10 +99,6 @@ fn authority_key(data: Bytes, extensions: Span) -> Option[Span] {
         let oid = element(data, mut inner, one.end, 0x06)?
         let id = list.slice(data, oid.start, oid.end)
         if !valid_oid(id) {
-            return None
-        }
-        let owned = clone(id)
-        if list.contains(seen, owned) {
             return None
         }
         if inner < one.end && data[inner] == 0x01u8 {
@@ -114,7 +111,11 @@ fn authority_key(data: Bytes, extensions: Span) -> Option[Span] {
         if inner != one.end {
             return None
         }
-        if list.compare_bytes(owned, b"\x55\x1d\x23") == Equal {
+        if id == b"\x55\x1d\x23" {
+            if seen_authority {
+                return None
+            }
+            seen_authority = true
             let mut within = value.start
             let sequence = element(data, mut within, value.end, 0x30)?
             if within != value.end {
@@ -144,8 +145,12 @@ fn authority_key(data: Bytes, extensions: Span) -> Option[Span] {
                     return None
                 }
             }
+        } else {
+            if std.set.contains(seen, id) {
+                return None
+            }
+            let _ = std.set.insert(mut seen, clone(id))
         }
-        list.push(mut seen, take owned)
     }
     found
 }

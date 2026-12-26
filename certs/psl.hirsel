@@ -9,16 +9,24 @@ fn lower_dns(name: String) -> String {
     normalized
 }
 
-fn psl_has(rule: String) -> bool {
-    let bucket = suffix_bucket(rule)
-    let mut key = joined("|", rule)
+fn psl_has(mut key: String, prefix: String, candidate: String) -> bool {
+    string.clear(mut key)
+    string.push(mut key, prefix)
+    string.push(mut key, candidate)
+    let bucket = suffix_bucket(string.slice(key, 1, string.byte_len(key)))
     string.push_char(mut key, '|')
     std.string.contains(psl_bucket(bucket), key)
 }
 
 // Match whole labels from the root inward. An exception wins at any depth.
 // An ordinary rule needs a label to its left. A wildcard consumes one more label.
-fn registrable_start(name: String, end: u64) -> Option[u64] {
+fn registrable_start(name: String, mut candidate: String) -> Option[(u64, u64)] {
+    let n = string.byte_len(name)
+    let end = if std.string.ends_with(name, ".") {
+        n - 1
+    } else {
+        n
+    }
     if end == 0 {
         return None
     }
@@ -40,7 +48,8 @@ fn registrable_start(name: String, end: u64) -> Option[u64] {
     let mut i = list.len(starts)
     // The implicit "*" rule consumes the last label.
     let mut suffix = i - 1
-    let mut candidate = string.new()
+    let mut key = string.with_capacity(end + 4)
+    let mut domain_len = 0u64
     let mut right = end
     while i > 0 {
         i -= 1
@@ -50,23 +59,32 @@ fn registrable_start(name: String, end: u64) -> Option[u64] {
             string.push(mut next, candidate)
         }
         candidate = take next
-        if psl_has(joined("!", candidate)) {
-            return Some(starts[i])
+        if psl_has(mut key, "|!", candidate) {
+            suffix = i + 1
+            domain_len = string.byte_len(candidate)
+            break
         }
-        if i < suffix && psl_has(candidate) {
+        if i < suffix && psl_has(mut key, "|", candidate) {
             suffix = i
         }
         if i > 0 {
-            if psl_has(joined("*.", candidate)) {
+            if psl_has(mut key, "|*.", candidate) {
                 suffix = i - 1
             }
             right = starts[i] - 1
+        }
+        if i + 1 == suffix {
+            domain_len = string.byte_len(candidate)
         }
     }
     if suffix == 0 {
         None
     } else {
-        Some(starts[suffix - 1])
+        if end < n {
+            string.push_char(mut candidate, '.')
+            domain_len += 1
+        }
+        Some((starts[suffix - 1], domain_len))
     }
 }
 
@@ -74,14 +92,9 @@ fn registrable_start(name: String, end: u64) -> Option[u64] {
 /// A suffix itself has no registrable domain.
 pub fn registered(name: String) -> Option[String] {
     let lower = lower_dns(name)
-    let n = string.byte_len(lower)
-    let end = if std.string.ends_with(lower, ".") {
-        n - 1
-    } else {
-        n
-    }
-    let start = registrable_start(lower, end)?
-    Some(string.from(string.slice(lower, start, n)))
+    let mut candidate = string.new()
+    let (start, _) = registrable_start(lower, mut candidate)?
+    Some(string.from(string.slice(lower, start, string.byte_len(lower))))
 }
 
 // ACME wildcard identifiers and absolute names share the base host's budget.
@@ -99,13 +112,15 @@ fn domain_bucket(name: String) -> String {
         n
     }
     let host = string.slice(name, start, end)
-    let domain = match registered(host) {
-        Some(take found) => take found,
-        None => lower_dns(host),
+    let lower = lower_dns(host)
+    let mut candidate = string.new()
+    if let Some((_, len)) = registrable_start(lower, mut candidate) {
+        let size = string.byte_len(candidate)
+        return joined("domain/", string.slice(candidate, size - len, size))
     }
-    let key = match try_ascii_name(domain) {
+    let key = match try_ascii_name(lower) {
         Some(take ascii) => take ascii,
-        None => take domain,
+        None => take lower,
     }
     joined("domain/", key)
 }

@@ -1595,7 +1595,8 @@ type Read {
 // and an unknown critical one Unsupported (RFC 5280 section 4.2).
 fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
     let mut read = Read(extensions: list.new(), subject_key_id: None, authority_key_id: None)
-    let mut seen: List[Bytes] = list.new()
+    let mut seen = 0u64
+    let mut other: Map[Bytes, ()] = map.new()
     let mut at = span.start
     if at == span.end {
         return Error(Malformed)
@@ -1615,28 +1616,40 @@ fn read_extensions(der: Bytes, span: Span) -> Result[Read, ParseError] {
         if inner != ext.end {
             return Error(Malformed)
         }
-        let id = clone(body(der, oid))
-        if !valid_oid(id) || list.contains(seen, id) {
+        let id = body(der, oid)
+        if list.len(id) != 3 || id[0] != 0x55u8 || id[1] != 0x1du8 || id[2] >= 64u8 {
+            if !valid_oid(id) || map.contains(other, id) {
+                return Error(Malformed)
+            }
+            if critical {
+                return Error(Unsupported)
+            }
+            map.insert(mut other, clone(id), ())
+            continue
+        }
+        let arc = id[2]
+        let bit = 1u64 << int.widen(arc)
+        if (seen & bit) != 0 {
             return Error(Malformed)
         }
-        if id == b"\x55\x1d\x13" {
+        seen = seen | bit
+        if arc == 0x13u8 {
             list.push(mut read.extensions, Constraints(read_basic(der, value)?))
-        } else if id == b"\x55\x1d\x0f" {
+        } else if arc == 0x0fu8 {
             list.push(mut read.extensions, Usage(read_key_usage(der, value)?))
-        } else if id == b"\x55\x1d\x25" {
+        } else if arc == 0x25u8 {
             list.push(mut read.extensions, ExtendedUsage(read_ext_key_usage(der, value)?))
-        } else if id == b"\x55\x1d\x11" {
+        } else if arc == 0x11u8 {
             list.push(mut read.extensions, AltNames(read_names(der, value)?))
-        } else if id == b"\x55\x1d\x0e" {
+        } else if arc == 0x0eu8 {
             read.subject_key_id = Some(read_octets(der, value)?)
             list.push(mut read.extensions, SubjectKeyId)
-        } else if id == b"\x55\x1d\x23" {
+        } else if arc == 0x23u8 {
             read.authority_key_id = read_authority_key_id(der, value)?
             list.push(mut read.extensions, AuthorityKeyId)
         } else if critical {
             return Error(Unsupported)
         }
-        list.push(mut seen, take id)
     }
     Ok(take read)
 }

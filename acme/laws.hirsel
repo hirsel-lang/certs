@@ -1401,6 +1401,32 @@ fn ari_der_and_subject_security_fuzz_oracle() -> Result[(), ()] {
         sig_ok,
     )
     assert(acme.certificate_id(ok_multi) == Some("AQIDBA.AIA"))
+    let mut many: List[Bytes] = [clone(aki_ext)]
+    for i in 0u64 .. 256 {
+        let oid: Bytes = [0x2a, 0x03, int.truncate(i / 128), int.truncate(i % 128)]
+        list.push(mut many, ari_der_ext(oid, false, b""))
+    }
+    let issuer_only = ari_der_ext(b"\x55\x1d\x23", false, b"\x30\x08\xa1\x03\x82\x01a\x82\x01\x01")
+    for extra in [b"", clone(many[1]), clone(many[256]), issuer_only] {
+        let mut body = clone(extra)
+        for ext in many {
+            list.append(mut body, ext)
+        }
+        let cert = ari_forged_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x02\x00\x80",
+            alg_p256,
+            issuer_ok,
+            ari_der_tlv(0xa3u8, ari_der_tlv(0x30u8, body)),
+            alg_p256,
+            sig_ok,
+        )
+        if list.len(extra) == 0 {
+            assert(acme.certificate_id(cert) == Some("AQIDBA.AIA"))
+        } else {
+            assert(acme.certificate_id(cert) == None)
+        }
+    }
     let aki_full_ext = ari_der_ext(
         b"\x55\x1d\x23",
         false,

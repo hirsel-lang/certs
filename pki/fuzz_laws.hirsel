@@ -254,6 +254,72 @@ fn assert_parse_malformed(der: Bytes, label: String) {
     }
 }
 
+@test
+fn extension_identity_and_order() -> Result[(), ()] {
+    let r = provide.random(0x528013)
+    let (key, public) = mk_ed(r)
+    let name = result.unwrap(pki.name([CommonName("extensions.test")]))
+    let mut extensions: List[
+        Bytes,
+    ] = [
+        ext_bc_ee(),
+        ext_ku_leaf(),
+        ext_eku_server(),
+        ext_san_raw([der_tlv(0x82u8, b"extensions.test")], false),
+        der_ext(b"\x55\x1d\x0e", false, b"\x04\x01\x33"),
+        der_ext(b"\x55\x1d\x23", false, b"\x30\x03\x80\x01\x42"),
+        der_ext(b"\x55\x1d\x3f", false, b""),
+        der_ext(b"\x55\x1d\x40", false, b""),
+        der_ext(b"\x55\x1d\x00", false, b""),
+        der_ext(b"\x55\x1e\x13", false, b""),
+    ]
+    for i in 0u64 .. 256 {
+        let oid: Bytes = [0x2a, 0x03, int.truncate(i / 128), int.truncate(i % 128)]
+        list.push(mut extensions, der_ext(oid, false, b""))
+    }
+    let count = list.len(extensions)
+    let samples: List[u64] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, count - 1, count]
+    for i in samples {
+        let mut batch = clone(extensions)
+        if i < count {
+            list.push(mut batch, clone(extensions[i]))
+        }
+        let cert = build_custom_cert(
+            b"\xa0\x03\x02\x01\x02",
+            b"\x02\x01\x05",
+            der_alg(public),
+            name,
+            default_validity(),
+            name,
+            public,
+            wrap_exts(batch),
+            der_alg(public),
+            key,
+            public,
+            r,
+        )
+        if i < count {
+            assert_parse_malformed(cert, "duplicate extension \(i)")
+        } else {
+            let parsed = result.unwrap(pki.parse_certificate(cert))
+            let expected: List[
+                pki.Extension,
+            ] = [
+                Constraints(EndEntity),
+                Usage([DigitalSignature]),
+                ExtendedUsage([ServerAuth]),
+                AltNames([DnsName("extensions.test")]),
+                SubjectKeyId,
+                AuthorityKeyId,
+            ]
+            assert(parsed.extensions == expected)
+            assert(parsed.subject_key_id == Some(b"\x33"))
+            assert(parsed.authority_key_id == Some(b"\x42"))
+        }
+    }
+    Ok(())
+}
+
 fn assert_parse_rejected(der: Bytes, label: String) {
     if result.is_ok(pki.parse_certificate(der)) {
         fail("\(label): accepted invalid DER certificate")

@@ -86,6 +86,27 @@ fn leaf_cert_row(chain: Bytes, not_before: u64, not_after: u64) -> CertRow {
     )
 }
 
+@test
+fn registrable_bucket_parity() -> Result[(), ()] {
+    let cases = [
+        ("a.b.食狮.公司.cn", "食狮.公司.cn", "xn--85x722f.xn--55qx5d.cn"),
+        ("a.b.BÜCHER.DE", "bücher.de", "xn--bcher-kva.de"),
+        ("www.a.b.test.ck", "b.test.ck", "b.test.ck"),
+        ("www.city.kobe.jp", "city.kobe.jp", "city.kobe.jp"),
+        ("食狮.city.kobe.jp", "city.kobe.jp", "city.kobe.jp"),
+        ("a.b.test.k12.ak.us", "test.k12.ak.us", "test.k12.ak.us"),
+    ]
+    for (host, domain, ascii) in cases {
+        assert(registered(host) == Some(clone(domain)))
+        assert(registered("\(host).") == Some("\(domain)."))
+        assert(domain_bucket(host) == "domain/\(ascii)")
+        assert(domain_bucket("*.\(host).") == domain_bucket(ascii))
+    }
+    assert(domain_bucket("*.公司.cn.") == "domain/xn--55qx5d.cn")
+    assert(domain_bucket("a.b.example.com..") == "domain/example.com.")
+    Ok(())
+}
+
 /// Class-level leaf DER canonicalization, PEM chain validation, IdentityMaterial, and
 /// PSL/Punycode fuzz/security oracle.
 @test
