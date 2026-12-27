@@ -30,6 +30,29 @@ fn empty_and_ordered_params() -> Result[(), ()] {
         || dns_records.https_matches(record, 2, ".", "alpn=h3,h2") {
         fail("service binding text, priority or target mismatch")
     }
+    let escaped = result
+        .unwrap(dns_records.https_record(
+        65535,
+        "svc.example.org.",
+        [b"h3,v1", b"a\\b", b"a\"b", b"a b", b"\x00\x7f\xff", b"example-protocol-v12"],
+    ))
+    let want_escaped =
+        "alpn=\"h3\\\\,v1,a\\\\\\092b,a\\034b,a\\032b,\\000\\127\\255,example-protocol-v12\""
+    if dns_records.svcparams(escaped) != want_escaped
+        || dns_records.https_text(escaped) != "65535 svc.example.org. \(want_escaped)" {
+        fail("literal escaped ALPN rendering mismatch")
+    }
+    let long_rec = result
+        .unwrap(dns_records.https_record(
+        10,
+        ".",
+        [b"example-protocol-v12", b"example-protocol,v12"],
+    ))
+    let want_long = "alpn=\"example-protocol-v12,example-protocol\\\\,v12\""
+    if dns_records.svcparams(long_rec) != want_long
+        || dns_records.https_text(long_rec) != "10 . \(want_long)" {
+        fail("long ALPN rendering mismatch")
+    }
     for bad in [
         "",
         "alpn=",

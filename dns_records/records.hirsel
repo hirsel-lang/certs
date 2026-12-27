@@ -59,64 +59,91 @@ pub fn https_wire(record: HttpsRecord) -> Bytes {
     take out
 }
 
-fn decimal_escape(b: u8) -> bool {
-    b < 33 || b > 126 || b == b'"' || b == b'\\'
+fn decimal_escape(b: u8) -> bool noalloc {
+    int.wrapping_sub(b, 33u8) > 93u8 || b == b'"' || b == b'\\'
 }
 
-fn push_ascii(mut out: String, run: Bytes) {
-    if let Some(text) = string.view_utf8(run) {
-        string.push(mut out, text)
-    } else {
-        fail("non-ASCII ALPN run")
+fn push_escaped_byte(mut out: Bytes, b: u8) {
+    if b == b',' {
+        list.append(mut out, b"\\\\,")
+        return
     }
+    if b == b'\\' {
+        list.append(mut out, b"\\\\\\092")
+        return
+    }
+    let hi = b / 100u8
+    let rem = b - hi * 100u8
+    let mid = rem / 10u8
+    list.push(mut out, b'\\')
+    list.push(mut out, b'0' + hi)
+    list.push(mut out, b'0' + mid)
+    list.push(mut out, b'0' + (rem - mid * 10u8))
 }
 
-fn push_svcparams(mut out: String, record: HttpsRecord) {
-    string.push(mut out, "alpn=\"")
+fn push_svcparams_bytes(mut out: Bytes, record: HttpsRecord) {
+    list.append(mut out, b"alpn=\"")
     let mut first = true
     for id in record.alpn {
         if !first {
-            string.push(mut out, ",")
+            list.push(mut out, b',')
         }
         first = false
         let mut start = 0u64
         let mut at = 0u64
         for b in id {
-            if b == b',' || decimal_escape(b) {
+            if int.wrapping_sub(b, 33u8) > 93u8 || b == b'"' || b == b',' || b == b'\\' {
                 if start < at {
-                    push_ascii(mut out, list.slice(id, start, at))
+                    list.append(mut out, list.slice(id, start, at))
                 }
-                if b == b',' || b == b'\\' {
-                    string.push(mut out, "\\\\")
-                }
-                if b == b',' {
-                    string.push(mut out, ",")
-                } else {
-                    string.push(mut out, "\\")
-                    string.push_radix(mut out, int.widen(b), 10, 3, '0')
-                }
-                start = at + 1
+                push_escaped_byte(mut out, b)
+                start = at + 1u64
             }
-            at += 1
+            at += 1u64
         }
-        if start < at {
-            push_ascii(mut out, list.slice(id, start, at))
+        if start == 0u64 {
+            list.append(mut out, id)
+        } else if start < at {
+            list.append(mut out, list.slice(id, start, at))
         }
     }
-    string.push(mut out, "\"")
+    list.push(mut out, b'"')
+}
+
+fn render_svcparams(record: HttpsRecord) -> String {
+    let mut out: Bytes = list.with_capacity(6u64 + int.widen(record.alpn_len))
+    push_svcparams_bytes(mut out, record)
+    match string.from_utf8(take out) {
+        Ok(text) => take text,
+        Error(_) => fail("non-ASCII ALPN run"),
+    }
 }
 
 pub fn svcparams(record: HttpsRecord) -> String {
     if record.alpn_len == 0 {
         return ""
     }
-    let mut out = string.with_capacity(6 + int.widen(record.alpn_len))
-    push_svcparams(mut out, record)
-    take out
+    render_svcparams(record)
 }
 
 pub fn https_priority(record: HttpsRecord) -> u16 {
     record.priority
+}
+
+fn push_target_bytes(mut out: Bytes, wire: Bytes) {
+    let n = list.len(wire)
+    if n <= 1u64 {
+        list.push(mut out, b'.')
+        return
+    }
+    let start = list.len(out)
+    list.append(mut out, list.slice(wire, 1u64, n))
+    let mut at: u64 = int.widen(wire[0])
+    while at < n - 1u64 {
+        let next_len: u64 = int.widen(wire[at + 1u64])
+        let _ = list.set(mut out, start + at, b'.')
+        at += 1u64 + next_len
+    }
 }
 
 pub fn push_https_target(mut out: String, record: HttpsRecord) {
@@ -127,17 +154,21 @@ pub fn push_https_target(mut out: String, record: HttpsRecord) {
 }
 
 pub fn https_text(record: HttpsRecord) -> String {
-    let mut out = string.with_capacity(
+    let mut head = string.with_capacity(
         13 + list.len(record.target.wire) + int.widen(record.alpn_len),
     )
-    string.push(mut out, "\(record.priority)")
-    string.push(mut out, " ")
-    push_https_target(mut out, record)
+    string.push_radix(mut head, int.widen(record.priority), 10u32, 0u64, '0')
+    let mut out = string.into_bytes(take head)
+    list.push(mut out, b' ')
+    push_target_bytes(mut out, record.target.wire)
     if record.alpn_len != 0 {
-        string.push(mut out, " ")
-        push_svcparams(mut out, record)
+        list.push(mut out, b' ')
+        push_svcparams_bytes(mut out, record)
     }
-    take out
+    match string.from_utf8(take out) {
+        Ok(text) => take text,
+        Error(_) => fail("non-ASCII ALPN run"),
+    }
 }
 
 fn https_params_match(record: HttpsRecord, value: String) -> bool {
