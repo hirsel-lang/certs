@@ -97,6 +97,11 @@ jobs:
         hirsel.ai/pki@1/vector_laws/certificates_read_as_python_cryptography_reads_them
         hirsel.ai/pki@1/vector_laws/paths_match_their_published_verdicts
         hirsel.ai/pki@1/vector_laws/signatures_match_wycheproof
+        hirsel.ai/certs@2/certs/registrable_bucket_parity
+        hirsel.ai/dns_records@1/laws/alpn_length_limits
+        hirsel.ai/dns_records@1/laws/alpn_octets_match_only_their_exact_presentation
+        hirsel.ai/dns_records@1/laws/empty_and_ordered_params
+        hirsel.ai/pki@1/fuzz_laws/extension_identity_and_order
       floors: '{"acme":10,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":23,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":19}'
       corpus: |-
         acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
