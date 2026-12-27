@@ -195,16 +195,18 @@ fn advertise_run(
     let applied = runner.steps.step(mut ctx, clone(change), code.describe(change_https))
     let done: bool = match take applied {
         Ok(done) => done,
-        Error(
-            InDoubt(doubt),
-        ) => runner.steps.resend(
-            mut ctx,
-            doubt,
-            FOREVER_MS,
-            clone(change),
-            code.describe(change_https),
-        )?,
-        Error(take other) => return Error(take other),
+        Error(take stopped) => match view stopped {
+            InDoubt(
+                doubt,
+            ) => runner.steps.resend(
+                mut ctx,
+                doubt,
+                FOREVER_MS,
+                clone(change),
+                code.describe(change_https),
+            )?,
+            Callback(..) | StaleAttempt | Cancelled | Cap => return Error(take stopped),
+        },
     }
     runner.steps.transaction(
         mut ctx,

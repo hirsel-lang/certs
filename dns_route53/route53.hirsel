@@ -442,7 +442,7 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
     }
     let wait = match view c.phase {
         Sync(_, ms) => ms,
-        _ => 0u64,
+        Read | Write(..) | Accepted(..) | Finished(..) | Broken(..) => 0u64,
     }
     match take made {
         Ok(take fetch) => Send(take fetch, wait),
@@ -612,7 +612,7 @@ fn change(c: Call, s: Set) -> Phase {
         Present if found => Finished(true),
         Clear if !found => Finished(false),
         Clear if list.len(rest) == 0u64 => Write(Delete, clone(s.values), ttl, list.new()),
-        _ => {
+        Present | Clear => {
             if c.op == Present {
                 list.push(mut rest, value_text(c.record))
             }
@@ -662,7 +662,7 @@ pub fn step(take c: Call, status: u16, take body: Bytes) -> Call {
                                 Some(bare) => Accepted(string.from(bare)),
                                 None => Broken(Unreadable),
                             },
-                            _ => if out.op == Present || guarded(out.record) {
+                            Txt(..) | Https(..) => if out.op == Present || guarded(out.record) {
                                 Sync(take id, 0u64)
                             } else {
                                 Finished(false)

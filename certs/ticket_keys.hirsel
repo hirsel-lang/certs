@@ -129,7 +129,7 @@ fn prune_ticket_rows(mut rows: List[TicketRow], now: u64) -> (bool, Option[u64])
         } else {
             latest_issued = match latest_issued {
                 Some(prev) if prev >= issued => Some(prev),
-                _ => Some(issued),
+                None | Some(..) => Some(issued),
             }
         }
     }
@@ -339,7 +339,7 @@ fn next_ticket_due(rows: List[TicketRow], now: u64) -> u64 noalloc {
         if alive(row.issued_at, now, TICKET_ISSUE_MS) {
             encrypt = match encrypt {
                 Some(prev) if prev >= row.issued_at => Some(prev),
-                _ => Some(row.issued_at),
+                None | Some(..) => Some(row.issued_at),
             }
         }
     }
@@ -419,14 +419,16 @@ fn ticket_rotation_run(
         code.describe(plan_ticket_rotation),
     ) {
         Ok(take planned) => take planned,
-        Error(
-            Callback(_),
-        ) => return runner.steps.transaction(
-            mut ctx,
-            TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
-            code.describe(defer_ticket_rotation),
-        ),
-        Error(take other) => return Error(take other),
+        Error(take stopped) => match view stopped {
+            Callback(
+                _,
+            ) => return runner.steps.transaction(
+                mut ctx,
+                TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
+                code.describe(defer_ticket_rotation),
+            ),
+            InDoubt(..) | StaleAttempt | Cancelled | Cap => return Error(take stopped),
+        },
     }
     let TicketMint(gen) = take plan else {
         return Ok(())
@@ -435,24 +437,32 @@ fn ticket_rotation_run(
     let wrapped: WrappedTicket = match take minted {
         Ok(take made) => take made,
         // Minting reaches nothing outside this host: a doubtful draw is drawn again.
-        Error(
-            InDoubt(doubt),
-        ) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, gen, code.describe(mint_ticket_step))?,
-        Error(
-            Callback(Key),
-        ) => return runner.steps.transaction(
-            mut ctx,
-            TicketDefer(seq: seq, wait_ms: TICKET_ISSUE_MS),
-            code.describe(defer_ticket_rotation),
-        ),
-        Error(
-            Callback(_),
-        ) => return runner.steps.transaction(
-            mut ctx,
-            TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
-            code.describe(defer_ticket_rotation),
-        ),
-        Error(take other) => return Error(take other),
+        Error(take stopped) => match view stopped {
+            InDoubt(
+                doubt,
+            ) => runner.steps.resend(
+                mut ctx,
+                doubt,
+                FOREVER_MS,
+                gen,
+                code.describe(mint_ticket_step),
+            )?,
+            Callback(
+                Key,
+            ) => return runner.steps.transaction(
+                mut ctx,
+                TicketDefer(seq: seq, wait_ms: TICKET_ISSUE_MS),
+                code.describe(defer_ticket_rotation),
+            ),
+            Callback(
+                certs.Store | certs.Trigger | Kek | certs.Csr,
+            ) => return runner.steps.transaction(
+                mut ctx,
+                TicketDefer(seq: seq, wait_ms: order.max(retry_ms, TICKET_RETRY_MS)),
+                code.describe(defer_ticket_rotation),
+            ),
+            StaleAttempt | Cancelled | Cap => return Error(take stopped),
+        },
     }
     runner.steps.transaction(
         mut ctx,

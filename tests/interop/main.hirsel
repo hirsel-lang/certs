@@ -430,7 +430,7 @@ fn leaf_of(chain: Bytes) -> Option[Bytes] {
             let std.pem.Block(label: _, der: take der) = take block
             Some(take der)
         },
-        _ => None,
+        Ok(None | Some(..)) | Error(..) => None,
     }
 }
 

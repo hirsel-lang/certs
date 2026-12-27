@@ -181,7 +181,38 @@ fn alike(take got: Outcome, take want: Outcome) -> bool {
     match (take got, take want) {
         (Done(a), Done(b)) => a == b,
         (Failed(Declined(s, c)), Failed(Declined(t, d))) => s == t && c == d,
-        _ => false,
+        (
+            Done(..)
+                | Failed(
+                    certs.Declined(..)
+                        | certs.Garbled
+                        | certs.Crowded
+                        | certs.Unsigned
+                        | certs.Unanswered
+                        | certs.Unreached
+                        | certs.Overdue
+                        | certs.Ungranted
+                        | certs.OutsideZone
+                        | certs.UnsupportedSet
+                        | certs.InvalidHttps
+                        | certs.UnknownChange,
+                ),
+            Done(..)
+                | Failed(
+                    certs.Declined(..)
+                        | certs.Garbled
+                        | certs.Crowded
+                        | certs.Unsigned
+                        | certs.Unanswered
+                        | certs.Unreached
+                        | certs.Overdue
+                        | certs.Ungranted
+                        | certs.OutsideZone
+                        | certs.UnsupportedSet
+                        | certs.InvalidHttps
+                        | certs.UnknownChange,
+                )
+        ) => false,
     }
 }
 

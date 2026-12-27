@@ -435,7 +435,7 @@ fn holds(r: ListedRecord, c: Call) -> bool {
                 data.target,
                 data.params,
             ),
-            _ => dns_records.https_text_matches(record, r.content),
+            None | Some(..) => dns_records.https_text_matches(record, r.content),
         },
         Txt(value) => {
             if r.content == value {

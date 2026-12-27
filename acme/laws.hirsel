@@ -797,14 +797,24 @@ fn stops_when_the_order_goes_invalid() -> Result[(), ()] {
                 fail("the validation failure lost the CA's problem")
             }
         },
-        _ => fail("a failed validation did not stop the order"),
+        Chain(..)
+            | Stopped(
+                acme.Rejected(..)
+                    | acme.Validation(None | Some(..))
+                    | acme.OrderInvalid(..)
+                    | acme.Unoffered
+                    | acme.ProfileUnavailable(..),
+            ) => fail("a failed validation did not stop the order"),
     }
     if c.finalizes != 0 || acme.at(o) != Dead {
         fail("an order with a failed validation went on")
     }
     match acme.request(o, account_key(), provide.random(2)) {
         Error(Finished) => {},
-        _ => fail("a dead order still has a request"),
+        Ok(..)
+            | Error(
+                acme.Malformed(..) | acme.Jws(..) | acme.BadKey | acme.Finished,
+            ) => fail("a dead order still has a request"),
     }
     let mut refusing = ca()
     refusing.reject_csr = true
@@ -816,7 +826,14 @@ fn stops_when_the_order_goes_invalid() -> Result[(), ()] {
                 fail("the invalid order lost the CA's problem")
             }
         },
-        _ => fail("an invalid order did not stop"),
+        Chain(..)
+            | Stopped(
+                acme.Rejected(..)
+                    | acme.Validation(..)
+                    | acme.OrderInvalid(None | Some(..))
+                    | acme.Unoffered
+                    | acme.ProfileUnavailable(..),
+            ) => fail("an invalid order did not stop"),
     }
     if refusing.finalizes != 1 || acme.at(dead) != Dead {
         fail("an invalid order was finalized again")
@@ -929,7 +946,14 @@ fn renews_with_replaces() -> Result[(), ()] {
                 fail("the refusal of replaces was not reported at the new order")
             }
         },
-        _ => fail("a refused replaces did not stop the order"),
+        Chain(..)
+            | Stopped(
+                acme.Rejected(..)
+                    | acme.Validation(..)
+                    | acme.OrderInvalid(..)
+                    | acme.Unoffered
+                    | acme.ProfileUnavailable(..),
+            ) => fail("a refused replaces did not stop the order"),
     }
     let (
         again,
@@ -1250,7 +1274,15 @@ fn rfc8555_finalize_recovery_traces() -> Result[(), ()] {
                 Issued(chain, _) => assert(!reject && chain == ca_chain()),
                 Failed(OrderInvalid(Some(p))) => assert(reject && p.kind == "badCSR"),
                 Send(..) => (),
-                _ => fail("unexpected order outcome"),
+                acme.Send(..)
+                    | acme.Issued(..)
+                    | acme.Failed(
+                        acme.Rejected(..)
+                            | acme.Validation(..)
+                            | acme.OrderInvalid(None | Some(..))
+                            | acme.Unoffered
+                            | acme.ProfileUnavailable(..),
+                    ) => fail("unexpected order outcome"),
             }
         }
         clean(c)
@@ -1852,7 +1884,10 @@ fn ari_der_and_subject_security_fuzz_oracle() -> Result[(), ()] {
     }
     match acme.dns_names([], Dns01, None) {
         Error(EmptySubject) => (),
-        _ => fail("empty dns_names did not return EmptySubject"),
+        Ok(..)
+            | Error(
+                acme.EmptySubject | acme.InvalidDnsName | acme.IpChallengeRequired,
+            ) => fail("empty dns_names did not return EmptySubject"),
     }
     let bad_hosts: List[
         String,
@@ -1894,7 +1929,10 @@ fn ari_der_and_subject_security_fuzz_oracle() -> Result[(), ()] {
         assert(result.is_ok(acme.parse_subject(ip_str, TlsAlpn01)))
         match acme.parse_subject(ip_str, Dns01) {
             Error(IpChallengeRequired) => (),
-            _ => fail("IP parse_subject with Dns01 did not return IpChallengeRequired"),
+            Ok(..)
+                | Error(
+                    acme.EmptySubject | acme.InvalidDnsName | acme.IpChallengeRequired,
+                ) => fail("IP parse_subject with Dns01 did not return IpChallengeRequired"),
         }
     }
     // 300 PRNG adversarial hostname strings checked against strict structural oracle.
@@ -1988,7 +2026,22 @@ fn ari_der_and_subject_security_fuzz_oracle() -> Result[(), ()] {
             body: clone(body),
         )) {
             Error(Malformed(RenewalInfo)) => (),
-            _ => fail("renewal_window accepted invalid reply (status \(status))"),
+            Ok(..)
+                | Error(
+                    acme.Malformed(
+                        acme.Body
+                            | acme.Directory
+                            | acme.Nonce
+                            | acme.Location
+                            | acme.OrderObject
+                            | acme.Authorization
+                            | acme.ChallengeObject
+                            | acme.RenewalInfo,
+                    )
+                        | acme.Jws(..)
+                        | acme.BadKey
+                        | acme.Finished,
+                ) => fail("renewal_window accepted invalid reply (status \(status))"),
         }
     }
     let json_chars: Bytes = b"{}[]\":,0123456789TZ-startend \n\x00\xff"

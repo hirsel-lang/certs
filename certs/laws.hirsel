@@ -861,7 +861,8 @@ fn start_place(
         match channel.receive(phases) {
             Ok(Ready) => break,
             Ok(Starting(_)) => (),
-            _ => {
+            Ok(runner.Starting(..) | runner.Ready | runner.Draining | runner.Paused)
+                | Error(..) => {
                 match task.join(take running) {
                     Ok(Error(take problem)) => fail(runner.start_text(problem)),
                     Ok(Ok(_)) => fail("certs law: place ended before ready"),
@@ -879,7 +880,11 @@ fn stop_place(take running: Running) -> () waits {
     match task.join(take handle) {
         Ok(Ok(Stopped(_))) => (),
         Ok(Ok(Forced(_))) => (),
-        _ => fail("certs law: place did not stop"),
+        Ok(
+            Ok(runner.Stopped(..) | runner.Unstarted | runner.Forced(..) | runner.Deposed(..))
+                | Error(..),
+        )
+            | Error(..) => fail("certs law: place did not stop"),
     }
 }
 
@@ -906,7 +911,14 @@ fn commit[R, E](
             result.unwrap(store.durable(mut db, ticket))
             take value
         },
-        _ => fail("certs law: expected a commit"),
+        Ok(
+            store.Committed(..)
+                | store.Aborted(..)
+                | store.Failed(..)
+                | store.Refused(..)
+                | store.Stopped(..),
+        )
+            | Error(..) => fail("certs law: expected a commit"),
     }
 }
 
@@ -1842,8 +1854,9 @@ fn moved(
     match task.join(take handle) {
         Ok(Ok(_)) => (),
         // The commit that learns of the new claim ends the Place.
-        Ok(Error(Open(Store(Fenced(_))))) => (),
-        Ok(Error(take problem)) => fail(runner.start_text(problem)),
+        Ok(Error(take problem)) => if let Open(Store(Fenced(_))) = view problem {} else {
+            fail(runner.start_text(problem))
+        },
         Error(_) => fail("certs law: the deposed host's task failed"),
     }
     if let Some(what) = view model.violation {
@@ -2400,7 +2413,7 @@ fn renewal_survives_restart(
                         result.unwrap(channel.send(x.reply, Replied(take reply)))
                     },
                     Error(Closed) => break,
-                    Error(_) => {
+                    Error(Empty) => {
                         let next = std.clock.deadline_after_ms(host.mono_ns(c), 5u64)
                         clock.advance_to(mut hand, next)
                     },
@@ -3079,7 +3092,54 @@ fn edge_feed_grant(
                 Ended(1u32, Refused(NotAllowed)) => break,
                 Batch(_, _, _, groups, ..) if list.len(groups) == 0u64 => (),
                 Credit(..) => (),
-                _ => fail("CERT-5: loopback edge subscription lacked the ingress refusal"),
+                runner.Hello(..)
+                    | runner.Call(..)
+                    | runner.Subscribe(..)
+                    | runner.Unsubscribe(..)
+                    | runner.Welcome(..)
+                    | runner.Placed(..)
+                    | runner.Batch(..)
+                    | runner.Ended(
+                        _,
+                        runner.Returned(..)
+                            | runner.Failed(..)
+                            | runner.Refused(
+                                runner.NoEntry
+                                    | runner.Malformed(..)
+                                    | runner.Overloaded
+                                    | runner.Deadline
+                                    | runner.Budget(..)
+                                    | runner.NotAllowed
+                                    | runner.RequestMismatch
+                                    | runner.HistoryUnavailable
+                                    | runner.StreamFuture(..)
+                                    | runner.Behind(..)
+                                    | runner.RoomMembershipQuota(..),
+                            )
+                            | runner.Abandoned
+                            | runner.InDoubt,
+                    )
+                    | runner.Reset(..)
+                    | runner.Set(..)
+                    | Send(..)
+                    | runner.Live(..)
+                    | runner.Window(..)
+                    | runner.Credit(..)
+                    | runner.WindowRefused(..)
+                    | runner.SubjectTooLong(..)
+                    | runner.SendCredit(..)
+                    | runner.Ping(..)
+                    | runner.Pong(..)
+                    | runner.Latest(..)
+                    | runner.LatestPosition(..)
+                    | runner.RefusedOpen(..)
+                    | runner.QueueResume(..)
+                    | runner.QueueReady(..)
+                    | runner.CallPiece(..)
+                    | runner.Revoked(..)
+                    | runner.Piece(
+                        ..,
+                    ) => fail("CERT-5: loopback edge subscription lacked the ingress refusal"),
             }
         }
     }
@@ -3154,7 +3214,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 }
                 let st = match certs.status_of(tx, call_env.0, "*.deep.apps.example.org", 0u64) {
                     Ok(Some(take v)) => take v,
-                    _ => return Error(Store),
+                    Ok(None | Some(..)) | Error(..) => return Error(Store),
                 }
                 Ok((take z, clone(st.declaration)))
             },
@@ -3162,7 +3222,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
         let (empty_zone, empty_decl) = commit(mut db, take sync_empty)
         let missing_ok = match empty_decl {
             Some(NoDnsProvider(n0)) => n0 == "*.deep.apps.example.org",
-            _ => false,
+            None => false,
         }
         if empty_zone != None || !missing_ok {
             fail("certs law: unconfigured DNS host must report NoDnsProvider")
@@ -3196,7 +3256,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 }
                 let st = match certs.status_of(tx, call_env.0, "*.deep.apps.example.org", 0u64) {
                     Ok(Some(take v)) => take v,
-                    _ => return Error(Store),
+                    Ok(None | Some(..)) | Error(..) => return Error(Store),
                 }
                 Ok((take z1, take z2, clone(st.declaration)))
             },

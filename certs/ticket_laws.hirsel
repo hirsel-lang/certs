@@ -389,7 +389,7 @@ fn tick_sim_clock(take job: TicketClockTick) -> (ClockHand, u64) waits {
         match channel.receive_until(stop, At(real, next)) {
             Ok(()) => return (take hand, mono),
             Error(Closed) => return (take hand, mono),
-            Error(_) => {
+            Error(Empty) => {
                 mono = int.saturating_add(mono, 10000000u64)
                 clock.advance_to(mut hand, mono)
             },
@@ -513,7 +513,8 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
             match channel.receive(phases) {
                 Ok(Ready) => break,
                 Ok(Starting(_)) => (),
-                _ => fail("certs Place did not become ready"),
+                Ok(runner.Starting(..) | runner.Ready | runner.Draining | runner.Paused)
+                    | Error(..) => fail("certs Place did not become ready"),
             }
         }
         let _ = result.unwrap(task.join(take running))

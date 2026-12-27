@@ -548,7 +548,7 @@ pub fn write_edge_names(
             let subject = match acme.parse_subject(wanted.name, method) {
                 Ok(take subject) => take subject,
                 Error(IpChallengeRequired) => return Error(ChallengeForIp(clone(wanted.name))),
-                Error(_) => return Error(StoreRefused),
+                Error(acme.EmptySubject | acme.InvalidDnsName) => return Error(StoreRefused),
             }
             let row = NameRow(
                 subject: take subject,
@@ -930,7 +930,7 @@ fn newest(p: Seed) -> Option[u32] {
     for held in p.keks {
         found = match found {
             Some(gen) if gen >= held.gen => Some(gen),
-            _ => Some(held.gen),
+            None | Some(..) => Some(held.gen),
         }
     }
     found
@@ -1144,7 +1144,7 @@ type TxtDone: codec + send = Settled | Unsettled | Broke(DnsError)
 fn settled(d: TxtDone) -> bool {
     match d {
         Settled => true,
-        _ => false,
+        Unsettled | Broke(..) => false,
     }
 }
 
@@ -1220,17 +1220,19 @@ fn txt_step(
         let attempted = runner.steps.keyed(mut ctx, (clone(txt) : Txt), code.describe(txt_send))
         let done: TxtDone = match take attempted {
             Ok(take d) => take d,
-            Error(
-                InDoubt(doubt),
-            ) => runner.steps.resolve_keyed(
-                mut ctx,
-                doubt,
-                clone(txt),
-                code.describe(txt_send),
-                code.describe(txt_find),
-            )?,
-            Error(Callback(_)) => Broke(Unanswered),
-            Error(take other) => return Error(take other),
+            Error(take stopped) => match view stopped {
+                InDoubt(
+                    doubt,
+                ) => runner.steps.resolve_keyed(
+                    mut ctx,
+                    doubt,
+                    clone(txt),
+                    code.describe(txt_send),
+                    code.describe(txt_find),
+                )?,
+                Callback(_) => Broke(Unanswered),
+                StaleAttempt | Cancelled | Cap => return Error(take stopped),
+            },
         }
         if let Unsettled = view done {
             continue
@@ -1253,7 +1255,7 @@ fn to_present(o: acme.Order, presented: Option[String]) -> Option[(String, Strin
         } else {
             Some((clone(name), clone(value)))
         },
-        _ => None,
+        acme.HttpToken(..) | acme.AlpnDigest(..) => None,
     }
 }
 
@@ -1279,7 +1281,7 @@ fn to_clear(before: acme.Order, stepped: Stepped) -> Option[(String, String)] {
                 }
             }
         },
-        _ => (),
+        Chain(..) | Refused(..) => (),
     }
     Some((clone(name), clone(value)))
 }
@@ -1923,17 +1925,19 @@ fn schedule_renewal(
             )
             match take read {
                 Ok(take found) => take found,
-                Error(
-                    InDoubt(doubt),
-                ) => runner.steps.resolve_keyed(
-                    mut ctx,
-                    doubt,
-                    clone(wanted),
-                    code.describe(read_window),
-                    code.describe(read_window),
-                )?,
-                Error(Callback(_)) => Unavailable(None),
-                Error(take other) => return Error(take other),
+                Error(take stopped) => match view stopped {
+                    InDoubt(
+                        doubt,
+                    ) => runner.steps.resolve_keyed(
+                        mut ctx,
+                        doubt,
+                        clone(wanted),
+                        code.describe(read_window),
+                        code.describe(read_window),
+                    )?,
+                    Callback(_) => Unavailable(None),
+                    StaleAttempt | Cancelled | Cap => return Error(take stopped),
+                },
             }
         },
         None => Unavailable(None),
@@ -2040,40 +2044,50 @@ fn process(
     ) {
         Ok(Some(take ask)) => take ask,
         Ok(None) => return Ok(Gone),
-        Error(
-            Callback(fault),
-        ) => return runner.steps.transaction(
-            mut ctx,
-            GiveUp(
-                name: clone(run.name),
-                seq: run.seq,
-                config: clone(run.config),
-                cause: fault_name(fault),
+        Error(take stopped) => match view stopped {
+            Callback(
+                fault,
+            ) => return runner.steps.transaction(
+                mut ctx,
+                GiveUp(
+                    name: clone(run.name),
+                    seq: run.seq,
+                    config: clone(run.config),
+                    cause: fault_name(fault),
+                ),
+                code.describe(give_up),
             ),
-            code.describe(give_up),
-        ),
-        Error(take other) => return Error(take other),
+            InDoubt(..) | StaleAttempt | Cancelled | Cap => return Error(take stopped),
+        },
     }
     let drawn = runner.steps.step(mut ctx, (clone(minting) : MintAsk), code.describe(mint))
     let minted: Minted = match take drawn {
         Ok(take made) => take made,
         // Minting reaches nothing outside this host: a doubtful draw is drawn again.
-        Error(
-            InDoubt(doubt),
-        ) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, take minting, code.describe(mint))?,
-        Error(
-            Callback(fault),
-        ) => return runner.steps.transaction(
-            mut ctx,
-            GiveUp(
-                name: clone(run.name),
-                seq: run.seq,
-                config: clone(run.config),
-                cause: fault_name(fault),
+        Error(take stopped) => match view stopped {
+            InDoubt(
+                doubt,
+            ) => runner.steps.resend(
+                mut ctx,
+                doubt,
+                FOREVER_MS,
+                take minting,
+                code.describe(mint),
+            )?,
+            Callback(
+                fault,
+            ) => return runner.steps.transaction(
+                mut ctx,
+                GiveUp(
+                    name: clone(run.name),
+                    seq: run.seq,
+                    config: clone(run.config),
+                    cause: fault_name(fault),
+                ),
+                code.describe(give_up),
             ),
-            code.describe(give_up),
-        ),
-        Error(take other) => return Error(take other),
+            StaleAttempt | Cancelled | Cap => return Error(take stopped),
+        },
     }
     let plan: Plan = runner.steps.transaction(
         mut ctx,
@@ -2140,28 +2154,30 @@ fn process(
         let attempted = runner.steps.keyed(mut ctx, (clone(out) : Outbound), code.describe(send))
         let stepped: Stepped = match take attempted {
             Ok(take answered) => take answered,
-            Error(
-                InDoubt(doubt),
-            ) => runner.steps.resolve_keyed(
-                mut ctx,
-                doubt,
-                take out,
-                code.describe(send),
-                code.describe(find),
-            )?,
-            Error(
-                Callback(fault),
-            ) => return runner.steps.transaction(
-                mut ctx,
-                GiveUp(
-                    name: clone(run.name),
-                    seq: run.seq,
-                    config: clone(run.config),
-                    cause: fault_name(fault),
+            Error(take stopped) => match view stopped {
+                InDoubt(
+                    doubt,
+                ) => runner.steps.resolve_keyed(
+                    mut ctx,
+                    doubt,
+                    take out,
+                    code.describe(send),
+                    code.describe(find),
+                )?,
+                Callback(
+                    fault,
+                ) => return runner.steps.transaction(
+                    mut ctx,
+                    GiveUp(
+                        name: clone(run.name),
+                        seq: run.seq,
+                        config: clone(run.config),
+                        cause: fault_name(fault),
+                    ),
+                    code.describe(give_up),
                 ),
-                code.describe(give_up),
-            ),
-            Error(take other) => return Error(take other),
+                StaleAttempt | Cancelled | Cap => return Error(take stopped),
+            },
         }
         let verdict: Verdict = runner.steps.transaction(
             mut ctx,
@@ -2205,7 +2221,7 @@ fn renew(g: Grants, caller: runner.Caller, take arg: Renew) -> Result[Outcome, C
         Ok(take outcome) => Ok(take outcome),
         Error(StaleAttempt) => Ok(Stale),
         Error(InDoubt(_)) => Ok(Doubtful),
-        Error(_) => Ok(Stopped),
+        Error(runner.steps.Callback(..) | runner.steps.Cancelled | runner.steps.Cap) => Ok(Stopped),
     }
 }
 

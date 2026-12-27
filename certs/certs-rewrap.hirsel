@@ -282,7 +282,7 @@ fn swap(mut tx: store.Tx, h: Tables, a: Swap) -> Result[(), Fault] {
                 }
             }
         },
-        _ => {
+        certs.OrderKey | certs.OrderSigner => {
             if let Some(take saved) = stored(store.fetch(tx, h.orders, was.key))? {
                 let mut row = take saved
                 let held: Option[Live] = clone(row.live)
@@ -346,10 +346,12 @@ fn turn(
     let held: bool = match take checked {
         Ok(found) => found,
         // The check reaches nothing outside this host.
-        Error(
-            InDoubt(doubt),
-        ) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, run.gen, code.describe(holds))?,
-        Error(take other) => return Error(take other),
+        Error(take stopped) => match view stopped {
+            InDoubt(
+                doubt,
+            ) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, run.gen, code.describe(holds))?,
+            Callback(..) | StaleAttempt | Cancelled | Cap => return Error(take stopped),
+        },
     }
     let ended: Option[
         Rewrapped,
@@ -386,17 +388,25 @@ fn turn(
         let blob: Bytes = match take made {
             Ok(take wrapped) => take wrapped,
             // Resealing reaches nothing outside this host: a doubtful one is done again.
-            Error(
-                InDoubt(doubt),
-            ) => runner.steps.resend(mut ctx, doubt, FOREVER_MS, take ask, code.describe(reseal))?,
-            Error(
-                Callback(_),
-            ) => return runner.steps.transaction(
-                mut ctx,
-                Rewrap(gen: run.gen, seq: run.seq),
-                code.describe(refuse),
-            ),
-            Error(take other) => return Error(take other),
+            Error(take stopped) => match view stopped {
+                InDoubt(
+                    doubt,
+                ) => runner.steps.resend(
+                    mut ctx,
+                    doubt,
+                    FOREVER_MS,
+                    take ask,
+                    code.describe(reseal),
+                )?,
+                Callback(
+                    _,
+                ) => return runner.steps.transaction(
+                    mut ctx,
+                    Rewrap(gen: run.gen, seq: run.seq),
+                    code.describe(refuse),
+                ),
+                StaleAttempt | Cancelled | Cap => return Error(take stopped),
+            },
         }
         let _: () = runner.steps.transaction(
             mut ctx,
@@ -415,6 +425,6 @@ fn rewrap(g: Grants, caller: runner.Caller, take arg: Rewrap) -> Result[Rewrappe
         Ok(take ended) => Ok(take ended),
         Error(StaleAttempt) => Ok(Outdated),
         Error(InDoubt(_)) => Ok(Unsettled),
-        Error(_) => Ok(Ended),
+        Error(runner.steps.Callback(..) | runner.steps.Cancelled | runner.steps.Cap) => Ok(Ended),
     }
 }

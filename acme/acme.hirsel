@@ -335,7 +335,14 @@ pub fn pending_proof(o: Order) -> Option[View[Proof]] in o {
             None => None,
         },
         CheckChallenge(proof: proof, ..) => Some(proof),
-        _ => None,
+        GetDirectory
+            | EnsureAccount(..)
+            | CreateOrder(..)
+            | Finalize(..)
+            | PollOrder(..)
+            | Download(..)
+            | Issued
+            | Dead => None,
     }
 }
 
@@ -350,7 +357,7 @@ fn phase_step(phase: Phase) -> NextStep {
         CreateOrder(..) => NewOrder,
         Authorize(authz: authz, ..) => match view authz.pending {
             Some(Pending(..)) => MarkReady,
-            _ => ReadAuthorization,
+            None | Some(Pending(..) | Marked(..)) => ReadAuthorization,
         },
         CheckChallenge(..) => ReadChallenge,
         Finalize(..) => Finalize,
@@ -363,14 +370,22 @@ fn phase_step(phase: Phase) -> NextStep {
 
 /// The request the order sends next.
 pub fn at(o: Order) -> NextStep {
-    match phase_step(o.phase) {
-        GetDirectory => GetDirectory,
-        Issued => Issued,
-        Dead => Dead,
-        other => if o.nonce == None {
+    let next = phase_step(o.phase)
+    match next {
+        GetDirectory | Issued | Dead => next,
+        GetNonce
+            | NewAccount
+            | FindAccount
+            | NewOrder
+            | ReadAuthorization
+            | MarkReady
+            | ReadChallenge
+            | Finalize
+            | ReadOrder
+            | Download => if o.nonce == None {
             GetNonce
         } else {
-            other
+            next
         },
     }
 }
@@ -397,20 +412,23 @@ pub fn doubt(take o: Order) -> Order {
         EnsureAccount(endpoints: take e, ..) => EnsureAccount(endpoints: take e, lookup_only: true),
         Authorize(endpoints: take e, order_url: take order_url, authz: take authz) => {
             let AuthzState(remaining: take remaining, pending: take pending) = take authz
-            match take pending {
+            match view pending {
                 Some(
-                    Pending(url: take url, proof: take proof),
+                    Pending(url: url, proof: proof),
                 ) => CheckChallenge(
                     endpoints: take e,
                     order_url: take order_url,
                     remaining: take remaining,
-                    url: take url,
-                    proof: take proof,
+                    url: clone(url),
+                    proof: clone(proof),
                 ),
-                other => Authorize(
+                None
+                    | Some(
+                        Marked(..),
+                    ) => Authorize(
                     endpoints: take e,
                     order_url: take order_url,
-                    authz: AuthzState(remaining: take remaining, pending: take other),
+                    authz: AuthzState(remaining: take remaining, pending: take pending),
                 ),
             }
         },
@@ -419,7 +437,32 @@ pub fn doubt(take o: Order) -> Order {
             order_url: take order_url,
             ..,
         ) => PollOrder(endpoints: take e, order_url: take order_url),
-        other => take other,
+        // `at` names no doubtful write for these.
+        GetDirectory => GetDirectory,
+        CreateOrder(endpoints: take e) => CreateOrder(endpoints: take e),
+        CheckChallenge(
+            endpoints: take e,
+            order_url: take order_url,
+            remaining: take remaining,
+            url: take url,
+            proof: take proof,
+        ) => CheckChallenge(
+            endpoints: take e,
+            order_url: take order_url,
+            remaining: take remaining,
+            url: take url,
+            proof: take proof,
+        ),
+        PollOrder(
+            endpoints: take e,
+            order_url: take order_url,
+        ) => PollOrder(endpoints: take e, order_url: take order_url),
+        Download(
+            endpoints: take e,
+            certificate_url: take url,
+        ) => Download(endpoints: take e, certificate_url: take url),
+        Issued => Issued,
+        Dead => Dead,
     }
     take out
 }
@@ -638,7 +681,7 @@ fn directory_of(phase: Phase) -> Option[View[Endpoints]] in phase {
         Finalize(endpoints: e, ..) => Some(e),
         PollOrder(endpoints: e, ..) => Some(e),
         Download(endpoints: e, ..) => Some(e),
-        _ => None,
+        GetDirectory | Issued | Dead => None,
     }
 }
 
@@ -869,7 +912,7 @@ pub fn endpoints(take reply: Response) -> Result[Endpoints, Error] {
             renewal_info: take renewal_info,
             profiles: take profiles,
         )),
-        _ => Error(Malformed(Directory)),
+        (None | Some(..), None | Some(..), None | Some(..)) => Error(Malformed(Directory)),
     }
 }
 
@@ -1112,7 +1155,7 @@ fn authorization_name(subject: OrderSubject, i: IdentifierSeen, wildcard: bool) 
                 }
             }
         },
-        _ => (),
+        DnsNames(..) | IpAddresses(..) => (),
     }
     None
 }

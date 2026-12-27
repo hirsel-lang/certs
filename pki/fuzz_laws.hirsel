@@ -458,7 +458,11 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
             assert_parse_malformed(prefix, "truncated cert prefix \(cut)")
             match std.x509_key.read(prefix) {
                 Invalid => (),
-                _ => fail("std.x509_key.read accepted truncated cert prefix \(cut)"),
+                std.x509_key.P256(..)
+                    | std.x509_key.P384(..)
+                    | std.x509_key.Ed25519(
+                        ..,
+                    ) => fail("std.x509_key.read accepted truncated cert prefix \(cut)"),
             }
         }
     }
@@ -467,7 +471,10 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
             let prefix = clone(list.slice(sample, 0, cut))
             match pki.parse_request(prefix) {
                 Error(Malformed) => (),
-                _ => fail("truncated CSR prefix \(cut) was not Malformed"),
+                Ok(..)
+                    | Error(
+                        pki.Malformed | pki.Unsupported | pki.BadSignature,
+                    ) => fail("truncated CSR prefix \(cut) was not Malformed"),
             }
         }
     }
@@ -508,7 +515,11 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
         assert_parse_malformed(raw, label)
         match std.x509_key.read(raw) {
             Invalid => (),
-            _ => fail("\(label): std.x509_key.read accepted bad length"),
+            std.x509_key.P256(..)
+                | std.x509_key.P384(..)
+                | std.x509_key.Ed25519(
+                    ..,
+                ) => fail("\(label): std.x509_key.read accepted bad length"),
         }
     }
     // Non-minimal length embedded inside an otherwise-valid signed certificate.
@@ -1014,7 +1025,10 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
         list.append(mut csr_tail, extra)
         match pki.parse_request(csr_tail) {
             Error(Malformed) => (),
-            _ => fail("trailing bytes after CSR accepted"),
+            Ok(..)
+                | Error(
+                    pki.Malformed | pki.Unsupported | pki.BadSignature,
+                ) => fail("trailing bytes after CSR accepted"),
         }
     }
     let bad_pems: List[
@@ -2262,7 +2276,10 @@ fn chain_validation_constraints_validity_and_signature_fuzz_oracle() -> Result[(
     )
     match pki.parse_certificate(leaf_crit_unk) {
         Error(Unsupported) => (),
-        _ => fail("critical unknown extension did not return Unsupported"),
+        Ok(..)
+            | Error(
+                pki.Malformed | pki.Unsupported | pki.BadSignature,
+            ) => fail("critical unknown extension did not return Unsupported"),
     }
     if verify_host(leaf_crit_unk, [clone(valid_ica)], roots, "leaf.example.test") {
         fail("critical unknown extension on leaf accepted by verify_chain")

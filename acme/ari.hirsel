@@ -310,6 +310,6 @@ pub fn renewal_window(take reply: Response) -> Result[Window, Error] {
             Some(start),
             Some(end),
         ) if start <= end => Ok(Window(start_ms: start, end_ms: end, retry_after_ms: retry)),
-        _ => Error(Malformed(RenewalInfo)),
+        (None | Some(..), None | Some(..)) => Error(Malformed(RenewalInfo)),
     }
 }

@@ -162,7 +162,8 @@ fn carry_dns(
         },
         Ok(Unsent) => Error(Unreached),
         Error(Empty) => Error(Overdue),
-        _ => Error(Unanswered),
+        Ok(certs.Replied(..) | certs.Unsent | certs.Doubt)
+            | Error(Empty | Closed) => Error(Unanswered),
     }
 }
 
@@ -192,7 +193,7 @@ fn route53_steps(
                     let due = std.clock.deadline_after_ms(host.mono_ns(p.clock), wait_ms)
                     match until {
                         At(_, stop) if stop < due => return Error(Overdue),
-                        _ => host.sleep_until(p.clock, due),
+                        Never | At(..) => host.sleep_until(p.clock, due),
                     }
                 }
                 if overdue(until) {
@@ -203,7 +204,8 @@ fn route53_steps(
                 c = take stepped
             },
             Failed(e) => return Error(route53_error(e)),
-            take ended => return Ok(take ended),
+            Done(found) => return Ok(Done(found)),
+            Accepted(take id) => return Ok(Accepted(take id)),
         }
     }
 }
@@ -243,12 +245,16 @@ fn drive(
                     dns_records.https_record(1u16, ".", alpn()) ?=> |_| InvalidHttps,
                 ),
                 Text(value) => dns_route53.call(r, route53_op(op), name, value),
-                _ => return Error(OutsideZone),
+                certs.Text(..)
+                    | certs.Address(certs.Route53Zone(..) | certs.CloudflareZone(..), _)
+                    | certs.Https(
+                        certs.Route53Zone(..) | certs.CloudflareZone(..),
+                    ) => return Error(OutsideZone),
             }
             match route53_steps(p, r, take c, until)? {
                 Done(found) => Ok(Settled(found)),
                 Accepted(take id) => Ok(Submitted(op == Publish, Route53Change(take id))),
-                _ => Error(Garbled),
+                dns_route53.Send(..) | dns_route53.Failed(..) => Error(Garbled),
             }
         },
         Cloudflare(f) => {
@@ -267,7 +273,11 @@ fn drive(
                     dns_records.https_record(1u16, ".", alpn()) ?=> |_| InvalidHttps,
                 ),
                 Text(value) => dns_cloudflare.call(f, cloudflare_op(op), name, value),
-                _ => return Error(OutsideZone),
+                certs.Text(..)
+                    | certs.Address(certs.Route53Zone(..) | certs.CloudflareZone(..), _)
+                    | certs.Https(
+                        certs.Route53Zone(..) | certs.CloudflareZone(..),
+                    ) => return Error(OutsideZone),
             }
             loop {
                 match dns_cloudflare.next(f, c) {
@@ -389,8 +399,27 @@ pub fn await_change(
             Ok(Done(true)) => Ok(InSync),
             Error(Overdue) => Ok(Pending),
             Error(take e) => Error(take e),
-            _ => Error(Garbled),
+            Ok(
+                dns_route53.Send(..)
+                    | dns_route53.Done(..)
+                    | dns_route53.Accepted(..)
+                    | dns_route53.Failed(..),
+            )
+                | Error(
+                    certs.Declined(..)
+                        | certs.Garbled
+                        | certs.Crowded
+                        | certs.Unsigned
+                        | certs.Unanswered
+                        | certs.Unreached
+                        | certs.Overdue
+                        | certs.Ungranted
+                        | certs.OutsideZone
+                        | certs.UnsupportedSet
+                        | certs.InvalidHttps
+                        | certs.UnknownChange,
+                ) => Error(Garbled),
         },
-        _ => Error(UnknownChange),
+        (certs.Route53(..) | certs.Cloudflare(..), _) => Error(UnknownChange),
     }
 }
