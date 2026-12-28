@@ -791,7 +791,6 @@ fn settings_with_dns(
         binding: None,
         supplied: list.new(),
         supply_errors: list.new(),
-        supply_errors: list.new(),
         carrier: channel.sender(carrier),
         dns: take grants,
         keks: take keks,
@@ -2907,6 +2906,7 @@ fn identity_row(peer: Ca, r: Random, kek: certs.Kek, serial: u64) -> certs.CertR
     result.unwrap(secret.wrap(kek.key, peer.key, mut wrapped))
     certs.CertRow(
         issuer: Some("https://ca.test/dir"),
+        operator_supplied: false,
         chain: issue(peer, r, serial),
         key_wrap: take wrapped,
         kek_gen: kek.gen,
@@ -3213,8 +3213,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: list.new(),
-                        errors: list.new(),
+                        supplied: Some(list.new()),
+                        errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3233,6 +3233,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
         let (empty_zone, empty_decl) = commit(mut db, take sync_empty)
         let missing_ok = match empty_decl {
             Some(NoDnsProvider(n0)) => n0 == "*.deep.apps.example.org",
+            Some(SupplyRefused(_, _)) => false,
             None => false,
         }
         if empty_zone != None || !missing_ok {
@@ -3256,8 +3257,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: list.new(),
-                        errors: list.new(),
+                        supplied: Some(list.new()),
+                        errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3319,8 +3320,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: list.new(),
-                        errors: list.new(),
+                        supplied: Some(list.new()),
+                        errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3362,8 +3363,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: list.new(),
-                        errors: list.new(),
+                        supplied: Some(list.new()),
+                        errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3461,8 +3462,8 @@ fn reconcile_pair(
     let arg = certs.ApplyHostDns(
         seq: 0u64,
         entries: list.new(),
-        supplied: take pairs,
-        errors: list.new(),
+        supplied: Some(take pairs),
+        errors: Some(list.new()),
     )
     let change = store.run(
         mut db,

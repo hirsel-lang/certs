@@ -892,8 +892,8 @@ pub type SyncHostDns: codec + send {
 }
 
 pub type ApplyHostDns: codec + send {
-    supplied: List[Supplied],
-    errors: List[SupplyError],
+    supplied: Option[List[Supplied]] = None,
+    errors: Option[List[SupplyError]] = None,
     seq: u64,
     entries: List[String]
 }
@@ -974,8 +974,14 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
     if arg.seq != 0u64 && stored(store.fetch(tx, h.armed, HOST_DNS_ARM_KEY))? != Some(arg.seq) {
         return Ok(())
     }
-    let supplied = clone(arg.supplied)
-    let errors = clone(arg.errors)
+    let supplied = match view arg.supplied {
+        Some(pairs) => clone(pairs),
+        None => list.new(),
+    }
+    let errors = match view arg.errors {
+        Some(found) => clone(found),
+        None => list.new(),
+    }
     let mut released: List[String] = list.new()
     let mut blocked: List[String] = list.new()
     {
@@ -1062,8 +1068,8 @@ fn sync_host_dns(
         ApplyHostDns(
             seq: arg.seq,
             entries: take entries,
-            supplied: clone(g.seed.supplied),
-            errors: clone(g.seed.supply_errors),
+            supplied: Some(clone(g.seed.supplied)),
+            errors: Some(clone(g.seed.supply_errors)),
         ),
         host_dns_run,
     )
