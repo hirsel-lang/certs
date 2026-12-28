@@ -254,7 +254,13 @@ type HttpsRun: codec + send {
     retry_ms: u64
 }
 
-fn advertise(g: Grants, caller: runner.Caller, take work: HttpsWork) -> Result[(), Capacity] waits {
+fn advertise(
+    g: Grants,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
+    caller: runner.Caller,
+    take work: HttpsWork,
+) -> Result[(), Capacity] waits {
     let mut granted: List[String] = list.new()
     for entry in g.seed.dns {
         if let Some(zone) = view entry.https_zone {

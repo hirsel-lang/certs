@@ -1057,6 +1057,8 @@ fn host_dns_run(
 
 fn sync_host_dns(
     g: Grants,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
     caller: runner.Caller,
     take arg: SyncHostDns,
 ) -> Result[(), Capacity] waits {
@@ -2606,7 +2608,13 @@ fn process(
     }
 }
 
-fn renew(g: Grants, caller: runner.Caller, take arg: Renew) -> Result[Outcome, Capacity] waits {
+fn renew(
+    g: Grants,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
+    caller: runner.Caller,
+    take arg: Renew,
+) -> Result[Outcome, Capacity] waits {
     if provided(g.seed.supplied, arg.name) || supply_failed(g.seed.supply_errors, arg.name) {
         return Ok(Superseded)
     }

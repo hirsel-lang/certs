@@ -430,7 +430,13 @@ fn turn(
     }
 }
 
-fn rewrap(g: Grants, caller: runner.Caller, take arg: Rewrap) -> Result[Rewrapped, Capacity] waits {
+fn rewrap(
+    g: Grants,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
+    caller: runner.Caller,
+    take arg: Rewrap,
+) -> Result[Rewrapped, Capacity] waits {
     let mut allowed: Map[u64, Seed] = map.new()
     for index in 0u64 .. STEP_CAP {
         map.insert(mut allowed, index, seed_copy(g.seed))

@@ -473,6 +473,8 @@ fn ticket_rotation_run(
 
 fn turn_tickets(
     g: Grants,
+    _reader: store.Reader,
+    _snap: store.Snapshot,
     caller: runner.Caller,
     take arg: TurnTickets,
 ) -> Result[(), Capacity] waits {
