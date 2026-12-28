@@ -10,11 +10,9 @@ fn rng_new(seed: u64) -> Rng {
 }
 
 fn next_u64(mut g: Rng) -> u64 {
-    g.state = int.wrapping_add(g.state, 0x9e3779b97f4a7c15u64)
-    let mut z = g.state
-    z = int.wrapping_mul(z ^ (z >> 30), 0xbf58476d1ce4e5b9u64)
-    z = int.wrapping_mul(z ^ (z >> 27), 0x94d049bb133111ebu64)
-    z ^ (z >> 31)
+    let word = std.rand.derive(g.state, 0)
+    g.state = int.wrapping_add(g.state, 0x9e3779b97f4a7c15)
+    word
 }
 
 fn next_u8(mut g: Rng) -> u8 {
