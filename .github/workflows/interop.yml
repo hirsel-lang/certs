@@ -31,6 +31,7 @@ jobs:
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
           seed: bootstrap-bc88102a
+          sha256: 06ed1dddb9e7277087df3d1a9520a269082dcf9b736a6c70953af0351ce8bd0e
       - name: Issue, renew and read ARI against Pebble
         run: |
           python3 tests/interop/run.py --case all --hirsel "$(command -v hirsel)" \
