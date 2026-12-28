@@ -916,18 +916,23 @@ fn read_endpoints(s: String, mut c: std.json.Cursor) -> Result[EndpointsSeen, st
             mut v: std.json.Cursor,
             mut e: EndpointsSeen,
         ) -> Result[(), std.json.Error] {
-            if key == "newNonce" {
-                e.new_nonce = Some(read_text(input, mut v)?)
-            } else if key == "newAccount" {
-                e.new_account = Some(read_text(input, mut v)?)
-            } else if key == "newOrder" {
-                e.new_order = Some(read_text(input, mut v)?)
-            } else if key == "renewalInfo" {
-                e.renewal_info = Some(read_text(input, mut v)?)
-            } else if key == "meta" {
-                e.profiles = read_meta(input, mut v)?
-            } else {
-                std.json.skip_value(input, mut v)?
+            match key {
+                "newNonce" => {
+                    e.new_nonce = Some(read_text(input, mut v)?)
+                },
+                "newAccount" => {
+                    e.new_account = Some(read_text(input, mut v)?)
+                },
+                "newOrder" => {
+                    e.new_order = Some(read_text(input, mut v)?)
+                },
+                "renewalInfo" => {
+                    e.renewal_info = Some(read_text(input, mut v)?)
+                },
+                "meta" => {
+                    e.profiles = read_meta(input, mut v)?
+                },
+                _ => std.json.skip_value(input, mut v)?,
             }
             Ok(())
         },
@@ -996,19 +1001,24 @@ fn read_order(s: String, mut c: std.json.Cursor) -> Result[OrderSeen, std.json.E
             mut v: std.json.Cursor,
             mut seen: OrderSeen,
         ) -> Result[(), std.json.Error] {
-            if key == "status" {
-                seen.status = Some(read_text(input, mut v)?)
-            } else if key == "authorizations" {
-                seen.authorizations = list.new()
-                std.json.list_of(mut seen.authorizations, input, mut v, read_text)?
-            } else if key == "finalize" {
-                seen.finalize = Some(read_text(input, mut v)?)
-            } else if key == "certificate" {
-                seen.certificate = Some(read_text(input, mut v)?)
-            } else if key == "error" {
-                seen.error = std.json.read_option(input, mut v, read_problem)?
-            } else {
-                std.json.skip_value(input, mut v)?
+            match key {
+                "status" => {
+                    seen.status = Some(read_text(input, mut v)?)
+                },
+                "authorizations" => {
+                    seen.authorizations = list.new()
+                    std.json.list_of(mut seen.authorizations, input, mut v, read_text)?
+                },
+                "finalize" => {
+                    seen.finalize = Some(read_text(input, mut v)?)
+                },
+                "certificate" => {
+                    seen.certificate = Some(read_text(input, mut v)?)
+                },
+                "error" => {
+                    seen.error = std.json.read_option(input, mut v, read_problem)?
+                },
+                _ => std.json.skip_value(input, mut v)?,
             }
             Ok(())
         },
@@ -1034,18 +1044,23 @@ fn read_challenge(s: String, mut c: std.json.Cursor) -> Result[ChallengeSeen, st
             mut v: std.json.Cursor,
             mut seen: ChallengeSeen,
         ) -> Result[(), std.json.Error] {
-            if key == "type" {
-                seen.kind = Some(read_text(input, mut v)?)
-            } else if key == "url" {
-                seen.url = Some(read_text(input, mut v)?)
-            } else if key == "token" {
-                seen.token = Some(read_text(input, mut v)?)
-            } else if key == "status" {
-                seen.status = Some(read_text(input, mut v)?)
-            } else if key == "error" {
-                seen.error = std.json.read_option(input, mut v, read_problem)?
-            } else {
-                std.json.skip_value(input, mut v)?
+            match key {
+                "type" => {
+                    seen.kind = Some(read_text(input, mut v)?)
+                },
+                "url" => {
+                    seen.url = Some(read_text(input, mut v)?)
+                },
+                "token" => {
+                    seen.token = Some(read_text(input, mut v)?)
+                },
+                "status" => {
+                    seen.status = Some(read_text(input, mut v)?)
+                },
+                "error" => {
+                    seen.error = std.json.read_option(input, mut v, read_problem)?
+                },
+                _ => std.json.skip_value(input, mut v)?,
             }
             Ok(())
         },
@@ -1101,17 +1116,21 @@ fn read_authorization(
             mut v: std.json.Cursor,
             mut seen: AuthorizationSeen,
         ) -> Result[(), std.json.Error] {
-            if key == "status" {
-                seen.status = Some(read_text(input, mut v)?)
-            } else if key == "identifier" {
-                seen.identifier = Some(read_identifier(input, mut v)?)
-            } else if key == "wildcard" {
-                seen.wildcard = std.json.read_bool(input, mut v)?
-            } else if key == "challenges" {
-                seen.challenges = list.new()
-                std.json.list_of(mut seen.challenges, input, mut v, read_challenge)?
-            } else {
-                std.json.skip_value(input, mut v)?
+            match key {
+                "status" => {
+                    seen.status = Some(read_text(input, mut v)?)
+                },
+                "identifier" => {
+                    seen.identifier = Some(read_identifier(input, mut v)?)
+                },
+                "wildcard" => {
+                    seen.wildcard = std.json.read_bool(input, mut v)?
+                },
+                "challenges" => {
+                    seen.challenges = list.new()
+                    std.json.list_of(mut seen.challenges, input, mut v, read_challenge)?
+                },
+                _ => std.json.skip_value(input, mut v)?,
             }
             Ok(())
         },
