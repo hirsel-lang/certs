@@ -3021,6 +3021,10 @@ fn withdraw_https(inbox: Receiver[certs.DnsExchange], c: Clock, query: String, l
     }
 }
 
+// An RSA-2048 leaf. OpenSSL made it.
+const RSA_CHAIN: String =
+    "-----BEGIN CERTIFICATE-----\nMIICdzCCAh2gAwIBAgIBQTAKBggqhkjOPQQDAjAVMRMwEQYDVQQDDAp3c3MgbGF3\nIENBMCAXDTcwMDEwMjAwMDAwMFoYDzIwOTkxMjMxMDAwMDAwWjAVMRMwEQYDVQQD\nDApvdGhlci50ZXN0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1tcx\nizfZ1EmTgij6zN/4R4XP2PPWAukffVZrUIbNQHEguXs5o2edupTHrflytSeX+Fe1\nWNx8d/BucCvYa0ATjU5mElshNJLgkQ6sawgj8qgH82sX9zEak4QcidyA3fcgZjDA\nv6/hnFO5tKa4OoLjR9MZMaYJvBEvfW0wg1B9ThHNxdMGc/Mug2M8JnnHCyGRYteD\nHIT0iglyoJbhn/zktlnmghT26TMQ/EEzk4MhcVFBedwyVYLcvAHavmOXdmPcy/6S\nLTqaC1nRfLj+VFieGcMtKnFOBT0Dcl5x6gEIVRtC9i0IZT+3hW57s+PYatCg4849\nbTQvaBX+Z7sR9x0YowIDAQABo4GQMIGNMBgGA1UdEQEB/wQOMAyCCm90aGVyLnRl\nc3QwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYB\nBQUHAwEwHQYDVR0OBBYEFMIlh/alhHGf6ennSPIJfUVqtv8xMB8GA1UdIwQYMBaA\nFMjDtUQ63RyUGKRYfdTBkJMDB60MMAoGCCqGSM49BAMCA0gAMEUCIHucJtw7nr92\nPbyb3TbCkAuNJBzQ9BewIYzL5pzIk3zoAiEAh7vv6Ylsa1sZ2jOjRGPhIRWbNGgN\n85lW91ClLERhcrc=\n-----END CERTIFICATE-----\n"
+
 /// The catalog's desired name drives the granted carrier; removing it withdraws only
 /// the published binding, including when a new Place process handles the removal.
 @test
@@ -3058,6 +3062,42 @@ fn catalog_converges_https(
         "{\"success\":true,\"result\":{}}",
     )
     stop_place(take running)
+
+    // Bug caught: the record kept offering HTTP/3 for a name whose new key QUIC cannot serve.
+    let mut held = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+    let tables = result.unwrap(store.bind_declaration(mut held, Open, certs.schema))
+    let supplied = store.run(
+        mut held,
+        None,
+        store.copy_env(tables),
+        fn(mut tx, h) -> Result[(), certs.Fault] {
+            certs.law_supply(mut tx, h, NAME, string.as_bytes(RSA_CHAIN))
+        },
+    )
+    commit(mut held, take supplied)
+    result.unwrap(store.close(take held))
+    let (
+        rsa_dns,
+        rsa_inbox,
+    ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(4u64)
+    let rekeyed = start_place(
+        tasks,
+        https_settings(dir, c, r, tasks, n, ca_carrier, rsa_dns, trace_sink),
+    )
+    withdraw_https(rsa_inbox, c, query, live)
+    // The withdrawal reads the name back, then the new publication reads it first.
+    https_exchange(rsa_inbox, c, "GET", query, b"", absent)
+    https_exchange(rsa_inbox, c, "GET", query, b"", absent)
+    https_exchange(
+        rsa_inbox,
+        c,
+        "POST",
+        "/dns_records",
+        b"{\"type\":\"HTTPS\",\"name\":\"www.example.org\",\"data\":{\"priority\":1,\"target\":\".\",\"value\":\"alpn=\\\"h2\\\"\"},\"ttl\":60}",
+        "{\"success\":true,\"result\":{}}",
+    )
+    stop_place(take rekeyed)
+
     let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
     let empty = runner.EdgeNames(
@@ -3083,7 +3123,9 @@ fn catalog_converges_https(
         tasks,
         https_settings(dir, c, r, tasks, n, ca_carrier, to_dns, trace_sink),
     )
-    withdraw_https(from_dns, c, query, live)
+    let live_h2 =
+        "{\"success\":true,\"result\":[{\"id\":\"owned\",\"name\":\"www.example.org\",\"type\":\"HTTPS\",\"data\":{\"target\":\".\",\"priority\":1,\"value\":\"alpn=h2\"}}]}"
+    withdraw_https(from_dns, c, query, live_h2)
     https_exchange(from_dns, c, "GET", query, b"", absent)
     stop_place(take resumed)
     Ok(())

@@ -174,11 +174,14 @@ fn carry_dns(
 }
 
 // Drives one provider call to its end: whether the value is at the name afterwards.
-type DnsRecord = Text(String) | Address(AddressZone, Ip) | Https(AddressZone)
+// An HTTPS record offers HTTP/2, and HTTP/3 when its flag is set.
+type DnsRecord = Text(String) | Address(AddressZone, Ip) | Https(AddressZone, bool)
 
-fn alpn() -> List[Bytes] {
+fn alpn(h3: bool) -> List[Bytes] {
     let mut ids: List[Bytes] = list.new()
-    list.push(mut ids, b"h3")
+    if h3 {
+        list.push(mut ids, b"h3")
+    }
     list.push(mut ids, b"h2")
     take ids
 }
@@ -255,18 +258,20 @@ fn drive(
                 ) => dns_route53.address(r, zone, route53_op(op), name, ip),
                 Https(
                     Route53Zone(zone),
+                    h3,
                 ) => dns_route53.https(
                     r,
                     zone,
                     route53_op(op),
                     name,
-                    dns_records.https_record(1u16, ".", alpn()) ?=> |_| InvalidHttps,
+                    dns_records.https_record(1u16, ".", alpn(h3)) ?=> |_| InvalidHttps,
                 ),
                 Text(value) => dns_route53.call(r, route53_op(op), name, value),
                 certs.Text(..)
                     | certs.Address(certs.Route53Zone(..) | certs.CloudflareZone(..), _)
                     | certs.Https(
                         certs.Route53Zone(..) | certs.CloudflareZone(..),
+                        _,
                     ) => return Error(OutsideZone),
             }
             match route53_steps(p, r, take c, until)? {
@@ -283,18 +288,20 @@ fn drive(
                 ) => dns_cloudflare.address(f, zone, cloudflare_op(op), name, ip),
                 Https(
                     CloudflareZone(zone),
+                    h3,
                 ) => dns_cloudflare.https(
                     f,
                     zone,
                     cloudflare_op(op),
                     name,
-                    dns_records.https_record(1u16, ".", alpn()) ?=> |_| InvalidHttps,
+                    dns_records.https_record(1u16, ".", alpn(h3)) ?=> |_| InvalidHttps,
                 ),
                 Text(value) => dns_cloudflare.call(f, cloudflare_op(op), name, value),
                 certs.Text(..)
                     | certs.Address(certs.Route53Zone(..) | certs.CloudflareZone(..), _)
                     | certs.Https(
                         certs.Route53Zone(..) | certs.CloudflareZone(..),
+                        _,
                     ) => return Error(OutsideZone),
             }
             loop {

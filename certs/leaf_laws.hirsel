@@ -88,6 +88,21 @@ fn leaf_cert_row(chain: Bytes, not_before: u64, not_after: u64) -> CertRow {
     )
 }
 
+// Commits a supplied pair without its proof, which needs the RSA signing the CI seed lacks.
+pub fn law_supply(mut tx: store.Tx, h: Tables, name: String, chain: Bytes) -> Result[(), Fault] {
+    publish_supplied(
+        mut tx,
+        h,
+        Supplied(
+            name: string.from(name),
+            chain: clone(chain),
+            wraps: [(1u32, b"\x01")],
+            not_before: 0u64,
+            not_after: 4102444800000u64,
+        ),
+    )
+}
+
 @test
 fn registrable_bucket_parity() -> Result[(), ()] {
     let cases = [

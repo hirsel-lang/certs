@@ -2,7 +2,9 @@ type HttpsOwner: codec + send = Possible(String) | Published(String)
 
 type Advertisement: codec + send {
     owner: Option[HttpsOwner],
-    armed: bool
+    armed: bool,
+    // Whether the owned record offers HTTP/3.
+    h3: bool = true
 }
 
 type HttpsWork: codec + send {
@@ -17,7 +19,8 @@ type DesiredHttps: codec + send {
 type HttpsChange: codec + send {
     name: String,
     entry: String,
-    publish: bool
+    publish: bool,
+    h3: bool = true
 }
 
 type HttpsResult: codec + send {
@@ -61,7 +64,7 @@ fn want_https(mut tx: store.Tx, h: Tables, name: String) -> Result[(), Fault] {
             if stored(zone_entry(tx, h, name))? == None {
                 return Ok(())
             }
-            Advertisement(owner: None, armed: false)
+            Advertisement(owner: None, armed: false, h3: true)
         },
     }
     if !row.armed {
@@ -70,6 +73,29 @@ fn want_https(mut tx: store.Tx, h: Tables, name: String) -> Result[(), Fault] {
         schedule_https(mut tx, h, name, AfterCommit)?
     }
     Ok(())
+}
+
+// HTTP/3 is offered unless the name's certificate has a key QUIC cannot serve. ACME keys are
+// P-256, so a name still waiting for its first certificate offers it.
+fn https_offers_h3(tx: store.Tx, h: Tables, name: String) -> Result[bool, Fault] {
+    let Some(cert) = stored(store.fetch(tx, h.certs, name))? else {
+        return Ok(true)
+    }
+    let Some(der) = leaf(cert.chain) else {
+        return Ok(true)
+    }
+    Ok(option.is_some(quic_algorithm(der)))
+}
+
+// Replaces a name's record when a new certificate changes what it may offer.
+fn https_key_changed(mut tx: store.Tx, h: Tables, name: String) -> Result[(), Fault] {
+    let Some(row) = stored(store.fetch(tx, h.https_records, name))? else {
+        return Ok(())
+    }
+    if row.h3 == https_offers_h3(tx, h, name)? {
+        return Ok(())
+    }
+    want_https(mut tx, h, name)
 }
 
 fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[HttpsChange], Fault] {
@@ -84,13 +110,14 @@ fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[Htt
             }
         }
     }
+    let h3 = https_offers_h3(tx, h, a.name)?
     match view row.owner {
-        Some(Published(entry)) if target == Some(clone(entry)) => {
+        Some(Published(entry)) if target == Some(clone(entry)) && row.h3 == h3 => {
             stored(store.put(
                 mut tx,
                 h.https_records,
                 a.name,
-                Advertisement(owner: clone(row.owner), armed: false),
+                Advertisement(owner: clone(row.owner), armed: false, h3: h3),
             ))?
             return Ok(None)
         },
@@ -99,16 +126,22 @@ fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[Htt
                 mut tx,
                 h.https_records,
                 a.name,
-                Advertisement(owner: Some(Possible(clone(entry))), armed: true),
+                Advertisement(owner: Some(Possible(clone(entry))), armed: true, h3: row.h3),
             ))?
-            return Ok(Some(HttpsChange(name: clone(a.name), entry: clone(entry), publish: false)))
+            return Ok(Some(HttpsChange(
+                name: clone(a.name),
+                entry: clone(entry),
+                publish: false,
+                h3: row.h3,
+            )))
         },
         Some(
             Possible(entry),
         ) => return Ok(Some(HttpsChange(
             name: clone(a.name),
             entry: clone(entry),
-            publish: target == Some(clone(entry)),
+            publish: target == Some(clone(entry)) && row.h3 == h3,
+            h3: row.h3,
         ))),
         None => (),
     }
@@ -122,9 +155,9 @@ fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[Htt
         mut tx,
         h.https_records,
         a.name,
-        Advertisement(owner: Some(Possible(clone(entry))), armed: true),
+        Advertisement(owner: Some(Possible(clone(entry))), armed: true, h3: h3),
     ))?
-    Ok(Some(HttpsChange(name: clone(a.name), entry: take entry, publish: true)))
+    Ok(Some(HttpsChange(name: clone(a.name), entry: take entry, publish: true, h3: h3)))
 }
 
 fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] waits {
@@ -140,7 +173,7 @@ fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] waits {
         } else {
             Withdraw
         }
-        let changed = drive(g.provider, op, a.name, Https(clone(zone)), txt_until(p))
+        let changed = drive(g.provider, op, a.name, Https(clone(zone), a.h3), txt_until(p))
         return Ok(
             match changed {
                 Ok(driven) => found_after(driven) == a.publish,
@@ -165,7 +198,7 @@ fn finish_https(mut tx: store.Tx, h: Tables, a: HttpsResult) -> Result[(), Fault
         mut tx,
         h.https_records,
         a.change.name,
-        Advertisement(owner: take owner, armed: true),
+        Advertisement(owner: take owner, armed: true, h3: a.change.h3),
     ))?
     schedule_https(mut tx, h, a.change.name, AfterCommit)
 }

@@ -54,6 +54,15 @@ pub type ServingIdentity: send {
     alg: SignAlg,
 }
 
+// The algorithm QUIC signs with for this leaf. None for a key it cannot serve, such as RSA.
+fn quic_algorithm(leaf: Bytes) -> Option[SignAlg] {
+    match std.x509_key.read(leaf) {
+        P256(_) => Some(P256),
+        Ed25519(_) => Some(Ed25519),
+        P384(_) | Invalid => None,
+    }
+}
+
 /// Read the current identity for new QUIC handshakes. Its key is opened only for TLS serving.
 pub fn quic_identity(
     feed: Latest[Option[IdentityMaterial]],
@@ -70,10 +79,8 @@ pub fn quic_identity(
     for kek in keks {
         if kek.gen == row.kek_gen {
             let key = secret.unwrap(kek.key, row.key_wrap, "tls_serve") ?=> |_| Kek
-            let alg: SignAlg = match std.x509_key.read(row.chain[0u64]) {
-                P256(_) => P256,
-                Ed25519(_) => Ed25519,
-                P384(_) | Invalid => return Error(Key),
+            let Some(alg) = quic_algorithm(row.chain[0u64]) else {
+                return Error(Key)
             }
             let id = ServingIdentity(chain: clone(row.chain), key: take key, alg: alg)
             return Ok(Some(take id))

@@ -385,7 +385,7 @@ fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), F
             let _ = stored(store.delete(mut tx, h.rechecks, name))?
             let _ = stored(store.delete(mut tx, h.armed, name))?
             // Zero is reserved for a supplied pair. It has no renewal or ARI clock.
-            return stored(store.put(
+            stored(store.put(
                 mut tx,
                 h.certs,
                 name,
@@ -400,7 +400,8 @@ fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), F
                     renew_at: 0u64,
                     ari: None,
                 ),
-            ))
+            ))?
+            return https_key_changed(mut tx, h, name)
         }
     }
     Error(Kek)
@@ -2083,6 +2084,7 @@ fn install(
             ari: None,
         ),
     ))?
+    https_key_changed(mut tx, h, a.name)?
     let mut ask: Option[AriAsk] = None
     if endpoints.renewal_info != None {
         if let Some(id) = acme.certificate_id(der) {
