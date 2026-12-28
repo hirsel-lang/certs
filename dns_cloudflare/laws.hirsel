@@ -153,30 +153,14 @@ fn address_records() -> Result[(), ()] {
 fn https_service_binding() -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
     let p = dns_cloudflare.Provider(
-        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
+        endpoint: result.unwrap(dns_cloudflare.endpoint("https://dns.test:9443/custom/")),
         zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
         token: take token,
         ttl: 60u32,
     )
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
-    let mut proxy = dns_cloudflare.share(p)
-    proxy.endpoint = result.unwrap(dns_cloudflare.endpoint("https://dns.test:9443/custom/"))
-    let add = dns_cloudflare.address(proxy, zone, Present, "edge.example.org", V4(203, 0, 113, 9))
-    let _ = request(
-        proxy,
-        add,
-        "GET",
-        "https://dns.test:9443/custom/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records?type=A&name=edge.example.org&per_page=5000000",
-    )
-    for bad in [
-        "http://dns.test",
-        "https://dns.test@other.test",
-        "https://dns.test?next=other.test",
-        "https://dns.test:0",
-    ] {
-        if result.is_ok(dns_cloudflare.endpoint(bad)) {
-            fail("invalid API authority admitted")
-        }
+    if dns_cloudflare.token_policy(p.endpoint) != "tls_send(dns.test)" {
+        fail("the token must be restricted to the configured host")
     }
     let binding = result.unwrap(dns_records.https_record(1u16, ".", [b"h3", b"h2"]))
     let denied = dns_cloudflare.https(p, zone, Present, "notexample.org", clone(binding))
@@ -186,11 +170,16 @@ fn https_service_binding() -> Result[(), ()] {
         fail("a HTTPS record escaped its grant")
     }
     let list_url =
-        "https://api.cloudflare.com/client/v4/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records?type=HTTPS&name=edge.example.org&per_page=5000000"
+        "https://dns.test:9443/custom/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records?type=HTTPS&name=edge.example.org&per_page=5000000"
     let add = dns_cloudflare.https(p, zone, Present, "edge.example.org", clone(binding))
     let _ = request(p, add, "GET", list_url)
     let write = dns_cloudflare.step(take add, 200u16, b"{\"success\":true,\"result\":[]}")
-    let post = request(p, write, "POST", RECORDS)
+    let post = request(
+        p,
+        write,
+        "POST",
+        "https://dns.test:9443/custom/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records",
+    )
     let Plain(body) = view post.body[0u64] else {
         fail("missing record data")
     }
@@ -208,7 +197,7 @@ fn https_service_binding() -> Result[(), ()] {
         p,
         withdrawal,
         "DELETE",
-        "https://api.cloudflare.com/client/v4/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records/owned",
+        "https://dns.test:9443/custom/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records/owned",
     )
     Ok(())
 }

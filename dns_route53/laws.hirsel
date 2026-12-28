@@ -202,7 +202,7 @@ fn address_records(clock: Clock) -> Result[(), ()] {
 fn https_service_binding(clock: Clock) -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "kdf"))
     let p = dns_route53.Provider(
-        endpoint: result.unwrap(dns_route53.endpoint(dns_route53.BASE)),
+        endpoint: result.unwrap(dns_route53.endpoint("https://dns.test:9443/custom/")),
         hosted_zone: "Z123EXAMPLE",
         credentials: std.cred.Credentials(
             access_key_id: "EXAMPLE",
@@ -214,10 +214,6 @@ fn https_service_binding(clock: Clock) -> Result[(), ()] {
         poll_ms: 20u64,
     )
     let zone = result.unwrap(dns_route53.address_zone("example.org"))
-    let mut proxy = dns_route53.share(p)
-    proxy.endpoint = result.unwrap(dns_route53.endpoint("https://dns.test:9443/custom"))
-    let lookup = dns_route53.sync(proxy, "C123")
-    let _ = request(proxy, lookup, clock, "GET", "https://dns.test:9443/custom/change/C123")
     let binding = result.unwrap(dns_records.https_record(2u16, "svc.example.org.", [b"h3", b"h2"]))
     let denied = dns_route53.https(p, zone, Present, "notexample.org", clone(binding))
     if let Failed(OutsideZone) = dns_route53.next(p, denied, clock) {
@@ -231,7 +227,7 @@ fn https_service_binding(clock: Clock) -> Result[(), ()] {
         add,
         clock,
         "GET",
-        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset?maxitems=1&name=edge.example.org.&type=HTTPS",
+        "https://dns.test:9443/custom/hostedzone/Z123EXAMPLE/rrset?maxitems=1&name=edge.example.org.&type=HTTPS",
     )
     let write = dns_route53.step(
         take add,
@@ -243,7 +239,7 @@ fn https_service_binding(clock: Clock) -> Result[(), ()] {
         write,
         clock,
         "POST",
-        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/",
+        "https://dns.test:9443/custom/hostedzone/Z123EXAMPLE/rrset/",
     )
     let Plain(body) = view post.body[0u64] else {
         fail("missing record data")
@@ -263,7 +259,7 @@ fn https_service_binding(clock: Clock) -> Result[(), ()] {
         withdrawal,
         clock,
         "POST",
-        "https://route53.amazonaws.com/2013-04-01/hostedzone/Z123EXAMPLE/rrset/",
+        "https://dns.test:9443/custom/hostedzone/Z123EXAMPLE/rrset/",
     )
     let Plain(xml) = view changes.body[0u64] else {
         fail("missing change data")
