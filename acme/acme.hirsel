@@ -37,7 +37,7 @@ pub type Endpoints: codec + send {
 /// order that starts with it set sends no new-account request.
 pub type Account: codec + send {
     directory: String,
-    ip_profile: Option[String],
+    ip_profile: Option[String] = None,
     contact: List[String],
     terms_agreed: bool,
     url: Option[String]

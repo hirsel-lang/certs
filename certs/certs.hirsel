@@ -16,7 +16,7 @@ pub type Deferred: codec + send {
 
 /// A count of events in a trailing window.
 pub type Limit: codec + send {
-    active: bool,
+    active: bool = true,
     count: u64,
     window_ms: u64
 }
@@ -30,7 +30,7 @@ pub type Config: codec + send {
     directory: String,
     contact: Option[String],
     terms_agreed: bool,
-    budget_preset: BudgetPreset,
+    budget_preset: Option[BudgetPreset] = None,
     retry_initial_ms: u64,
     retry_max_ms: u64,
     orders: Limit,
@@ -45,7 +45,7 @@ pub fn defaults() -> Config {
         directory: "https://acme-v02.api.letsencrypt.org/directory",
         contact: None,
         terms_agreed: false,
-        budget_preset: LetsEncrypt,
+        budget_preset: Some(LetsEncrypt),
         retry_initial_ms: 60000u64,
         retry_max_ms: 21600000u64,
         orders: Limit(active: true, count: 150u64, window_ms: 10800000u64),
@@ -116,9 +116,9 @@ pub fn select_directory(
     }
     config.directory = string.from(directory)
     config.budget_preset = if le {
-        LetsEncrypt
+        Some(LetsEncrypt)
     } else {
-        Unmetered
+        Some(Unmetered)
     }
     config.orders.active = le
     config.domain.active = le
@@ -129,8 +129,8 @@ pub fn select_directory(
 
 pub fn ip_profile(config: Config) -> Option[String] {
     match config.budget_preset {
-        LetsEncrypt => Some("shortlived"),
-        Unmetered => None,
+        Some(LetsEncrypt) => Some("shortlived"),
+        None | Some(Unmetered) => None,
     }
 }
 
@@ -224,7 +224,10 @@ type NameRow: codec + send {
 /// `tls_serve` and `sign(p256)`, and each reader narrows at `unwrap` (CERT-6).
 pub type CertRow: codec + send {
     /// None denotes an operator pair. Only its issuing CA may receive ARI and replaces.
-    issuer: Option[String],
+    issuer: Option[String] = None,
+    /// Rows written before operator certificates existed were all ACME rows. This default
+    /// keeps those rows renewing when their historical directory is not recorded.
+    operator_supplied: bool = false,
     chain: Bytes,
     key_wrap: Bytes,
     kek_gen: u32,
@@ -372,6 +375,7 @@ fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), F
                 name,
                 CertRow(
                     issuer: None,
+                    operator_supplied: true,
                     chain: clone(pair.chain),
                     key_wrap: clone(wrapped),
                     kek_gen: gen,
@@ -384,6 +388,15 @@ fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), F
         }
     }
     Error(Kek)
+}
+
+fn is_operator_certificate(cert: CertRow) -> bool {
+    cert.operator_supplied
+}
+
+fn issued_by(cert: CertRow, directory: String) -> bool {
+    !is_operator_certificate(cert)
+        && (cert.issuer == Some(string.from(directory)) || cert.issuer == None)
 }
 
 type Live: codec + send {
@@ -623,7 +636,7 @@ pub fn status_of(
     let (not_after, renew_at): (Option[u64], Option[u64]) = match view served {
         Some(cert) => (
             Some(cert.not_after),
-            if cert.issuer == None {
+            if is_operator_certificate(cert) {
                 None
             } else {
                 Some(cert.renew_at)
@@ -843,7 +856,7 @@ pub type SyncHostDns: codec + send {
 }
 
 pub type ApplyHostDns: codec + send {
-    supplied: List[Supplied],
+    supplied: Option[List[Supplied]] = None,
     seq: u64,
     entries: List[String]
 }
@@ -915,16 +928,21 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
     if arg.seq != 0u64 && stored(store.fetch(tx, h.armed, HOST_DNS_ARM_KEY))? != Some(arg.seq) {
         return Ok(())
     }
+    let supplied = match view arg.supplied {
+        Some(pairs) => clone(pairs),
+        None => list.new(),
+    }
     let mut released: List[String] = list.new()
     let mut blocked: List[String] = list.new()
     {
         let mut names = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| Store
         while let Some((take name, row)) = stored(store.next_in(tx, mut names))? {
-            if provided(arg.supplied, name) {
+            if provided(supplied, name) {
                 continue
             }
             if let Some(cert) = stored(store.fetch(tx, h.certs, name))? {
-                if cert.issuer == None && stored(store.fetch(tx, h.armed, name))? == None {
+                if is_operator_certificate(cert)
+                    && stored(store.fetch(tx, h.armed, name))? == None {
                     list.push(mut released, clone(name))
                 }
             }
@@ -937,8 +955,8 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
     store.rollback_writes_on_error(
         mut tx,
         scoped fn(mut draft: store.Tx) -> Result[(), Fault] {
-            for supplied in arg.supplied {
-                publish_supplied(mut draft, h, supplied)?
+            for pair in supplied {
+                publish_supplied(mut draft, h, pair)?
             }
             for name in released {
                 arm(mut draft, h, name, AfterCommit)?
@@ -993,7 +1011,7 @@ fn sync_host_dns(
     let _ = runner.steps.run(
         g.context,
         take allowed,
-        ApplyHostDns(seq: arg.seq, entries: take entries, supplied: clone(g.seed.supplied)),
+        ApplyHostDns(seq: arg.seq, entries: take entries, supplied: Some(clone(g.seed.supplied))),
         host_dns_run,
     )
     Ok(())
@@ -1853,7 +1871,7 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     let served = stored(store.fetch(tx, h.certs, a.name))?
     if let Some(cert) = view served {
         if row.attempt == 0u32
-            && cert.issuer == Some(clone(a.config.directory))
+            && issued_by(cert, clone(a.config.directory))
             && now < cert.renew_at {
             let mut due = cert.renew_at
             if let Some((at, take ask)) = stored(store.fetch(tx, h.rechecks, a.name))? {
@@ -1883,7 +1901,7 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     let mut replaces: Option[String] = None
     if !row.no_replaces {
         if let Some(cert) = view served {
-            if cert.issuer == Some(clone(a.config.directory)) {
+            if issued_by(cert, clone(a.config.directory)) {
                 if let Some(der) = leaf(cert.chain) {
                     replaces = acme.certificate_id(der)
                 }
@@ -1983,6 +2001,7 @@ fn install(
         a.name,
         CertRow(
             issuer: Some(clone(a.config.directory)),
+            operator_supplied: false,
             chain: clone(chain),
             key_wrap: clone(live.key_wrap),
             kek_gen: live.kek_gen,

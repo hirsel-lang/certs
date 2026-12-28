@@ -3210,7 +3210,11 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(
+                        supplied: Some(list.new()),
+                        seq: 0u64,
+                        entries: clone(call_env.1),
+                    ),
                 )?
                 let z = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
                     Ok(take v) => take v,
@@ -3248,7 +3252,11 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(
+                        supplied: Some(list.new()),
+                        seq: 0u64,
+                        entries: clone(call_env.1),
+                    ),
                 )?
                 let z1 = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
                     Ok(take v) => take v,
@@ -3306,7 +3314,11 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(
+                        supplied: Some(list.new()),
+                        seq: 0u64,
+                        entries: clone(call_env.1),
+                    ),
                 )?
                 let a = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
                     Ok(take v) => take v,
@@ -3344,7 +3356,11 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(
+                        supplied: Some(list.new()),
+                        seq: 0u64,
+                        entries: clone(call_env.1),
+                    ),
                 )?
                 match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
                     Ok(take v) => Ok(take v),
@@ -3436,7 +3452,7 @@ fn reconcile_pair(
     h: certs.Tables,
     take pairs: List[certs.Supplied],
 ) -> runner.EdgeCertificate waits {
-    let arg = certs.ApplyHostDns(seq: 0u64, entries: list.new(), supplied: take pairs)
+    let arg = certs.ApplyHostDns(seq: 0u64, entries: list.new(), supplied: Some(take pairs))
     let change = store.run(
         mut db,
         None,
