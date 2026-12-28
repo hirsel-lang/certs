@@ -1,5 +1,5 @@
 The fixture contains the Directory Store written by the certificate renewal law
-at commit `76d56ead63bbff3df834a509505735c0e77a25f1`, using seed `bootstrap-bc88102a`.
+at commit `76d56ead63bbff3df834a509505735c0e77a25f1`, using seed `bootstrap-e53f1099`.
 All identities and keys belong to the synthetic model in that law.
 
 To reproduce it, return from `renewal_survives_restart` just before calculating
