@@ -790,6 +790,8 @@ fn settings_with_dns(
     let seed = certs.Seed(
         binding: None,
         supplied: list.new(),
+        supply_errors: list.new(),
+        supply_errors: list.new(),
         carrier: channel.sender(carrier),
         dns: take grants,
         keks: take keks,
@@ -3211,7 +3213,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: Some(list.new()),
+                        supplied: list.new(),
+                        errors: list.new(),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3253,7 +3256,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: Some(list.new()),
+                        supplied: list.new(),
+                        errors: list.new(),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3315,7 +3319,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: Some(list.new()),
+                        supplied: list.new(),
+                        errors: list.new(),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3357,7 +3362,8 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                     mut tx,
                     call_env.0,
                     certs.ApplyHostDns(
-                        supplied: Some(list.new()),
+                        supplied: list.new(),
+                        errors: list.new(),
                         seq: 0u64,
                         entries: clone(call_env.1),
                     ),
@@ -3452,7 +3458,12 @@ fn reconcile_pair(
     h: certs.Tables,
     take pairs: List[certs.Supplied],
 ) -> runner.EdgeCertificate waits {
-    let arg = certs.ApplyHostDns(seq: 0u64, entries: list.new(), supplied: Some(take pairs))
+    let arg = certs.ApplyHostDns(
+        seq: 0u64,
+        entries: list.new(),
+        supplied: take pairs,
+        errors: list.new(),
+    )
     let change = store.run(
         mut db,
         None,

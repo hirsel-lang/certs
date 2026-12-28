@@ -471,6 +471,7 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
         let step_seed = Seed(
             binding: None,
             supplied: list.new(),
+            supply_errors: list.new(),
             carrier: take ca_s,
             dns: list.new(),
             keks: take step_keks,

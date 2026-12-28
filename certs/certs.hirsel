@@ -205,6 +205,11 @@ pub fn read_config(input: Bytes, limits: std.data.Limits) -> Result[Config, Stri
 
 pub type Fault: codec + send = Store | Trigger | Kek | Key | Csr
 
+pub type SupplyError: codec + send {
+    name: String,
+    reason: String,
+}
+
 type AccountRow: codec + send {
     url: Option[String],
     contact: String,
@@ -279,13 +284,41 @@ pub fn supply_pkcs8(
             at = algorithm.start
             let id = element(der, mut at, algorithm.end, 0x06) ?=> |_| "invalid leaf key"
             let oid = list.slice(der, id.start, id.end)
-            if oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
-                || oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a" {
-                return Error("unsupported leaf key RSA")
+            if oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01" {
+                at = spki.start
+                let _ = element(der, mut at, spki.end, 0x30) ?=> |_| "invalid leaf key"
+                let bits = element(der, mut at, spki.end, 0x03) ?=> |_| "invalid leaf key"
+                if bits.start == bits.end || der[bits.start] != 0 {
+                    return Error("invalid leaf key")
+                }
+                at = bits.start + 1u64
+                let rsa = element(der, mut at, bits.end, 0x30) ?=> |_| "invalid leaf key"
+                at = rsa.start
+                let modulus = element(der, mut at, rsa.end, 0x02) ?=> |_| "invalid leaf key"
+                if at >= rsa.end {
+                    return Error("invalid leaf key")
+                }
+                let first = if der[modulus.start] == 0 {
+                    modulus.start + 1u64
+                } else {
+                    modulus.start
+                }
+                let modulus_bytes = modulus.end - first
+                if first >= modulus.end
+                    || modulus_bytes < 256u64
+                    || modulus_bytes > 512u64
+                    || (modulus_bytes == 256u64 && der[first] < 128u8)
+                    || der[modulus.end - 1u64] & 1u8 == 0u8 {
+                    return Error("unsupported leaf key RSA size")
+                }
+                ("RSA", "tls_serve sign(rs256)")
+            } else if oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a" {
+                return Error("unsupported leaf key RSA-PSS")
+            } else {
+                return Error(
+                    "unsupported leaf key \(list.slice(der, algorithm.start, algorithm.end):x)",
+                )
             }
-            return Error(
-                "unsupported leaf key \(list.slice(der, algorithm.start, algorithm.end):x)",
-            )
         },
     }
     let key = secret.seal(take pkcs8, uses) ?=> |_| "invalid \(kind) PKCS#8"
@@ -439,6 +472,7 @@ pub opaque type Tables: shareable + send {
     budget: store.Table[String, List[u64]],
     armed: store.Table[String, u64],
     dns: store.Table[String, String],
+    supply_errors: store.Table[String, String],
     https_records: store.Table[String, Advertisement],
     kek: store.Table[String, Rotation],
     ticket_keys: store.Table[String, List[TicketRow]],
@@ -487,6 +521,7 @@ pub fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
     let budget: store.Table[String, List[u64]] = table(mut d, "certs.budget")?
     let armed: store.Table[String, u64] = table(mut d, "certs.armed")?
     let dns: store.Table[String, String] = table(mut d, "certs.dns")?
+    let supply_errors: store.Table[String, String] = table(mut d, "certs.supply_errors")?
     let https_records: store.Table[String, Advertisement] = table(mut d, "certs.https_records")?
     let kek: store.Table[String, Rotation] = table(mut d, "certs.kek")?
     let ticket_keys: store.Table[String, List[TicketRow]] = table(mut d, "certs.ticket_keys")?
@@ -501,6 +536,7 @@ pub fn schema(mut d: store.Declare) -> Result[Tables, store.Error] {
         budget: take budget,
         armed: take armed,
         dns: take dns,
+        supply_errors: take supply_errors,
         https_records: take https_records,
         kek: take kek,
         ticket_keys: take ticket_keys,
@@ -644,9 +680,9 @@ pub fn status_of(
         ),
         None => (None, None),
     }
-    let declaration = if !(
-        not_after != None && renew_at == None && store.fetch(tx, h.armed, name)? == None
-    )
+    let declaration = if let Some(reason) = store.fetch(tx, h.supply_errors, name)? {
+        Some(SupplyRefused(clone(name), take reason))
+    } else if !(not_after != None && renew_at == None && store.fetch(tx, h.armed, name)? == None)
         && acme.challenge_for(named.subject) == Dns01
         && zone_entry(tx, h, name)? == None {
         Some(NoDnsProvider(clone(name)))
@@ -730,7 +766,7 @@ fn arm(mut tx: store.Tx, h: Tables, name: String, due: runner.triggers.Due) -> R
     Ok(())
 }
 
-pub type DeclarationRefusal: codec + send = NoDnsProvider(String)
+pub type DeclarationRefusal: codec + send = NoDnsProvider(String) | SupplyRefused(String, String)
 
 fn projected[R](take x: Result[R, store.Error]) -> Result[R, runner.EdgeNamesError] {
     match take x {
@@ -856,9 +892,19 @@ pub type SyncHostDns: codec + send {
 }
 
 pub type ApplyHostDns: codec + send {
-    supplied: Option[List[Supplied]] = None,
+    supplied: List[Supplied],
+    errors: List[SupplyError],
     seq: u64,
     entries: List[String]
+}
+
+fn supply_failed(errors: List[SupplyError], name: String) -> bool {
+    for failure in errors {
+        if failure.name == name {
+            return true
+        }
+    }
+    false
 }
 
 fn is_dns_zone_name(name: String) -> bool {
@@ -928,16 +974,14 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
     if arg.seq != 0u64 && stored(store.fetch(tx, h.armed, HOST_DNS_ARM_KEY))? != Some(arg.seq) {
         return Ok(())
     }
-    let supplied = match view arg.supplied {
-        Some(pairs) => clone(pairs),
-        None => list.new(),
-    }
+    let supplied = clone(arg.supplied)
+    let errors = clone(arg.errors)
     let mut released: List[String] = list.new()
     let mut blocked: List[String] = list.new()
     {
         let mut names = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| Store
         while let Some((take name, row)) = stored(store.next_in(tx, mut names))? {
-            if provided(supplied, name) {
+            if provided(supplied, name) || supply_failed(errors, name) {
                 continue
             }
             if let Some(cert) = stored(store.fetch(tx, h.certs, name))? {
@@ -956,7 +1000,11 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
         mut tx,
         scoped fn(mut draft: store.Tx) -> Result[(), Fault] {
             for pair in supplied {
+                let _ = stored(store.delete(mut draft, h.supply_errors, pair.name))?
                 publish_supplied(mut draft, h, pair)?
+            }
+            for failure in errors {
+                stored(store.put(mut draft, h.supply_errors, failure.name, failure.reason))?
             }
             for name in released {
                 arm(mut draft, h, name, AfterCommit)?
@@ -1011,7 +1059,12 @@ fn sync_host_dns(
     let _ = runner.steps.run(
         g.context,
         take allowed,
-        ApplyHostDns(seq: arg.seq, entries: take entries, supplied: Some(clone(g.seed.supplied))),
+        ApplyHostDns(
+            seq: arg.seq,
+            entries: take entries,
+            supplied: clone(g.seed.supplied),
+            errors: clone(g.seed.supply_errors),
+        ),
         host_dns_run,
     )
     Ok(())
@@ -1156,6 +1209,7 @@ pub fn binding(kid: String, take key: Bytes) -> Result[acme.ExternalAccount, Str
 pub type Seed: send {
     binding: Option[acme.ExternalAccount],
     supplied: List[Supplied],
+    supply_errors: List[SupplyError],
     carrier: Sender[Exchange],
     dns: List[DnsGrant],
     keks: List[Kek],
@@ -1183,6 +1237,7 @@ fn seed_copy(s: Seed) -> Seed {
     Seed(
         binding: acme.share_binding(s.binding),
         supplied: list.new(),
+        supply_errors: clone(s.supply_errors),
         carrier: channel.sender(s.carrier),
         dns: take dns,
         keks: take keks,
@@ -2533,7 +2588,7 @@ fn process(
 }
 
 fn renew(g: Grants, caller: runner.Caller, take arg: Renew) -> Result[Outcome, Capacity] waits {
-    if provided(g.seed.supplied, arg.name) {
+    if provided(g.seed.supplied, arg.name) || supply_failed(g.seed.supply_errors, arg.name) {
         return Ok(Superseded)
     }
     let mut allowed: Map[u64, Seed] = map.new()

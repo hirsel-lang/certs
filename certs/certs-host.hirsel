@@ -338,6 +338,7 @@ fn serving_seed(
     Ok(certs.Seed(
         binding: None,
         supplied: list.new(),
+        supply_errors: list.new(),
         carrier: channel.sender(to_ca),
         dns: take dns,
         keks: take keks,
