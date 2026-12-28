@@ -76,6 +76,7 @@ fn leaf_forged_cert(
 
 fn leaf_cert_row(chain: Bytes, not_before: u64, not_after: u64) -> CertRow {
     CertRow(
+        issuer: Some("https://ca.test/dir"),
         chain: clone(chain),
         key_wrap: b"\x01\x02\x03\x04",
         kek_gen: 1u32,
@@ -753,6 +754,84 @@ fn leaf_der_pem_and_psl_fuzz_oracle() -> Result[(), ()] {
                 }
             }
             let _ = domain_bucket(s)
+        }
+    }
+    Ok(())
+}
+
+@test
+fn certificate_policy_defaults_and_origins() -> Result[(), ()] {
+    let mut settings = Settings(
+        directory: None,
+        contact: None,
+        terms_agreed: None,
+        retry_initial_s: None,
+        retry_max_s: None,
+        budget: None,
+    )
+    let initial = result.unwrap(resolve(settings))
+    if initial.directory != "https://acme-v02.api.letsencrypt.org/directory"
+        || ip_profile(initial) != Some("shortlived")
+        || !initial.orders.active
+        || initial.orders.count != 150u64
+        || initial.orders.window_ms != 10800000u64
+        || !initial.domain.active
+        || initial.domain.count != 25u64
+        || initial.domain.window_ms != 604800000u64
+        || !initial.name_set.active
+        || initial.name_set.count != 2u64
+        || initial.name_set.window_ms != 604800000u64
+        || !initial.failures.active
+        || initial.failures.count != 3u64
+        || initial.failures.window_ms != 3600000u64 {
+        fail("field-free policy changed")
+    }
+    settings.directory = Some("https://acme-staging-v02.api.letsencrypt.org/directory")
+    if !result.unwrap(resolve(settings)).orders.active {
+        fail("staging lost its preset")
+    }
+    settings.directory = Some("http://ca.test:8000/directory")
+    let other = result.unwrap(resolve(settings))
+    if other.orders.active
+        || other.domain.active
+        || other.name_set.active
+        || other.failures.active
+        || ip_profile(other) != None
+        || other.retry_initial_ms != 60000u64
+        || other.retry_max_ms != 21600000u64 {
+        fail("custom CA inherited the preset or lost failure backoff")
+    }
+    settings
+        .budget = Some(BudgetSettings(
+        preset: Some("letsencrypt"),
+        orders: Some(LimitSetting(enabled: Some(false), count: 0u64, window_s: 0u64)),
+        domain: None,
+        name_set: Some(LimitSetting(enabled: None, count: 900u64, window_s: 7u64)),
+        failures: None,
+    ))
+    let custom = result.unwrap(resolve(settings))
+    if custom.orders.active
+        || !custom.failures.active
+        || custom.name_set.count != 900u64
+        || custom.name_set.window_ms != 7000u64 {
+        fail("preset capped or ignored an override")
+    }
+    let target = option.unwrap(origin_of("http://ca.test:8000/new-account"))
+    if !permitted(settings.directory, target)
+        || permitted(None, target)
+        || permitted(Some("https://ca.test:8000/directory"), target)
+        || permitted(Some("http://ca.test/directory"), target)
+        || permitted(Some("http://else.test:8000/directory"), target) {
+        fail("cleartext escaped its configured CA origin")
+    }
+    for bad in [
+        "ftp://ca.test",
+        "https://user@ca.test/",
+        "http://ca.test:0/",
+        "http://ca.test/#fragment",
+    ] {
+        if valid_directory(bad) {
+            fail("invalid directory admitted")
         }
     }
     Ok(())

@@ -47,6 +47,7 @@ BINARIES = {
     "pebble-challtestsrv": "00b2c5ef525cd8ad56cda898a7cac6169a10b0fd3f2a7456fe0cec92e7b36cb6",
 }
 
+PLAIN_PORT = 34001
 ACME_PORT = 34000
 MANAGEMENT_PORT = 35000
 HTTP01_PORT = 35002
@@ -297,6 +298,22 @@ class Interop:
            "-out", d / "account.pem")
         sh("openssl", "pkcs8", "-topk8", "-nocrypt", "-in", d / "account.pem", "-outform",
            "DER", "-out", d / "account.der")
+        (d / "supply.ext").write_text("subjectAltName=DNS:manual.test\n"
+                                       "basicConstraints=critical,CA:FALSE\n"
+                                       "keyUsage=critical,digitalSignature\n"
+                                       "extendedKeyUsage=serverAuth\n")
+        for kind, alg in [("P-256", ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"]),
+                          ("P-384", ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"]),
+                          ("RSA", ["rsa:2048"]), ("Ed25519", ["ed25519"])]:
+            sh("openssl", "req", "-newkey", *alg, "-nodes", "-keyout", d / "supply.key",
+               "-out", d / "supply.csr", "-subj", "/CN=manual.test")
+            leaf = self.work / "in" / f"{kind}.pem"
+            sh("openssl", "x509", "-req", "-in", d / "supply.csr", "-CA", d / "ca.pem",
+               "-CAkey", d / "ca.key", "-out", leaf, "-days", "2", "-extfile", d / "supply.ext")
+            sh("openssl", "verify", "-CAfile", d / "ca.pem", "-verify_hostname", "manual.test", leaf)
+            leaf.write_bytes(leaf.read_bytes() + (d / "ca.pem").read_bytes())
+            sh("openssl", "pkcs8", "-topk8", "-nocrypt", "-in", d / "supply.key", "-outform",
+               "DER", "-out", self.work / "in" / f"{kind}.der")
         self.tls = d
 
     def spawn(self, label, args, env=None):
@@ -306,20 +323,59 @@ class Interop:
         self.procs.append(proc)
         return proc
 
-    def start(self):
+    def plain_peer(self):
+        """Pebble pins HTTPS in both its listener and its JWS URL comparison.
+        Build the pinned source with just those two choices changed to HTTP.
+        Keep management on TLS and all nonce, EAB and signature checks intact.
+        """
+        archive = Path(self.opts.cache) / "peer.tar.gz"
+        if not archive.exists():
+            url = f"https://codeload.github.com/letsencrypt/pebble/tar.gz/refs/tags/{PEBBLE_VERSION}"
+            with urllib.request.urlopen(url, timeout=120) as response:
+                archive.write_bytes(response.read())
+        if hashlib.sha256(archive.read_bytes()).hexdigest() != (
+                "72917977cea0773a1e34ef7bf944db5d6f2917df86c636faf29becfb8cfd4456"):
+            raise SystemExit("Pebble source digest mismatch")
+        with tarfile.open(archive) as source:
+            source.extractall(self.work, filter="data")
+        tree = self.work / f"pebble-{PEBBLE_VERSION[1:]}"
+        main = tree / "cmd/pebble/main.go"
+        text = main.read_text()
+        start = text.rindex("err = http.ListenAndServeTLS(")
+        end = text.index("muxHandler)", start)
+        main.write_text(text[:start] + "err = http.ListenAndServe(c.Pebble.ListenAddress, " + text[end:])
+        wfe = tree / "wfe/wfe.go"
+        text = wfe.read_text()
+        assert text.count('Scheme: "https"') == 1
+        wfe.write_text(text.replace('Scheme: "https"', 'Scheme: "http"'))
+        binary = self.work / "bin/pebble-http"
+        subprocess.run(["go", "build", "-mod=readonly", "-o", binary, "./cmd/pebble"],
+                       cwd=tree, check=True, env={**os.environ, "GOPROXY": "https://proxy.golang.org"})
+        return binary
+
+    def start(self, plain=False):
+        if not plain:
+            self.start_challenges()
+        self.directory = f"http://127.0.0.1:{PLAIN_PORT}/dir" if plain else DIRECTORY
+        self.start_ca(PLAIN_PORT if plain else ACME_PORT, plain)
+
+    def start_challenges(self):
         self.spawn("challtestsrv", [
             self.bin["pebble-challtestsrv"],
             "-http01", f"127.0.0.1:{HTTP01_PORT}", "-https01", "", "-doh", "",
             "-tlsalpn01", "", "-dnsserver", f"127.0.0.1:{DNS_PORT}",
             "-management", f"127.0.0.1:{CHALL_PORT}", "-defaultIPv4", "127.0.0.1",
             "-defaultIPv6", ""])
+
+    def start_ca(self, port, plain):
         config = {"pebble": {
-            "listenAddress": f"127.0.0.1:{ACME_PORT}",
+            "listenAddress": f"127.0.0.1:{port}",
             "managementListenAddress": f"127.0.0.1:{MANAGEMENT_PORT}",
             "certificate": str(self.tls / "leaf.pem"),
             "privateKey": str(self.tls / "leaf.key"),
             "httpPort": HTTP01_PORT, "tlsPort": ALPN_PORT,
-            "ocspResponderURL": "", "externalAccountBindingRequired": False,
+            "ocspResponderURL": "", "externalAccountBindingRequired": True,
+            "externalAccountMACKeys": {"interop": b64url(b"made-up-interoperability-key-123")},
             "retryAfter": {"authz": RETRY_AFTER, "order": RETRY_AFTER},
             "keyAlgorithm": "ecdsa",
             "profiles": {"default": {"description": "default", "validityPeriod": 7776000}},
@@ -327,15 +383,16 @@ class Interop:
         (self.work / "pebble.json").write_text(json.dumps(config))
         env = {k: v for k, v in os.environ.items() if not k.startswith("PEBBLE_")}
         env["PEBBLE_VA_NOSLEEP"] = "1"
-        self.spawn("pebble", [self.bin["pebble"], "-config", self.work / "pebble.json",
+        self.spawn("pebble", [self.plain_peer() if plain else self.bin["pebble"], "-config", self.work / "pebble.json",
                               "-dnsserver", f"127.0.0.1:{DNS_PORT}"], env=env)
         context = ssl.create_default_context(cafile=str(self.tls / "ca.pem"))
-        wait_for("pebble", lambda: urllib.request.urlopen(DIRECTORY, context=context,
+        wait_for("pebble", lambda: urllib.request.urlopen(self.directory, context=context,
                                                           timeout=2).status == 200)
         with urllib.request.urlopen(f"https://127.0.0.1:{MANAGEMENT_PORT}/roots/0",
                                     context=context, timeout=10) as r:
             (self.work / "pebble-root.pem").write_bytes(r.read())
-        self.jws = Jws(self.tls / "account.pem", self.tls / "ca.pem")
+        if not plain:
+            self.jws = Jws(self.tls / "account.pem", self.tls / "ca.pem")
 
     def stop(self):
         for proc in self.procs:
@@ -351,6 +408,7 @@ class Interop:
     def build(self):
         digest = hashlib.sha256((self.work / "in" / "ca.pem").read_bytes()).hexdigest()
         net = (f"Net=Connect 127.0.0.1/32 {ACME_PORT}-{ACME_PORT};"
+               f"Connect 127.0.0.1/32 {PLAIN_PORT}-{PLAIN_PORT};"
                f"Connect 127.0.0.1/32 {CHALL_PORT}-{CHALL_PORT};"
                f"Listen 127.0.0.1/32 {ALPN_PORT}-{ALPN_PORT};"
                f"Tls 127.0.0.1 {ACME_PORT}-{ACME_PORT} Roots=sha256:{digest}")
@@ -363,7 +421,7 @@ class Interop:
         subprocess.run([str(c) for c in command], check=True, cwd=ROOT)
 
     def consumer(self, case, mode, name, challenge, prior):
-        args = [case, mode, name, challenge, DIRECTORY, str(CHALL_PORT), str(ALPN_PORT)]
+        args = [case, mode, name, challenge, self.directory, str(CHALL_PORT), str(ALPN_PORT)]
         if prior:
             args.append(prior)
         launch = [self.work / "consumer", *args]
@@ -511,6 +569,23 @@ class Interop:
                 self.ari_oracle(case, replaces, report.get("ari"))
             self.order_oracle(case, name, leaf, replaces)
         self.waits_oracle()
+        self.check("supply", self.reports["http"].get("supply") == [
+            "P-256 installed", "Ed25519 installed", "unsupported leaf key P-384",
+            "unsupported leaf key RSA"], str(self.reports["http"].get("supply")))
+        old_root = (self.work / "pebble-root.pem").read_bytes()
+        first = self.procs.pop()
+        first.terminate()
+        first.wait(timeout=10)
+        (self.work / "pebble.log").rename(self.work / "pebble-https.log")
+        self.start(plain=True)
+        self.check("plain", old_root != (self.work / "pebble-root.pem").read_bytes(),
+                   "independent issuer and account database")
+        name = f"plain.{ZONE}"
+        report = self.consumer("plain", "issue", name, "http", None)
+        self.check("plain", report.get("budgets") == ["none"], "no preset on second CA")
+        self.check("plain", report.get("outcome") == ["issued"], "HTTP issuance with required EAB")
+        if report.get("outcome") == ["issued"]:
+            self.verify_chain("plain", name)
         nonces = sum(int(r.get("badnonce", ["0"])[0]) for r in self.reports.values())
         print(f"badNonce refusals retried: {nonces}", flush=True)
 

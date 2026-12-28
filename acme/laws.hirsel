@@ -50,6 +50,7 @@ type OrderState: key = Pending | Ready | Processing | Valid | Invalid
 type AuthzState: key = Waiting | Checking | Proved | Refused
 
 type Ca {
+    profile: bool,
     ip: Option[String],
     counter: u64,
     live: List[String],
@@ -77,6 +78,7 @@ type Ca {
 
 fn ca() -> Ca {
     Ca(
+        profile: true,
         ip: None,
         counter: 0,
         live: list.new(),
@@ -420,7 +422,10 @@ fn new_order(mut c: Ca, s: Signed) -> acme.Response {
     if let Some(ip) = view c.ip {
         string.push(mut want, "{\"type\":\"ip\",\"value\":\"")
         string.push(mut want, ip)
-        string.push(mut want, "\"}],\"profile\":\"shortlived\"")
+        string.push(mut want, "\"}]")
+        if c.profile {
+            string.push(mut want, ",\"profile\":\"shortlived\"")
+        }
     } else {
         string.push(mut want, "{\"type\":\"dns\",\"value\":\"www.example.org\"}]")
     }
@@ -455,7 +460,7 @@ fn serve(mut c: Ca, req: acme.Request) -> acme.Response {
         let mut body: Bytes = list.new()
         list.append(
             mut body,
-            if c.ip != None {
+            if c.ip != None && c.profile {
                 b"{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\",\"meta\":{\"profiles\":{\"shortlived\":\"Short-lived certificates\"}}}"
             } else {
                 b"{\"newNonce\":\"https://ca.test/nonce\",\"newAccount\":\"https://ca.test/acct\",\"newOrder\":\"https://ca.test/order\",\"renewalInfo\":\"https://ca.test/renewal-info\",\"meta\":{\"termsOfService\":\"https://ca.test/terms\"}}"
@@ -555,7 +560,11 @@ fn point() -> Bytes {
 }
 
 fn account_key() -> acme.Key {
-    acme.Key(secret: result.unwrap(secret.seal(pkcs8(), "sign(p256)")), public: point())
+    acme.Key(
+        binding: None,
+        secret: result.unwrap(secret.seal(pkcs8(), "sign(p256)")),
+        public: point(),
+    )
 }
 
 fn order(challenge: acme.Challenge, take replaces: Option[String]) -> acme.Order {
@@ -563,12 +572,27 @@ fn order(challenge: acme.Challenge, take replaces: Option[String]) -> acme.Order
 }
 
 fn order_for(name: String, challenge: acme.Challenge, take replaces: Option[String]) -> acme.Order {
+    profiled(name, challenge, take replaces, Some("shortlived"))
+}
+
+fn profiled(
+    name: String,
+    challenge: acme.Challenge,
+    take replaces: Option[String],
+    take profile: Option[String],
+) -> acme.Order {
     let mut contact: List[String] = list.new()
     list.push(mut contact, "mailto:cert-admin@example.org")
     list.push(mut contact, "mailto:admin@example.org")
     let subject = result.unwrap(acme.parse_subject(name, challenge))
     acme.order(
-        acme.Account(directory: path("/dir"), contact: take contact, terms_agreed: true, url: None),
+        acme.Account(
+            ip_profile: take profile,
+            directory: path("/dir"),
+            contact: take contact,
+            terms_agreed: true,
+            url: None,
+        ),
         take subject,
         request_der(),
         take replaces,
@@ -733,6 +757,20 @@ fn shortlived_ip_order() -> Result[(), ()] {
             issued_once(c, o, take end)
         }
     }
+    let mut custom = ca()
+    custom.ip = Some("203.0.113.9")
+    custom.profile = false
+    let (
+        plain,
+        outcome,
+    ) = drive(
+        mut custom,
+        profiled("203.0.113.9", Http01, None, None),
+        Http01,
+        None,
+        provide.random(23),
+    )
+    issued_once(custom, plain, take outcome)
     if let Error(IpChallengeRequired) = acme.parse_subject("203.0.113.9", Dns01) {
         ()
     } else {
@@ -981,6 +1019,7 @@ fn signs_as_rfc_7515_a3_verifies() -> Result[(), ()] {
     let other = provide.random(8)
     let mut unused: Bytes = list.with_capacity(65)
     let stranger = acme.Key(
+        binding: None,
         secret: result.unwrap(secret.sign_key(P256, other, "sign(p256)", mut unused)),
         public: point(),
     )
@@ -1026,6 +1065,7 @@ fn advances_each_authorization_after_nonce_and_doubt() -> Result[(), ()] {
     ))
     let initial = acme.order(
         acme.Account(
+            ip_profile: Some("shortlived"),
             directory: "https://ca.test/dir",
             contact: list.new(),
             terms_agreed: true,

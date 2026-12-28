@@ -55,6 +55,7 @@ pub type Error: codec + send =
 /// The granted provider entry. The credential is the operator's grant: an access key id
 /// with its secret access key as a Secret sealed for "kdf" and the session token, or "".
 pub type Provider: send {
+    endpoint: dns_records.Endpoint,
     hosted_zone: String,
     credentials: std.cred.Credentials,
     ttl: u32,
@@ -63,18 +64,21 @@ pub type Provider: send {
 
 /// Route 53 is a global service: every request is signed for us-east-1 (AWS General
 /// Reference, Route 53 endpoints).
-const HOST: String = "route53.amazonaws.com"
+pub const BASE: String = "https://route53.amazonaws.com/2013-04-01"
 
 const REGION: String = "us-east-1"
 
 const SERVICE: String = "route53"
 
-const API: String = "/2013-04-01"
-
 const XMLNS: String = "https://route53.amazonaws.com/doc/2013-04-01/"
+
+pub fn endpoint(url: String) -> Result[dns_records.Endpoint, ()] {
+    dns_records.endpoint(url)
+}
 
 pub fn share(p: Provider) -> Provider {
     Provider(
+        endpoint: clone(p.endpoint),
         hosted_zone: clone(p.hosted_zone),
         credentials: std.cred.Credentials(
             access_key_id: clone(p.credentials.access_key_id),
@@ -338,7 +342,7 @@ fn signed(
     let mut date: Bytes = list.with_capacity(16u64)
     aws_sigv4.write_date(mut date, now) ?=> |_| Signing
     let mut headers: List[std.http_client.Header] = list.new()
-    list.push(mut headers, field("host", HOST))
+    list.push(mut headers, field("host", dns_records.authority(p.endpoint)))
     list.push(mut headers, std.http_client.Header(name: "x-amz-date", value: Public(clone(date))))
     let token = p.credentials.session_token != ""
     if token {
@@ -376,7 +380,7 @@ fn signed(
         list.push(mut sent, field("x-amz-security-token", p.credentials.session_token))
     }
     let mut url = string.from("https://")
-    string.push(mut url, HOST)
+    string.push(mut url, dns_records.authority(p.endpoint))
     string.push(mut url, path)
     if query != "" {
         string.push(mut url, "?")
@@ -395,7 +399,7 @@ fn signed(
 }
 
 fn zone_path(p: Provider, rest: String) -> String {
-    let mut out = string.from(API)
+    let mut out = string.from(dns_records.prefix(p.endpoint))
     string.push(mut out, "/hostedzone/")
     std.uri.encode(mut out, string.as_bytes(p.hosted_zone), Segment)
     string.push(mut out, rest)
@@ -435,7 +439,7 @@ pub fn next(p: Provider, c: Call, clock: Clock) -> Next {
             change_body(c, action, values, ttl, before),
         ),
         Sync(id, _) => {
-            let mut path = string.from(API)
+            let mut path = string.from(dns_records.prefix(p.endpoint))
             string.push(mut path, id)
             signed(p, clock, "GET", path, "", "")
         },

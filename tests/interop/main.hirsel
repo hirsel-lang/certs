@@ -39,6 +39,7 @@ type Run {
 }
 
 type Carry: send {
+    directory: String,
     line: certs.Line,
     tasks: Tasks,
     ca: Receiver[certs.Exchange],
@@ -46,8 +47,14 @@ type Carry: send {
 }
 
 fn carry(take x: Carry) waits {
-    let Carry(line: take line, tasks: tasks, ca: take ca, dns: take dns) = take x
-    certs.carrier(take line, tasks, take ca, take dns)
+    let Carry(
+        directory: take directory,
+        line: take line,
+        tasks: tasks,
+        ca: take ca,
+        dns: take dns,
+    ) = take x
+    certs.carrier(directory, take line, tasks, take ca, take dns)
 }
 
 fn arg(a: Args, i: u64) -> String {
@@ -495,7 +502,17 @@ fn run_case(
     if let Error(_) = std.x509_build.csr_p256(mut csr, key, r.random, public, acme.sans(subject)) {
         return Error(string.from("csr"))
     }
+    let mut policy = certs.defaults()
+    certs.select_directory(mut policy, r.directory, None)?
+    if policy.orders.active
+        || policy.domain.active
+        || policy.name_set.active
+        || policy.failures.active {
+        return Error("unexpected CA budgets")
+    }
+    note(mut r, "budgets none")
     let account = acme.Account(
+        ip_profile: certs.ip_profile(policy),
         directory: clone(r.directory),
         contact: list.new(),
         terms_agreed: true,
@@ -555,7 +572,13 @@ pub fn main(
     let carrier = task.spawn(
         tasks,
         bytes CARRIER_BYTES,
-        Carry(line: take line, tasks: tasks, ca: take ca_rx, dns: take dns_rx),
+        Carry(
+            directory: clone(directory),
+            line: take line,
+            tasks: tasks,
+            ca: take ca_rx,
+            dns: take dns_rx,
+        ),
         carry,
     )
     let (seen_tx, seen_rx): (Sender[u64], Receiver[u64]) = channel.new(64u64)
@@ -567,7 +590,14 @@ pub fn main(
         c: c,
         tasks: tasks,
         random: random,
-        key: acme.Key(secret: secret.share(account), public: take public),
+        key: acme.Key(
+            binding: Some(acme.ExternalAccount(
+                kid: "interop",
+                mac: result.unwrap(secret.seal(b"made-up-interoperability-key-123", "mac")),
+            )),
+            secret: secret.share(account),
+            public: take public,
+        ),
         ca: take ca_tx,
         directory: take directory,
         management: management,
@@ -579,6 +609,33 @@ pub fn main(
         handshakes: take seen_rx,
         handshake_tx: take seen_tx,
     )
+    if case_name == "http" {
+        let keks: List[
+            certs.Kek,
+        ] = [
+            certs.Kek(
+                gen: 1u32,
+                key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
+            ),
+        ]
+        for kind in ["P-256", "Ed25519", "P-384", "RSA"] {
+            let mut chain: Bytes = list.new()
+            let mut pkcs8: Bytes = list.new()
+            result.unwrap(std.file.read_bounded(inputs, mut chain, "\(kind).pem", 65536))
+            result.unwrap(std.file.read_bounded(inputs, mut pkcs8, "\(kind).der", 65536))
+            match certs.supply_pkcs8(
+                "manual.test",
+                take chain,
+                take pkcs8,
+                keks,
+                random,
+                host.wall_ms(c),
+            ) {
+                Ok(_) => note(mut r, "supply \(kind) installed"),
+                Error(why) => note(mut r, "supply \(why)"),
+            }
+        }
+    }
     let outcome = run_case(mut r, case_name, mode, name, challenge, prior, outputs)
     let mut tail = string.from("badnonce ")
     string.push(mut tail, "\(r.bad_nonces)")

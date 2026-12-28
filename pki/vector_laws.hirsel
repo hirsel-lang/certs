@@ -110,7 +110,7 @@ fn octets(ip: Ip) -> Bytes {
 
 fn shown(c: pki.ParsedCertificate) -> String {
     let key = match view c.public {
-        Ed25519Key(b) => hex_of(b),
+        RawKey(_, b) | Ed25519Key(b) => hex_of(b),
         P256Key(b) => hex_of(b),
     }
     let mut bound: Bytes = clone(c.tbs)
@@ -185,9 +185,10 @@ fn certificates_read_as_python_cryptography_reads_them() -> Result[(), ()] {
 
 fn signed(algorithm: pki.Signature, message: Bytes, signature: Bytes, key: pki.Key) -> bool {
     let cert = pki.ParsedCertificate(
+        serial_negative: false,
         tbs: clone(message),
         serial: b"\x01",
-        signature_algorithm: algorithm,
+        signature_algorithm: clone(algorithm),
         issuer: list.new(),
         subject: list.new(),
         subject_attrs: list.new(),
@@ -199,7 +200,7 @@ fn signed(algorithm: pki.Signature, message: Bytes, signature: Bytes, key: pki.K
         authority_key_id: None,
         signature: clone(signature),
     )
-    pki.verify_certificate(cert, key)
+    pki.verify_certificate(cert, key) == Verified
 }
 
 /// verify_certificate gives Wycheproof's answer for every P-256 and Ed25519 signature, and

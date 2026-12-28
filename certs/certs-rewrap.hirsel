@@ -233,7 +233,15 @@ fn reseal(p: Seed, take a: Reseal) -> Result[Bytes, Fault] {
         OrderSigner => "sign(p256)",
         Ticket => TICKET_USE,
     }
-    let key = secret.unwrap(p.keks[old].key, a.sealed.blob, uses) ?=> |_| Kek
+    let key = match secret.unwrap(p.keks[old].key, a.sealed.blob, uses) {
+        Ok(take k) => take k,
+        Error(_) => {
+            if a.sealed.spot != ServedKey {
+                return Error(Kek)
+            }
+            secret.unwrap(p.keks[old].key, a.sealed.blob, "tls_serve sign(ed25519)") ?=> |_| Kek
+        },
+    }
     let mut out: Bytes = list.with_capacity(WRAP_BYTES)
     let _ = secret.wrap(p.keks[fresh].key, key, mut out) ?=> |_| Kek
     Ok(take out)

@@ -58,3 +58,5 @@ None of these share code with the packages.
   Pebble's setting is 2 s. It sends either delay-seconds or an IMF-fixdate,
   which is read against the wall clock to the second. Finalize always carries
   one, so at least one wait must happen.
+
+The harness requires Go for the independent plain HTTP issuer. It verifies the pinned Pebble source archive and changes the ACME listener and expected JWS scheme to HTTP. Management still uses verified TLS. Both issuers require external account binding with a synthetic MAC key. The OpenSSL fixtures also exercise P-256, Ed25519, P-384 and RSA-2048 operator chains through the Front installation proof.

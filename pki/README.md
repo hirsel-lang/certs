@@ -59,20 +59,19 @@ pki.issue(mut leaf, leaf_params, leaf_public, issuer, r)?
 ## Parsing
 
 `parse_certificate`, `parse_request`, `certificate_from_pem` and `request_from_pem` read
-strict DER: minimal lengths, no trailing bytes, a positive minimal serial of at most 20
-octets, matching inner and outer algorithms, and the RFC 5280 time forms. They return the
+strict DER with minimal lengths, no trailing bytes, matching inner and outer algorithms, and either RFC 5280 time form. Certificate readers accept minimal signed serials of up to 20 octets, including zero. Negative serials retain their signed contents and set `serial_negative`. They return the
 raw issuer and subject Names, the known subject attributes, the key, the extensions in
 order and the signature. Parse errors:
 
 - `Malformed`: input that is not DER, a repeated extension, or a name form or key
   identifier field that RFC 5280 does not define. Defined name forms and purposes without
   a constructor here, such as directory names, are left out of the list.
-- `Unsupported`: unknown key or signature algorithms, unique identifiers, or an unknown
+- `Unsupported`: uncheckable request algorithms, unique identifiers, or an unknown
   critical extension.
 - `BadSignature` (requests only): the self-signature does not verify. `parse_request`
   checks it.
 
-`verify_certificate(cert, by)` checks a certificate's signature under an issuer key, and
+`verify_certificate(cert, by)` returns `Verified`, `WrongSignature` or `CannotVerify`. Only the first establishes a valid signature. Unknown public keys preserve the DER AlgorithmIdentifier and key bits as `RawKey`. Unrecognized signature identifiers round-trip as `RawSignature`.
 `authority_of(cert)` turns a parsed CA certificate into the `Authority` that issues under
 it. Chain building and path validation belong to `std.x509_key.verify_chain`.
 

@@ -33,35 +33,24 @@ type DnsLane: send {
     inbox: Receiver[DnsExchange]
 }
 
-fn copy_trust(t: Trust) -> Trust {
-    match view t {
-        System => System,
-        Roots(pem) => Roots(clone(pem)),
-    }
-}
-
-/// Serves `ca` and `dns` until every sender of each is gone. Each request is one HTTPS
+/// Serves `ca` and `dns` until every sender of each is gone. Each request is one HTTP
 /// exchange on a new connection: the CA's Fetch is GET, Probe is HEAD and Submit is POST
 /// of the body as `application/jose+json`; a DNS request is sent as its fetch says. The
 /// answer is `Replied` with the status, `Replay-Nonce`, `Location`, `Retry-After` in
 /// milliseconds from now and the body; `Unsent` when no request byte was written (the
-/// URL is not https, the name did not resolve, or no address connected and completed
+/// URL violates the directory's transport policy, the name did not resolve, or no address connected and completed
 /// the TLS handshake); and `Doubt` after the first request byte was written without a
 /// whole response read: a write or read error, the line's wait passing, a truncated
 /// response, or a body past REPLY_MAX.
 pub fn carrier(
+    directory: String,
     take line: Line,
     tasks: Tasks,
     take ca: Receiver[Exchange],
     take dns: Receiver[DnsExchange],
 ) waits {
     let lane = DnsLane(
-        line: Line(
-            net: line.net,
-            clock: line.clock,
-            trust: copy_trust(line.trust),
-            wait_ms: line.wait_ms,
-        ),
+        line: Line(net: line.net, clock: line.clock, trust: System, wait_ms: line.wait_ms),
         inbox: take dns,
     )
     let dns_task = task.spawn(tasks, bytes LANE_BYTES, take lane, carry_dns_lane)
@@ -93,7 +82,14 @@ pub fn carrier(
                 "POST"
             },
         }
-        let carried = over_https(line, method, x.url, headers, body)
+        let carried = exchange_http(
+            line,
+            Some(string.from(directory)),
+            method,
+            x.url,
+            headers,
+            body,
+        )
         let _ = channel.send(x.reply, take carried)
     }
     let _ = task.join(take dns_task)
@@ -111,12 +107,13 @@ pub fn dns_carrier(take line: Line, take inbox: Receiver[DnsExchange]) waits {
             return
         }
         let f = view x.request
-        let carried = over_https(line, f.method, f.url, f.headers, f.body)
+        let carried = exchange_http(line, None, f.method, f.url, f.headers, f.body)
         let _ = channel.send(x.reply, take carried)
     }
 }
 
 type Origin {
+    plain: bool,
     host: String,
     port: u16,
     authority: String,
@@ -127,7 +124,7 @@ fn slice_of(text: String, span: std.http1.Span) -> View[String] in text {
     string.slice(text, span.start, span.end)
 }
 
-// The origin and request target of an https URL; None for any other URL.
+// The origin and request target of an HTTP(S) URL; None for any other URL.
 fn origin_of(text: String) -> Option[Origin] {
     let Ok(parsed) = std.uri.parse(text) else {
         return None
@@ -135,7 +132,11 @@ fn origin_of(text: String) -> Option[Origin] {
     let Some(scheme) = parsed.scheme else {
         return None
     }
-    if !std.http1.equal_ascii(string.as_bytes(slice_of(text, scheme)), b"https") {
+    let plain = std.http1.equal_ascii(string.as_bytes(slice_of(text, scheme)), b"http")
+    if !plain && !std.http1.equal_ascii(string.as_bytes(slice_of(text, scheme)), b"https") {
+        return None
+    }
+    if let Some(_) = parsed.fragment {
         return None
     }
     if let Some(_) = parsed.userinfo {
@@ -153,7 +154,19 @@ fn origin_of(text: String) -> Option[Origin] {
     }
     let port = match std.uri.port_number(text, parsed) {
         Some(n) => n,
-        None => 443u16,
+        None => {
+            if let Some(_) = parsed.port {
+                return None
+            }
+            if plain {
+                80u16
+            } else {
+                443u16
+            }
+        },
+    }
+    if port == 0u16 {
+        return None
     }
     let mut host = string.new()
     string.push_lower(mut host, slice_of(text, span))
@@ -173,7 +186,36 @@ fn origin_of(text: String) -> Option[Origin] {
         string.push(mut target, "?")
         string.push(mut target, slice_of(text, query))
     }
-    Some(Origin(host: take host, port: port, authority: take authority, target: take target))
+    Some(Origin(
+        plain: plain,
+        host: take host,
+        port: port,
+        authority: take authority,
+        target: take target,
+    ))
+}
+
+pub fn valid_directory(url: String) -> bool {
+    if let Some(_) = origin_of(url) {
+        true
+    } else {
+        false
+    }
+}
+
+// DNS and TLS directories can never select cleartext, even through a CA-provided URL.
+fn permitted(directory: Option[String], target: Origin) -> bool {
+    let Some(url) = view directory else {
+        return !target.plain
+    }
+    let Some(ca) = origin_of(url) else {
+        return false
+    }
+    if ca.plain {
+        target.plain && ca.host == target.host && ca.port == target.port
+    } else {
+        !target.plain
+    }
 }
 
 // A verified TLS connection to the first of the origin's addresses that completes the
@@ -189,6 +231,20 @@ fn connect(line: Line, o: Origin, deadline: u64) -> Option[std.http_client.Conne
         },
     }
     for ip in peers {
+        if o.plain {
+            if let Ok(
+                take opened,
+            ) = std.http_client.open(
+                line.net,
+                Addr(ip: ip, port: o.port),
+                o.authority,
+                line.clock,
+                deadline,
+            ) {
+                return Some(take opened)
+            }
+            continue
+        }
         if let Ok(
             take opened,
         ) = std.http_client.open_tls(
@@ -247,8 +303,9 @@ fn head_of(line: Line, conn: std.http_client.Connection) -> Reply {
 }
 
 // One exchange on a new connection, closed when it ends.
-fn over_https(
+fn exchange_http(
     line: Line,
+    directory: Option[String],
     method: String,
     url: String,
     headers: List[std.http_client.Header],
@@ -256,6 +313,9 @@ fn over_https(
 ) -> Carried waits {
     let deadline = std.clock.deadline_after_ms(host.mono_ns(line.clock), line.wait_ms)
     let Some(o) = origin_of(url) else {
+        return Unsent
+    }
+    if !permitted(directory, o) {
         return Unsent
     }
     let Some(take opened) = connect(line, o, deadline) else {

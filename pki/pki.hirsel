@@ -59,11 +59,11 @@ pub type Extension: key =
     | SubjectKeyId
     | AuthorityKeyId
 
-/// A public key: a 32-byte Ed25519 key or a 65-byte uncompressed SEC 1 P-256 point.
-pub type Key: key = Ed25519Key(Bytes) | P256Key(Bytes)
+/// RawKey preserves the DER AlgorithmIdentifier and subjectPublicKey octets.
+pub type Key: key = Ed25519Key(Bytes) | P256Key(Bytes) | RawKey(Bytes, Bytes)
 
 /// The signature algorithm of a parsed certificate or request.
-pub type Signature: key = EcdsaP256Sha256 | PureEd25519
+pub type Signature: key = EcdsaP256Sha256 | PureEd25519 | RawSignature(Bytes)
 
 /// What a certificate's serial, subject, validity and extensions say. The serial is a
 /// big-endian unsigned integer: nonzero, and at most 20 octets once DER-encoded. Times are
@@ -96,9 +96,12 @@ pub type Issuer {
 /// in order; the key identifiers' values are in subject_key_id and authority_key_id.
 /// AltNames and ExtendedUsage leave out valid entries that GeneralName and ExtKeyUsage
 /// cannot express, so either list can be empty.
-/// signature is the DER ECDSA-Sig-Value or the 64-byte Ed25519 signature.
+/// signature contains the signature BIT STRING octets. RawSignature carries its DER AlgorithmIdentifier.
 pub type ParsedCertificate {
     tbs: Bytes,
+    /// Negative serials retain their minimal signed DER contents. Other
+    /// serials use the unsigned magnitude, including one zero byte for zero.
+    serial_negative: bool,
     serial: Bytes,
     signature_algorithm: Signature,
     issuer: Bytes,
@@ -131,7 +134,7 @@ pub type ParsedRequest {
 pub type BuildError = Invalid | Sign(KeyError)
 
 /// Malformed covers framing that is not DER or breaks RFC 5280 / RFC 2986. Unsupported
-/// covers a key or signature algorithm other than P-256 and Ed25519, unique identifiers
+/// covers an uncheckable request key or signature algorithm, unique identifiers
 /// and an unknown critical extension. BadSignature is a request whose self-signature does
 /// not verify.
 pub type ParseError: key = Malformed | Unsupported | BadSignature
@@ -213,6 +216,7 @@ fn validity_time(mut out: Bytes, civil: std.time.Civil) {
 fn algorithm(public: Key) -> Bytes {
     match public {
         P256Key(_) => b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02",
+        RawKey(algorithm, _) => clone(algorithm),
         Ed25519Key(_) => b"\x30\x05\x06\x03\x2b\x65\x70",
     }
 }
@@ -252,6 +256,7 @@ fn p256_point_ok(point: Bytes) -> bool noalloc {
 
 fn key_ok(public: Key) -> bool noalloc {
     match public {
+        RawKey(..) => false,
         P256Key(point) => p256_point_ok(point),
         Ed25519Key(bits) => list.len(bits) == 32 && !ed25519.weak_point(bits),
     }
@@ -267,6 +272,7 @@ fn public_key_info(mut out: Bytes, public: Key) {
             )
             list.append(mut out, point)
         },
+        RawKey(..) => fail("unsupported issuance key"),
         Ed25519Key(bits) => {
             list.append(mut out, b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00")
             list.append(mut out, bits)
@@ -278,7 +284,7 @@ fn public_key_info(mut out: Bytes, public: Key) {
 pub fn key_id(public: Key) -> Bytes {
     let digest = match public {
         P256Key(point) => sha1.hash(point),
-        Ed25519Key(bits) => sha1.hash(bits),
+        Ed25519Key(bits) | RawKey(_, bits) => sha1.hash(bits),
     }
     let mut id: Bytes = list.with_capacity(20)
     list.append(mut id, bytebuf.view_inline(digest, 0, 20))
@@ -799,6 +805,7 @@ fn signature_bits(public: Key, body: Bytes, raw: Bytes) -> Result[Bytes, BuildEr
                 return Error(Invalid)
             }
         },
+        RawKey(..) => return Error(Invalid),
         Ed25519Key(key) => {
             if list.len(raw) != 64 || !ed25519.verify(key, body, raw) {
                 return Error(Invalid)
@@ -869,6 +876,7 @@ fn signed(
 ) -> Result[(), BuildError] {
     let alg: SignAlg = match public {
         P256Key(_) => P256,
+        RawKey(..) => return Error(Invalid),
         Ed25519Key(_) => Ed25519,
     }
     let mut raw: Bytes = list.with_capacity(64)
@@ -1346,7 +1354,7 @@ fn two(der: Bytes, at: u64) -> Option[u64] noalloc {
     Some(tens * 10 + ones)
 }
 
-// A UTCTime for 1950 to 2049 or a GeneralizedTime for any other year, in Zulu with
+// A UTCTime for 1950 to 2049 or a GeneralizedTime, in Zulu with
 // seconds (RFC 5280 section 4.1.2.5), as Unix seconds.
 fn instant(der: Bytes, mut at: u64, end: u64) -> Option[i64] {
     let tag = tag_at(der, at, end)?
@@ -1364,9 +1372,6 @@ fn instant(der: Bytes, mut at: u64, end: u64) -> Option[i64] {
         from += 2
     } else if tag == 0x18u8 && size == 15 {
         year = two(der, from)? * 100 + two(der, from + 2)?
-        if year >= 1950 && year < 2050 {
-            return None
-        }
         from += 4
     } else {
         return None
@@ -1394,6 +1399,27 @@ fn instant(der: Bytes, mut at: u64, end: u64) -> Option[i64] {
     Some(std.time.unix_secs(stamp))
 }
 
+// AlgorithmIdentifier is exactly an OID followed by at most one parameter.
+fn identifier(der: Bytes, span: Span) -> Result[Bytes, ParseError] {
+    let mut at = span.start
+    let oid = element(der, mut at, span.end, 0x06) ?=> |_| Malformed
+    if !valid_oid(body(der, oid)) {
+        return Error(Malformed)
+    }
+    if at < span.end {
+        let tag = der[at]
+        let parameter = any(der, mut at, span.end) ?=> |_| Malformed
+        if at != span.end
+            || (tag == 0x05 && parameter.start != parameter.end)
+            || (tag == 0x06 && !valid_oid(body(der, parameter))) {
+            return Error(Malformed)
+        }
+    }
+    let mut encoded: Bytes = list.new()
+    field(mut encoded, 0x30, body(der, span))
+    Ok(take encoded)
+}
+
 fn read_key(der: Bytes, span: Span) -> Result[Key, ParseError] {
     let info = body(der, span)
     let p256_prefix =
@@ -1417,7 +1443,19 @@ fn read_key(der: Bytes, span: Span) -> Result[Key, ParseError] {
         }
         return Ok(Ed25519Key(clone(bits)))
     }
-    Error(Unsupported)
+    let mut at = span.start
+    let alg = element(der, mut at, span.end, 0x30) ?=> |_| Malformed
+    let algorithm = identifier(der, alg)?
+    let bits = element(der, mut at, span.end, 0x03) ?=> |_| Malformed
+    if at != span.end
+        || bits.end - bits.start < 2
+        || der[bits.start] != 0
+        || body(der, alg) == b"\x06\x03\x2b\x65\x70"
+        || body(der, alg)
+            == b"\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x08\x2a\x86\x48\xce\x3d\x03\x01\x07" {
+        return Error(Malformed)
+    }
+    Ok(RawKey(take algorithm, clone(list.slice(der, bits.start + 1, bits.end))))
 }
 
 fn read_algorithm(der: Bytes, span: Span) -> Result[Signature, ParseError] {
@@ -1427,7 +1465,7 @@ fn read_algorithm(der: Bytes, span: Span) -> Result[Signature, ParseError] {
     } else if alg == b"\x06\x03\x2b\x65\x70" {
         Ok(PureEd25519)
     } else {
-        Error(Unsupported)
+        Ok(RawSignature(identifier(der, span)?))
     }
 }
 
@@ -1903,10 +1941,7 @@ fn valid_ecdsa_der(sig: Bytes) -> bool noalloc {
     let Some(s) = read_unsigned(sig, s_span) else {
         return false
     }
-    list.len(r) <= 32
-        && list.len(s) <= 32
-        && !(list.len(r) == 1 && r[0] == 0u8)
-        && !(list.len(s) == 1 && s[0] == 0u8)
+    !(list.len(r) == 1 && r[0] == 0u8) && !(list.len(s) == 1 && s[0] == 0u8)
 }
 
 // The BIT STRING of a signature, without its unused-bits octet.
@@ -1916,6 +1951,7 @@ fn read_signature(der: Bytes, span: Span, alg: Signature) -> Result[Bytes, Parse
     }
     let sig = list.slice(der, span.start + 1, span.end)
     match alg {
+        RawSignature(_) => (),
         PureEd25519 => if list.len(sig) != 64 {
             return Error(Malformed)
         },
@@ -1926,11 +1962,8 @@ fn read_signature(der: Bytes, span: Span, alg: Signature) -> Result[Bytes, Parse
     Ok(clone(sig))
 }
 
-/// Reads one DER X.509 certificate with a P-256 or Ed25519 key, signed with ECDSA P-256
-/// SHA-256 or Ed25519. It checks the framing as DER, the version, a positive serial of at
-/// most 20 octets, matching inner and outer signature algorithms, the time forms of
-/// RFC 5280 section 4.1.2.5, extensions only in version 3 and no trailing bytes. It does
-/// not check the signature; see verify_certificate.
+/// Reads a DER X.509 certificate, including legacy signed serials and opaque
+/// algorithms. Parsing makes no claim about the signature or the chain.
 pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let end = list.len(der)
     let mut at = 0u64
@@ -1971,11 +2004,19 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     let Some(serial_span) = element(der, mut k, tbs.end, 0x02) else {
         return Error(Malformed)
     }
-    let Some(serial) = read_unsigned(der, serial_span) else {
+    let encoded = body(der, serial_span)
+    if list.is_empty(encoded) || list.len(encoded) > 20 {
         return Error(Malformed)
     }
-    if serial_span.end - serial_span.start > 20 || list.len(serial) == 1 && serial[0] == 0u8 {
-        return Error(Malformed)
+    let negative = encoded[0] >= 128u8
+    let serial = if negative {
+        if list.len(encoded) > 1 && encoded[0] == 255u8 && encoded[1] >= 128u8 {
+            return Error(Malformed)
+        }
+        clone(encoded)
+    } else {
+        let magnitude = read_unsigned(der, serial_span) ?=> |_| Malformed
+        clone(magnitude)
     }
     let Some(inner_alg) = element(der, mut k, tbs.end, 0x30) else {
         return Error(Malformed)
@@ -2052,8 +2093,9 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
     ) = take read
     Ok(ParsedCertificate(
         tbs: clone(list.slice(der, tbs_from, tbs_end)),
-        serial: clone(serial),
-        signature_algorithm: alg,
+        serial_negative: negative,
+        serial: take serial,
+        signature_algorithm: take alg,
         issuer: clone(list.slice(der, issuer_from, issuer_end)),
         subject: clone(list.slice(der, subject_from, subject_end)),
         subject_attrs: take subject_attrs,
@@ -2069,6 +2111,7 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] {
 
 fn verify(alg: Signature, key: Key, message: Bytes, signature: Bytes) -> bool {
     match key {
+        RawKey(..) => false,
         P256Key(point) => {
             if let EcdsaP256Sha256 = alg {
                 p256.verify_der(point, message, signature)
@@ -2086,10 +2129,22 @@ fn verify(alg: Signature, key: Key, message: Bytes, signature: Bytes) -> bool {
     }
 }
 
-/// Whether by's key signed cert. It checks only the signature, not names, validity or
-/// constraints; use `std.x509_key.verify_chain` for a path.
-pub fn verify_certificate(cert: ParsedCertificate, by: Key) -> bool {
-    verify(cert.signature_algorithm, by, cert.tbs, cert.signature)
+pub type Verification: key = Verified | WrongSignature | CannotVerify
+
+/// Checks the signature alone. Unknown algorithms and issuer keys have an
+/// explicit outcome. Only Verified establishes that the signature checked.
+pub fn verify_certificate(cert: ParsedCertificate, by: Key) -> Verification {
+    if let RawSignature(_) = cert.signature_algorithm {
+        return CannotVerify
+    }
+    if let RawKey(..) = by {
+        return CannotVerify
+    }
+    if verify(cert.signature_algorithm, by, cert.tbs, cert.signature) {
+        Verified
+    } else {
+        WrongSignature
+    }
 }
 
 // The extensions of an attribute SET holding one Extensions value.
@@ -2195,6 +2250,12 @@ pub fn parse_request(der: Bytes) -> Result[ParsedRequest, ParseError] {
         }
     }
     let signature = read_signature(der, bits, alg)?
+    if let RawSignature(_) = alg {
+        return Error(Unsupported)
+    }
+    if let RawKey(..) = public {
+        return Error(Unsupported)
+    }
     if !verify(alg, public, info_bytes, signature) {
         return Error(BadSignature)
     }
@@ -2205,7 +2266,7 @@ pub fn parse_request(der: Bytes) -> Result[ParsedRequest, ParseError] {
         subject_attrs: take subject_attrs,
         public: take public,
         extensions: take extensions,
-        signature_algorithm: alg,
+        signature_algorithm: take alg,
         signature: take signature,
     ))
 }

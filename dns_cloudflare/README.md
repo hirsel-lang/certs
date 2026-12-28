@@ -1,5 +1,7 @@
 # dns_cloudflare
 
+Set the provider endpoint with `endpoint(BASE)` for the default or pass an HTTPS base URL. The base includes the API path. The token must carry the matching host in its TLS send policy.
+
 Cloudflare DNS-01 challenge operations as a step function over a call value.
 The caller sends each request. The `certs` package uses this provider for
 `present`, `clear` and `lookup`.

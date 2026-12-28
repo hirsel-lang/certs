@@ -97,6 +97,7 @@ pkg_v1.Package(
         root_limit: Some(268435456),
         grants: [
             Dir("."),
+            Cred(parameter: "issuer", source: "synthetic-v1", policy: ""),
             Clock,
             Random,
             Telemetry,
@@ -151,6 +152,7 @@ pkg_v1.Package(
                 "hirsel.ai/certs@2/certs/ticket_place_rotates_and_serves_edge_snapshot",
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
+                        Cred(parameter: "issuer", source: "synthetic-v1", policy: ""),
                         Clock,
                         Random,
                         Telemetry,

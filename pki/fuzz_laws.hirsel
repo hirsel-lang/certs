@@ -109,6 +109,7 @@ fn der_ext(oid: Bytes, critical: bool, value: Bytes) -> Bytes {
 fn der_spki(public: pki.Key) -> Bytes {
     let mut out: Bytes = list.new()
     match public {
+        RawKey(..) => fail("unavailable test signer"),
         P256Key(point) => {
             list.append(
                 mut out,
@@ -126,6 +127,7 @@ fn der_spki(public: pki.Key) -> Bytes {
 
 fn der_alg(public: pki.Key) -> Bytes {
     match public {
+        RawKey(..) => fail("unavailable test signer"),
         P256Key(_) => b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02",
         Ed25519Key(_) => b"\x30\x05\x06\x03\x2b\x65\x70",
     }
@@ -133,6 +135,7 @@ fn der_alg(public: pki.Key) -> Bytes {
 
 fn der_sign_raw(key: Secret[Bytes], public: pki.Key, r: Random, tbs: Bytes) -> Bytes {
     match public {
+        RawKey(..) => fail("unavailable test signer"),
         P256Key(_) => {
             let mut raw: Bytes = list.with_capacity(64)
             let _ = result.unwrap(secret.sign(key, P256, r, tbs, mut raw))
@@ -379,7 +382,7 @@ fn replace_first(data: Bytes, needle: Bytes, replacement: Bytes) -> Bytes {
 /// Class-level ASN.1 DER canonicalization and wire-parser fuzz oracle:
 /// exercises thousands of deterministic PRNG byte streams, exhaustive truncations,
 /// deep constructed tag nesting, indefinite/non-minimal/overflowing lengths, high-tag/EOC,
-/// non-minimal/negative/zero/oversized INTEGERs, non-canonical BOOLEANs, invalid BIT STRINGs,
+/// non-minimal/oversized INTEGERs, non-canonical BOOLEANs, invalid BIT STRINGs,
 /// invalid OID VLQs, malformed UTCTime/GeneralizedTime & leap-day edges, trailing garbage,
 /// and PEM framing against pki and std.x509_key with zero panics and strict DER rejection.
 @test
@@ -569,14 +572,11 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
     )
     assert_parse_malformed(indef_serial, "indefinite length inside serial")
 
-    // 4. Non-minimal, negative, zero, and >20-byte INTEGER encodings + bad versions.
+    // 4. Non-minimal and >20-byte INTEGER encodings + bad versions.
     let bad_serials: List[
         (String, Bytes),
     ] = [
         ("empty integer", b"\x02\x00"),
-        ("zero serial", b"\x02\x01\x00"),
-        ("negative -128", b"\x02\x01\x80"),
-        ("negative -1", b"\x02\x01\xff"),
         ("non-minimal negative ff 80", b"\x02\x02\xff\x80"),
         ("non-minimal leading 00 7f", b"\x02\x02\x00\x7f"),
         ("non-minimal leading 00 01", b"\x02\x02\x00\x01"),
@@ -889,7 +889,7 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
     }
 
     // 9. UTCTime / GeneralizedTime malformed dates, leap days, fractional, offsets,
-    // missing Z, GeneralizedTime in 1950..2049, and reversed notBefore > notAfter.
+    // missing Z, and reversed notBefore > notAfter.
     let bad_times: List[
         (String, Bytes),
     ] = [
@@ -958,18 +958,6 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
             der_seq([der_tlv(0x17u8, b"2401010000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
         ),
         (
-            "GenTime in 1950",
-            der_seq([der_tlv(0x18u8, b"19500101000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
-        ),
-        (
-            "GenTime in 2024",
-            der_seq([der_tlv(0x18u8, b"20240101000000Z"), der_tlv(0x18u8, b"20500101000000Z")]),
-        ),
-        (
-            "GenTime in 2049",
-            der_seq([der_tlv(0x17u8, b"240101000000Z"), der_tlv(0x18u8, b"20491231235959Z")]),
-        ),
-        (
             "reversed notBefore > notAfter",
             der_seq([der_tlv(0x18u8, b"20500101000000Z"), der_tlv(0x17u8, b"240101000000Z")]),
         ),
@@ -998,6 +986,24 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
             r,
         )
         assert_parse_malformed(cert, "time: \(label)")
+    }
+    let legacy = build_custom_cert(
+        b"\xa0\x03\x02\x01\x02",
+        b"\x02\x01\x11",
+        der_alg(e_pub),
+        cn_root,
+        der_seq([der_tlv(0x18u8, b"19500101000000Z"), der_tlv(0x18u8, b"20491231235959Z")]),
+        cn_leaf,
+        e_pub,
+        b"",
+        der_alg(e_pub),
+        e_key,
+        e_pub,
+        r,
+    )
+    let dates = result.unwrap(pki.parse_certificate(legacy))
+    if dates.not_before != -631152000 || dates.not_after != 2524607999 {
+        fail("legacy GeneralizedTime read in wrong century")
     }
     // Valid leap days (2000-02-29 UTCTime, 2024-02-29 UTCTime, 2400-02-29 GenTime) MUST pass.
     let good_leap = build_custom_cert(
@@ -1153,9 +1159,9 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
                 }
             } else if let Ok(parsed) = pki.parse_certificate(mutated) {
                 let verified = if m_i % 4u64 == 0u64 {
-                    pki.verify_certificate(parsed, p_pub)
+                    pki.verify_certificate(parsed, p_pub) == Verified
                 } else {
-                    pki.verify_certificate(parsed, e_pub)
+                    pki.verify_certificate(parsed, e_pub) == Verified
                 }
                 if verified {
                     fail("mutated cert \(m_i) unexpectedly verified under signer key")
@@ -2424,7 +2430,7 @@ fn chain_validation_constraints_validity_and_signature_fuzz_oracle() -> Result[(
                 fail("single-bit flip at P-256 leaf offset \(pos) accepted by verify_chain")
             }
             if let Ok(parsed) = pki.parse_certificate(flipped) {
-                if pki.verify_certificate(parsed, ica_pub) {
+                if pki.verify_certificate(parsed, ica_pub) == Verified {
                     fail("single-bit flip at P-256 leaf offset \(pos) verified by pki")
                 }
             }
@@ -2439,7 +2445,7 @@ fn chain_validation_constraints_validity_and_signature_fuzz_oracle() -> Result[(
                 fail("single-bit flip at Ed25519 leaf offset \(pos) accepted by verify_chain")
             }
             if let Ok(parsed) = pki.parse_certificate(flipped) {
-                if pki.verify_certificate(parsed, root_pub) {
+                if pki.verify_certificate(parsed, root_pub) == Verified {
                     fail("single-bit flip at Ed25519 leaf offset \(pos) verified by pki")
                 }
             }

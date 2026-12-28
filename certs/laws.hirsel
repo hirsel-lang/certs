@@ -773,6 +773,7 @@ fn settings_with_dns(
     let token = result.unwrap(secret.seal(string.into_bytes("certs-law-token"), "redact(64)"))
     let mut grants: List[certs.DnsGrant] = list.new()
     let api: certs.DnsApi = Cloudflare(dns_cloudflare.Provider(
+        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
         zone_id: ZONE_ID,
         token: take token,
         ttl: 60u32,
@@ -787,6 +788,8 @@ fn settings_with_dns(
     }
     list.push(mut grants, take entry)
     let seed = certs.Seed(
+        binding: None,
+        supplied: list.new(),
         carrier: channel.sender(carrier),
         dns: take grants,
         keks: take keks,
@@ -1086,7 +1089,7 @@ type Carrying: send {
 
 fn carrying(take job: Carrying) waits {
     let Carrying(line: take line, tasks: tasks, inbox: take inbox, dns: take dns) = take job
-    certs.carrier(take line, tasks, take inbox, take dns)
+    certs.carrier("https://ca.test/dir", take line, tasks, take inbox, take dns)
 }
 
 // What the production carrier answers to `x` over `line`, once it has served it and
@@ -2213,8 +2216,8 @@ fn renew_budget(
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
     let (dns, _unused): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
     let mut config = law_config()
-    config.name_set = certs.Limit(count: PER_WINDOW, window_ms: WINDOW_MS)
-    config.failures = certs.Limit(count: 1000u64, window_ms: 3600000u64)
+    config.name_set = certs.Limit(active: true, count: PER_WINDOW, window_ms: WINDOW_MS)
+    config.failures = certs.Limit(active: true, count: 1000u64, window_ms: 3600000u64)
     let mut model = ca(r, false, Some(RETRY_AFTER_MS))
     let started = host.mono_ns(c)
     let place = start_place(
@@ -2901,6 +2904,7 @@ fn identity_row(peer: Ca, r: Random, kek: certs.Kek, serial: u64) -> certs.CertR
     let mut wrapped: Bytes = list.with_capacity(512u64)
     result.unwrap(secret.wrap(kek.key, peer.key, mut wrapped))
     certs.CertRow(
+        issuer: Some("https://ca.test/dir"),
         chain: issue(peer, r, serial),
         key_wrap: take wrapped,
         kek_gen: kek.gen,
@@ -3206,7 +3210,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
                 )?
                 let z = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
                     Ok(take v) => take v,
@@ -3244,7 +3248,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
                 )?
                 let z1 = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
                     Ok(take v) => take v,
@@ -3302,7 +3306,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
                 )?
                 let a = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
                     Ok(take v) => take v,
@@ -3340,7 +3344,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                 certs.apply_host_dns(
                     mut tx,
                     call_env.0,
-                    certs.ApplyHostDns(seq: 0u64, entries: clone(call_env.1)),
+                    certs.ApplyHostDns(supplied: list.new(), seq: 0u64, entries: clone(call_env.1)),
                 )?
                 match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
                     Ok(take v) => Ok(take v),
@@ -3424,5 +3428,119 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
     if served(dir, c, r, tasks) == None {
         fail(why(dir, c, r, tasks))
     }
+    Ok(())
+}
+
+fn reconcile_pair(
+    mut db: store.Db,
+    h: certs.Tables,
+    take pairs: List[certs.Supplied],
+) -> runner.EdgeCertificate waits {
+    let arg = certs.ApplyHostDns(seq: 0u64, entries: list.new(), supplied: take pairs)
+    let change = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(arg)),
+        fn(mut tx, e) -> Result[runner.EdgeCertificate, certs.Fault] {
+            certs.apply_host_dns(mut tx, e.0, e.1)?
+            let status = certs.status_of(tx, e.0, NAME, 1800000000000u64) ?=> |_| Store
+            let Some(card) = status else {
+                return Error(Store)
+            }
+            if card.not_after != Some(2082758400000u64)
+                || card.renew_at != None
+                || option.is_some(card.declaration)
+                || option.is_some(card.pending) {
+                fail("a supplied certificate acquired an ACME renewal or lost its expiry")
+            }
+            let Some(
+                expired,
+            ) = certs.status_of(tx, e.0, NAME, 2082758400000u64) ?=> |_| Store else {
+                return Error(Store)
+            }
+            if let Expired = expired.state {
+                ()
+            } else {
+                fail("expiry was not reported")
+            }
+            let Snapshot(snapshot) = certs.read_edge(tx, e.0) ?=> |_| Store else {
+                return Error(Store)
+            }
+            Ok(clone(snapshot.certificates[0u64]))
+        },
+    )
+    commit(mut db, take change)
+}
+
+/// A refused replacement cannot change either half of the edge snapshot.
+@test
+fn supplied_pair_replacement(
+    d: Dir,
+    c: Clock,
+    entropy: Random,
+    tasks: Tasks,
+) -> Result[(), ()] waits {
+    let dir = fresh_dir(d)
+    name_it(dir, c, entropy, tasks, Http01)
+    let r = provide.random(91u64)
+    let mut db = result.unwrap(store.open(tasks, dir, c, entropy, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
+    let keks: List[
+        certs.Kek,
+    ] = [
+        certs.Kek(
+            gen: 7u32,
+            key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
+        ),
+    ]
+    let old = tls_identity_peer(r)
+    let next = tls_identity_peer(r)
+    let a = issue(old, r, 1u64)
+    let b = issue(next, r, 2u64)
+    let now = 1800000000000u64
+    let pair = result.unwrap(certs.supply(NAME, clone(a), old.key, keks, r, now))
+    let before = reconcile_pair(mut db, h, [take pair])
+    if before.chain != a || before.kek_gen != 7u32 || before.name != NAME {
+        fail("supplied row did not reach Front")
+    }
+    if result.is_ok(certs.supply(NAME, clone(b), old.key, keks, r, now))
+        || result.is_ok(certs.supply(NAME, clone(b), next.key, keks, r, 2082758400000u64))
+        || result.is_ok(certs.supply("wrong.test", clone(b), next.key, keks, r, now)) {
+        fail("accepted a mismatched, expired or uncovered pair")
+    }
+    let unchanged = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, handles) -> Result[Option[certs.CertRow], store.Error] {
+            certs.certificate(tx, handles, NAME)
+        },
+    )
+    let kept = option.unwrap(commit(mut db, take unchanged))
+    if kept.chain != a || kept.key_wrap != before.key_wrap {
+        fail("refusal changed the old pair")
+    }
+    let replacement = result.unwrap(certs.supply(NAME, clone(b), next.key, keks, r, now))
+    let after = reconcile_pair(mut db, h, [take replacement])
+    if after.chain != b || after.key_wrap == before.key_wrap {
+        fail("mixed certificate revisions")
+    }
+    let server = std
+        .https
+        .edge([std.https.Kek(generation: 7u32, key: secret.share(keks[0u64].key))])
+    result
+        .unwrap(std.https.install(
+        server,
+        std.https.Row(
+            name: NAME,
+            chain: clone(after.chain),
+            key_wrap: clone(after.key_wrap),
+            kek_gen: after.kek_gen,
+            not_after_ns: after.not_after_ms * 1000000u64,
+        ),
+        r,
+        now * 1000000u64,
+    ))
+    result.unwrap(store.close(take db))
     Ok(())
 }

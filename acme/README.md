@@ -29,14 +29,13 @@ pub fn step(take o: Order, k: Key, r: Random, take reply: Response) -> Result[(O
     and `ProfileUnavailable` leave it `Dead`.
 
 Construct an order subject with `dns_names`, `ip_addresses`, or the single-name
-`parse_subject` parser. DNS subjects can select a profile. IP subjects always use
-`shortlived` and take an `IpChallenge` of either HTTP-01 or TLS-ALPN-01. An
+`parse_subject` parser. DNS subjects can select a profile. IP subjects use the optional `Account.ip_profile` and take an `IpChallenge` of either HTTP-01 or TLS-ALPN-01. An
 unadvertised profile ends the order with `ProfileUnavailable`.
 
 A `Response` is the status, the `Replay-Nonce`, `Location` and `Retry-After` headers and
 the body. `Key` is the account key as a std key handle with its public point: every
 signature is made by `secret.sign`, and the package never sees key bytes. New-account
-requests are signed with `jwk`, every later request with the account URL as `kid`.
+requests are signed with `jwk`, every later request with the account URL as `kid`. The optional `Key.binding` supplies the external account id and a MAC secret for the RFC 8555 section 7.3.4 nested HS256 JWS. Lookup requests omit the binding.
 
 `step` handles a `badNonce` refusal itself: it returns the same step signed again with
 the nonce from the refusal. `at(o)` names the step an order is at.

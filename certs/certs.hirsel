@@ -16,9 +16,13 @@ pub type Deferred: codec + send {
 
 /// A count of events in a trailing window.
 pub type Limit: codec + send {
+    active: bool,
     count: u64,
     window_ms: u64
 }
+
+/// The built-in rate budget set. `Unmetered` means that no budget is applied.
+pub type BudgetPreset: codec + key + send = LetsEncrypt | Unmetered
 
 /// The `place.certs.*` settings. `contact` and `terms_agreed` have no default: without
 /// both no account is created and no order starts.
@@ -26,6 +30,7 @@ pub type Config: codec + send {
     directory: String,
     contact: Option[String],
     terms_agreed: bool,
+    budget_preset: BudgetPreset,
     retry_initial_ms: u64,
     retry_max_ms: u64,
     orders: Limit,
@@ -40,12 +45,13 @@ pub fn defaults() -> Config {
         directory: "https://acme-v02.api.letsencrypt.org/directory",
         contact: None,
         terms_agreed: false,
+        budget_preset: LetsEncrypt,
         retry_initial_ms: 60000u64,
         retry_max_ms: 21600000u64,
-        orders: Limit(count: 150u64, window_ms: 10800000u64),
-        domain: Limit(count: 25u64, window_ms: 604800000u64),
-        name_set: Limit(count: 2u64, window_ms: 604800000u64),
-        failures: Limit(count: 3u64, window_ms: 3600000u64),
+        orders: Limit(active: true, count: 150u64, window_ms: 10800000u64),
+        domain: Limit(active: true, count: 25u64, window_ms: 604800000u64),
+        name_set: Limit(active: true, count: 2u64, window_ms: 604800000u64),
+        failures: Limit(active: true, count: 3u64, window_ms: 3600000u64),
         dns_wait_ms: 600000u64,
     )
 }
@@ -53,12 +59,16 @@ pub fn defaults() -> Config {
 /// A budget as its setting gives it: `count` events in a trailing window of `window_s`
 /// seconds.
 pub type LimitSetting {
+    /// False switches this individual budget off.
+    enabled: Option[bool],
     count: u64,
     window_s: u64
 }
 
 /// `place.certs.budget.*`.
 pub type BudgetSettings {
+    /// Defaults to `letsencrypt` for the Let's Encrypt directory and `none` for every other CA.
+    preset: Option[String],
     /// Defaults to 150 in 10,800 s: new orders per directory.
     orders: Option[LimitSetting],
     /// Defaults to 25 in 604,800 s: new orders per registered domain.
@@ -84,43 +94,113 @@ pub type Settings {
     budget: Option[BudgetSettings],
 }
 
-fn limit_of(setting: Option[LimitSetting], otherwise: Limit) -> Limit {
-    match setting {
-        Some(
-            given,
-        ) => Limit(count: given.count, window_ms: int.saturating_mul(given.window_s, 1000u64)),
-        None => otherwise,
+/// A named directory selects the defaults unless the operator chooses a preset.
+pub fn select_directory(
+    mut config: Config,
+    directory: String,
+    preset: Option[String],
+) -> Result[(), String] {
+    if !valid_directory(directory) {
+        return Error("host.certs.directory")
+    }
+    let le = match view preset {
+        Some(name) => if name == "letsencrypt" {
+            true
+        } else if name == "none" {
+            false
+        } else {
+            return Error("host.certs.budget.preset")
+        },
+        None => directory == "https://acme-v02.api.letsencrypt.org/directory"
+            || directory == "https://acme-staging-v02.api.letsencrypt.org/directory",
+    }
+    config.directory = string.from(directory)
+    config.budget_preset = if le {
+        LetsEncrypt
+    } else {
+        Unmetered
+    }
+    config.orders.active = le
+    config.domain.active = le
+    config.name_set.active = le
+    config.failures.active = le
+    Ok(())
+}
+
+pub fn ip_profile(config: Config) -> Option[String] {
+    match config.budget_preset {
+        LetsEncrypt => Some("shortlived"),
+        Unmetered => None,
     }
 }
 
-fn resolve(settings: Settings) -> Config {
+fn milliseconds(seconds: u64, setting: String) -> Result[u64, String] {
+    if seconds == 0u64 || seconds > 18446744073709551u64 {
+        return Error(string.from(setting))
+    }
+    Ok(seconds * 1000u64)
+}
+
+fn limit_of(
+    setting: Option[LimitSetting],
+    otherwise: Limit,
+    field: String,
+) -> Result[Limit, String] {
+    let Some(given) = view setting else {
+        return Ok(clone(otherwise))
+    }
+    if given.enabled == Some(false) {
+        let mut off = clone(otherwise)
+        off.active = false
+        return Ok(take off)
+    }
+    Ok(Limit(active: true, count: given.count, window_ms: milliseconds(given.window_s, field)?))
+}
+
+pub fn resolve(settings: Settings) -> Result[Config, String] {
     let mut config = defaults()
-    if let Some(directory) = view settings.directory {
-        config.directory = clone(directory)
+    let directory = match view settings.directory {
+        Some(url) => string.from(url),
+        None => clone(config.directory),
     }
-    config.contact = clone(settings.contact)
-    if let Some(agreed) = settings.terms_agreed {
-        config.terms_agreed = agreed
+    let preset = match view settings.budget {
+        Some(b) => clone(b.preset),
+        None => None,
     }
+    select_directory(mut config, directory, preset)?
+    if let Some(contact) = view settings.contact {
+        let Ok(uri) = std.uri.parse(contact) else {
+            return Error("host.certs.contact")
+        }
+        if uri.scheme == None || uri.path.start == uri.path.end {
+            return Error("host.certs.contact")
+        }
+        config.contact = Some(string.from(contact))
+    }
+    config.terms_agreed = settings.terms_agreed == Some(true)
     if let Some(seconds) = settings.retry_initial_s {
-        config.retry_initial_ms = int.saturating_mul(seconds, 1000u64)
+        config.retry_initial_ms = milliseconds(seconds, "host.certs.retry_initial_s")?
     }
     if let Some(seconds) = settings.retry_max_s {
-        config.retry_max_ms = int.saturating_mul(seconds, 1000u64)
+        config.retry_max_ms = milliseconds(seconds, "host.certs.retry_max_s")?
+    }
+    if config.retry_max_ms < config.retry_initial_ms {
+        return Error("host.certs.retry_max_s")
     }
     if let Some(budget) = view settings.budget {
-        config.orders = limit_of(budget.orders, config.orders)
-        config.domain = limit_of(budget.domain, config.domain)
-        config.name_set = limit_of(budget.name_set, config.name_set)
-        config.failures = limit_of(budget.failures, config.failures)
+        config.orders = limit_of(budget.orders, config.orders, "host.certs.budget.orders")?
+        config.domain = limit_of(budget.domain, config.domain, "host.certs.budget.domain")?
+        config.name_set = limit_of(budget.name_set, config.name_set, "host.certs.budget.name_set")?
+        config.failures = limit_of(budget.failures, config.failures, "host.certs.budget.failures")?
     }
-    config
+    Ok(take config)
 }
 
-/// Reads the `place.certs` settings into the Place's `Config`.
-pub fn read_config(input: Bytes, limits: std.data.Limits) -> Result[Config, std.data.Report] {
+/// Reads the Place's certificate policy.
+pub fn read_config(input: Bytes, limits: std.data.Limits) -> Result[Config, String] {
     let witness: std.data.Witness[Settings] = std.data.witness("certs")
-    Ok(resolve(std.data.decode(witness, input, limits)?))
+    let settings = std.data.decode(witness, input, limits) ?=> |_| "host.certs"
+    resolve(settings)
 }
 
 pub type Fault: codec + send = Store | Trigger | Kek | Key | Csr
@@ -143,6 +223,8 @@ type NameRow: codec + send {
 /// serving key as a `wrap` blob under the edge KEK of generation `kek_gen`; it binds
 /// `tls_serve` and `sign(p256)`, and each reader narrows at `unwrap` (CERT-6).
 pub type CertRow: codec + send {
+    /// None denotes an operator pair. Only its issuing CA may receive ARI and replaces.
+    issuer: Option[String],
     chain: Bytes,
     key_wrap: Bytes,
     kek_gen: u32,
@@ -150,6 +232,158 @@ pub type CertRow: codec + send {
     not_after: u64,
     renew_at: u64,
     ari: Option[acme.Window]
+}
+
+/// Only the result of a successful Front installation proof can enter host
+/// reconciliation. The Store chooses its current wrapping generation at commit.
+pub opaque type Supplied: codec + send {
+    name: String,
+    chain: Bytes,
+    wraps: List[(u32, Bytes)],
+    not_before: u64,
+    not_after: u64
+}
+
+pub fn provided(pairs: List[Supplied], name: String) -> bool {
+    for pair in pairs {
+        if pair.name == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Import unencrypted PKCS#8 DER. Select the same signing algorithms as Front.
+pub fn supply_pkcs8(
+    name: String,
+    take chain: Bytes,
+    take pkcs8: Bytes,
+    keks: List[Kek],
+    random: Random,
+    now_ms: u64,
+) -> Result[Supplied, String] waits {
+    let der = leaf(chain) ?=> |_| "chain"
+    let (kind, uses) = match std.x509_key.read(der) {
+        P256(_) => ("P-256", "tls_serve sign(p256)"),
+        Ed25519(_) => ("Ed25519", "tls_serve sign(ed25519)"),
+        P384(_) => return Error("unsupported leaf key P-384"),
+        Invalid => {
+            let span = std.x509_key.spki_range(der) ?=> |_| "invalid leaf"
+            let mut at = span.start
+            let spki = element(der, mut at, span.end, 0x30) ?=> |_| "invalid leaf key"
+            at = spki.start
+            let algorithm = element(der, mut at, spki.end, 0x30) ?=> |_| "invalid leaf key"
+            at = algorithm.start
+            let id = element(der, mut at, algorithm.end, 0x06) ?=> |_| "invalid leaf key"
+            let oid = list.slice(der, id.start, id.end)
+            if oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
+                || oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a" {
+                return Error("unsupported leaf key RSA")
+            }
+            return Error(
+                "unsupported leaf key \(list.slice(der, algorithm.start, algorithm.end):x)",
+            )
+        },
+    }
+    let key = secret.seal(take pkcs8, uses) ?=> |_| "invalid \(kind) PKCS#8"
+    Ok(
+        supply(name, take chain, key, keks, random, now_ms)
+            ?=> |_| "\(kind) certificate or key proof failed",
+    )
+}
+
+pub fn supply(
+    name: String,
+    take chain: Bytes,
+    key: Secret[Bytes],
+    keks: List[Kek],
+    random: Random,
+    now_ms: u64,
+) -> Result[Supplied, Fault] waits {
+    let der = leaf(chain) ?=> |_| Key
+    let (start, end) = validity(der) ?=> |_| Key
+    if now_ms < start || now_ms >= end || end > 18446744073709u64 {
+        return Error(Key)
+    }
+    let mut wraps: List[(u32, Bytes)] = list.new()
+    for kek in keks {
+        let mut wrapped: Bytes = list.with_capacity(WRAP_BYTES)
+        let _ = secret.wrap(kek.key, key, mut wrapped) ?=> |_| Kek
+        if list.is_empty(wraps) {
+            let proof = std
+                .https
+                .edge([std.https.Kek(generation: kek.gen, key: secret.share(kek.key))])
+            std.https.install(
+                proof,
+                std.https.Row(
+                    name: string.from(name),
+                    chain: clone(chain),
+                    key_wrap: clone(wrapped),
+                    kek_gen: kek.gen,
+                    not_after_ns: end * 1000000u64,
+                ),
+                random,
+                now_ms * 1000000u64,
+            )
+                ?=> |_| Key
+        }
+        list.push(mut wraps, (kek.gen, take wrapped))
+    }
+    if list.is_empty(wraps) {
+        return Error(Kek)
+    }
+    Ok(Supplied(
+        name: string.from(name),
+        chain: take chain,
+        wraps: take wraps,
+        not_before: start,
+        not_after: end,
+    ))
+}
+
+fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), Fault] {
+    let name = string.from(pair.name)
+    let Some(_) = stored(store.fetch(tx, h.names, name))? else {
+        return Ok(())
+    }
+    let now = store.info(mut tx).at
+    if now < pair.not_before || now >= pair.not_after {
+        return Ok(())
+    }
+    let mut newest = 0u32
+    for (gen, _) in pair.wraps {
+        newest = order.max(newest, gen)
+    }
+    let current = wrapping(mut tx, h, Some(newest))?
+    for (gen, wrapped) in pair.wraps {
+        if gen == current {
+            if let Some(row) = stored(store.fetch(tx, h.orders, name))? {
+                for route in row.routes {
+                    let _ = stored(store.delete(mut tx, h.challenges, route))?
+                }
+            }
+            let _ = stored(store.delete(mut tx, h.orders, name))?
+            let _ = stored(store.delete(mut tx, h.rechecks, name))?
+            let _ = stored(store.delete(mut tx, h.armed, name))?
+            // Zero is reserved for a supplied pair. It has no renewal or ARI clock.
+            return stored(store.put(
+                mut tx,
+                h.certs,
+                name,
+                CertRow(
+                    issuer: None,
+                    chain: clone(pair.chain),
+                    key_wrap: clone(wrapped),
+                    kek_gen: gen,
+                    not_before: pair.not_before,
+                    not_after: pair.not_after,
+                    renew_at: 0u64,
+                    ari: None,
+                ),
+            ))
+        }
+    }
+    Error(Kek)
 }
 
 type Live: codec + send {
@@ -387,10 +621,20 @@ pub fn status_of(
         }
     }
     let (not_after, renew_at): (Option[u64], Option[u64]) = match view served {
-        Some(cert) => (Some(cert.not_after), Some(cert.renew_at)),
+        Some(cert) => (
+            Some(cert.not_after),
+            if cert.issuer == None {
+                None
+            } else {
+                Some(cert.renew_at)
+            },
+        ),
         None => (None, None),
     }
-    let declaration = if acme.challenge_for(named.subject) == Dns01
+    let declaration = if !(
+        not_after != None && renew_at == None && store.fetch(tx, h.armed, name)? == None
+    )
+        && acme.challenge_for(named.subject) == Dns01
         && zone_entry(tx, h, name)? == None {
         Some(NoDnsProvider(clone(name)))
     } else {
@@ -518,23 +762,8 @@ pub fn write_edge_names(
             return Error(CatalogChanged)
         }
         if declarations.position <= position {
-            let mut needs_dns = false
-            {
-                let mut existing = store.range(tx, h.names, Unbounded, Unbounded)
-                    ?=> |_| StoreRefused
-                while let Some(
-                    (take name, take row),
-                ) = projected(store.next_in(tx, mut existing))? {
-                    if acme.challenge_for(row.subject) == Dns01
-                        && projected(zone_entry(tx, h, name))? == None {
-                        needs_dns = true
-                        break
-                    }
-                }
-            }
-            if needs_dns {
-                arm_host_dns(mut tx, h) ?=> |_| StoreRefused
-            }
+            // The host can restart with new certificates at the same catalog position.
+            arm_host_dns(mut tx, h) ?=> |_| StoreRefused
             return Ok(())
         }
     }
@@ -614,6 +843,7 @@ pub type SyncHostDns: codec + send {
 }
 
 pub type ApplyHostDns: codec + send {
+    supplied: List[Supplied],
     seq: u64,
     entries: List[String]
 }
@@ -685,10 +915,19 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
     if arg.seq != 0u64 && stored(store.fetch(tx, h.armed, HOST_DNS_ARM_KEY))? != Some(arg.seq) {
         return Ok(())
     }
+    let mut released: List[String] = list.new()
     let mut blocked: List[String] = list.new()
     {
         let mut names = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| Store
         while let Some((take name, row)) = stored(store.next_in(tx, mut names))? {
+            if provided(arg.supplied, name) {
+                continue
+            }
+            if let Some(cert) = stored(store.fetch(tx, h.certs, name))? {
+                if cert.issuer == None && stored(store.fetch(tx, h.armed, name))? == None {
+                    list.push(mut released, clone(name))
+                }
+            }
             if acme.challenge_for(row.subject) == Dns01
                 && stored(zone_entry(tx, h, name))? == None {
                 list.push(mut blocked, take name)
@@ -698,6 +937,12 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
     store.rollback_writes_on_error(
         mut tx,
         scoped fn(mut draft: store.Tx) -> Result[(), Fault] {
+            for supplied in arg.supplied {
+                publish_supplied(mut draft, h, supplied)?
+            }
+            for name in released {
+                arm(mut draft, h, name, AfterCommit)?
+            }
             if list.len(arg.entries) == 1u64 {
                 let entry: String = string.from(arg.entries[0u64])
                 if stored(store.fetch(draft, h.dns, DEFAULT_DNS_ZONE))? != Some(clone(entry)) {
@@ -748,7 +993,7 @@ fn sync_host_dns(
     let _ = runner.steps.run(
         g.context,
         take allowed,
-        ApplyHostDns(seq: arg.seq, entries: take entries),
+        ApplyHostDns(seq: arg.seq, entries: take entries, supplied: clone(g.seed.supplied)),
         host_dns_run,
     )
     Ok(())
@@ -879,7 +1124,20 @@ pub type Kek: send {
 
 /// What a run is granted: the carrier, the DNS provider entries, every generation of the
 /// edge KEK this host holds, and the settings.
+pub fn binding(kid: String, take key: Bytes) -> Result[acme.ExternalAccount, String] {
+    if kid == "" {
+        return Error("host.certs.eab_kid")
+    }
+    if list.len(key) < 32u64 {
+        return Error("host.certs.eab_key_file")
+    }
+    let mac = secret.seal(take key, "mac") ?=> |_| "host.certs.eab_key_file"
+    Ok(acme.ExternalAccount(kid: string.from(kid), mac: take mac))
+}
+
 pub type Seed: send {
+    binding: Option[acme.ExternalAccount],
+    supplied: List[Supplied],
     carrier: Sender[Exchange],
     dns: List[DnsGrant],
     keks: List[Kek],
@@ -905,6 +1163,8 @@ fn seed_copy(s: Seed) -> Seed {
         )
     }
     Seed(
+        binding: acme.share_binding(s.binding),
+        supplied: list.new(),
         carrier: channel.sender(s.carrier),
         dns: take dns,
         keks: take keks,
@@ -946,7 +1206,9 @@ fn make_grants(
     unused_handles: Tables,
     ctx: runner.TriggerContext,
 ) -> Result[Grants, Capacity] {
-    Ok(Grants(context: runner.share_trigger_context(ctx), seed: seed_copy(seed)))
+    let mut granted = seed_copy(seed)
+    granted.supplied = clone(seed.supplied)
+    Ok(Grants(context: runner.share_trigger_context(ctx), seed: take granted))
 }
 
 fn carry(
@@ -1079,11 +1341,18 @@ fn exchange(
     a: Outbound,
     looking: bool,
 ) -> Result[Stepped, Fault] waits {
+    if acme.directory(o) != p.config.directory {
+        return Error(Key)
+    }
     let Some(at) = kek_at(p, a.account_gen) else {
         return Error(Kek)
     }
     let signer = secret.unwrap(p.keks[at].key, a.account_wrap, "sign(p256)") ?=> |_| Kek
-    let k = acme.Key(secret: take signer, public: clone(a.account_public))
+    let k = acme.Key(
+        binding: acme.share_binding(p.binding),
+        secret: take signer,
+        public: clone(a.account_public),
+    )
     let request = match acme.request(o, k, p.random) {
         Ok(take made) => take made,
         Error(_) => return Ok(Stepped(order: take o, next: Unreadable)),
@@ -1335,6 +1604,9 @@ fn closed(
     limit: Limit,
     now: u64,
 ) -> Result[Option[u64], Fault] {
+    if !limit.active {
+        return Ok(None)
+    }
     let live = events(tx, h, key, limit, now)?
     if limit.count == 0u64 {
         return Ok(Some(int.saturating_add(now, limit.window_ms)))
@@ -1346,9 +1618,16 @@ fn closed(
 }
 
 fn count(mut tx: store.Tx, h: Tables, key: String, limit: Limit, now: u64) -> Result[(), Fault] {
+    if !limit.active {
+        return Ok(())
+    }
     let mut live = events(tx, h, key, limit, now)?
     list.push(mut live, now)
     stored(store.put(mut tx, h.budget, key, live))
+}
+
+fn budget_key(config: Config, scope: String) -> String {
+    "\(scope)/\(config.directory)"
 }
 
 // The budget an order without `replaces` must pass before it starts.
@@ -1362,10 +1641,14 @@ fn order_budget(
     if let Some(until) = closed(tx, h, joined("orders/", config.directory), config.orders, now)? {
         return Ok(Some(Deferred(by: Orders, until_ms: until)))
     }
-    if let Some(until) = closed(tx, h, domain_bucket(name), config.domain, now)? {
+    if let Some(
+        until,
+    ) = closed(tx, h, budget_key(config, domain_bucket(name)), config.domain, now)? {
         return Ok(Some(Deferred(by: Domain, until_ms: until)))
     }
-    if let Some(until) = closed(tx, h, joined("name/", name), config.name_set, now)? {
+    if let Some(
+        until,
+    ) = closed(tx, h, budget_key(config, joined("name/", name)), config.name_set, now)? {
         return Ok(Some(Deferred(by: NameSet, until_ms: until)))
     }
     Ok(None)
@@ -1379,8 +1662,8 @@ fn count_order(
     now: u64,
 ) -> Result[(), Fault] {
     count(mut tx, h, joined("orders/", config.directory), config.orders, now)?
-    count(mut tx, h, domain_bucket(name), config.domain, now)?
-    count(mut tx, h, joined("name/", name), config.name_set, now)
+    count(mut tx, h, budget_key(config, domain_bucket(name)), config.domain, now)?
+    count(mut tx, h, budget_key(config, joined("name/", name)), config.name_set, now)
 }
 
 // What must hold before the order's next request starts: a new order without `replaces`
@@ -1402,7 +1685,9 @@ fn gate(
         count_order(mut tx, h, name, config, now)?
     }
     if next == MarkReady {
-        if let Some(until) = closed(tx, h, joined("failures/", name), config.failures, now)? {
+        if let Some(
+            until,
+        ) = closed(tx, h, budget_key(config, joined("failures/", name)), config.failures, now)? {
             return Ok(Some(Deferred(by: Failures, until_ms: until)))
         }
     }
@@ -1513,7 +1798,7 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
         arm(mut tx, h, a.name, At(int.saturating_add(now, a.config.retry_max_ms)))?
         return Ok(Stop(Unconfigured))
     }
-    let row: OrderRow = match stored(store.fetch(tx, h.orders, a.name))? {
+    let mut row: OrderRow = match stored(store.fetch(tx, h.orders, a.name))? {
         Some(take saved) => take saved,
         None => OrderRow(
             live: None,
@@ -1530,10 +1815,16 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
         arm(mut tx, h, a.name, At(row.retry_at))?
         return Ok(Stop(Waiting(row.retry_at)))
     }
-    if let Some(held) = view row.held {
-        if held.until_ms > now {
-            arm(mut tx, h, a.name, At(held.until_ms))?
-            return Ok(Stop(Waiting(held.until_ms)))
+    // A held request passes the current gate again. Its preset can have
+    // changed while the independent failure deadline above remains binding.
+    if let Some(live) = view row.live {
+        if acme.directory(live.order) != a.config.directory {
+            for route in row.routes {
+                let _ = stored(store.delete(mut tx, h.challenges, route))?
+            }
+            row.routes = list.new()
+            row.live = None
+            row.no_replaces = false
         }
     }
     let resumable: Option[(acme.Order, Signer)] = match view row.live {
@@ -1561,7 +1852,9 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     }
     let served = stored(store.fetch(tx, h.certs, a.name))?
     if let Some(cert) = view served {
-        if row.attempt == 0u32 && now < cert.renew_at {
+        if row.attempt == 0u32
+            && cert.issuer == Some(clone(a.config.directory))
+            && now < cert.renew_at {
             let mut due = cert.renew_at
             if let Some((at, take ask)) = stored(store.fetch(tx, h.rechecks, a.name))? {
                 if at <= now {
@@ -1590,15 +1883,18 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     let mut replaces: Option[String] = None
     if !row.no_replaces {
         if let Some(cert) = view served {
-            if let Some(der) = leaf(cert.chain) {
-                replaces = acme.certificate_id(der)
+            if cert.issuer == Some(clone(a.config.directory)) {
+                if let Some(der) = leaf(cert.chain) {
+                    replaces = acme.certificate_id(der)
+                }
             }
         }
     }
     let mut contacts: List[String] = list.new()
-    list.push(mut contacts, clone(account.contact))
+    list.push(mut contacts, string.from(contact))
     let order = acme.order(
         acme.Account(
+            ip_profile: ip_profile(a.config),
             directory: clone(a.config.directory),
             contact: take contacts,
             terms_agreed: true,
@@ -1686,6 +1982,7 @@ fn install(
         h.certs,
         a.name,
         CertRow(
+            issuer: Some(clone(a.config.directory)),
             chain: clone(chain),
             key_wrap: clone(live.key_wrap),
             kek_gen: live.kek_gen,
@@ -1792,7 +2089,13 @@ fn advance(mut tx: store.Tx, h: Tables, a: Advance) -> Result[Verdict, Fault] {
                     clone(problem.kind)
                 },
                 Validation(_) => {
-                    count(mut tx, h, joined("failures/", a.name), a.config.failures, now)?
+                    count(
+                        mut tx,
+                        h,
+                        budget_key(a.config, joined("failures/", a.name)),
+                        a.config.failures,
+                        now,
+                    )?
                     string.from("validation")
                 },
                 OrderInvalid(_) => string.from("orderInvalid"),
@@ -2211,6 +2514,9 @@ fn process(
 }
 
 fn renew(g: Grants, caller: runner.Caller, take arg: Renew) -> Result[Outcome, Capacity] waits {
+    if provided(g.seed.supplied, arg.name) {
+        return Ok(Superseded)
+    }
     let mut allowed: Map[u64, Seed] = map.new()
     for index in 0u64 .. STEP_CAP {
         map.insert(mut allowed, index, seed_copy(g.seed))

@@ -252,3 +252,67 @@ pub fn https_text_matches(record: HttpsRecord, text: String) -> bool {
     }
     https_matches(record, priority, rest, "")
 }
+
+/// A fixed HTTPS provider base. Response data can only contribute path segments.
+pub opaque type Endpoint: send {
+    authority: String,
+    host: String,
+    path: String
+}
+
+pub fn endpoint(url: String) -> Result[Endpoint, ()] {
+    let uri = std.uri.parse(url) ?=> |_| ()
+    let Some(scheme) = uri.scheme else {
+        return Error(())
+    }
+    if string.slice(url, scheme.start, scheme.end) != "https" {
+        return Error(())
+    }
+    if let Some(_) = uri.userinfo {
+        return Error(())
+    }
+    if let Some(_) = uri.fragment {
+        return Error(())
+    }
+    if let Some(_) = uri.query {
+        return Error(())
+    }
+    let Some(raw) = uri.host else {
+        return Error(())
+    }
+    let span = match raw {
+        Name(s) | Ip6(s) => s
+    }
+    if span.start == span.end {
+        return Error(())
+    }
+    if let Some(_) = uri.port {
+        let Some(port) = std.uri.port_number(url, uri) else {
+            return Error(())
+        }
+        if port == 0u16 {
+            return Error(())
+        }
+    }
+    let mut host = string.new()
+    string.push_lower(mut host, string.slice(url, span.start, span.end))
+    let mut authority = string.new()
+    string.push_lower(mut authority, string.slice(url, scheme.end + 3u64, uri.path.start))
+    let mut path = string.from(string.slice(url, uri.path.start, uri.path.end))
+    if std.string.ends_with(path, "/") {
+        path = string.from(string.slice(path, 0u64, string.byte_len(path) - 1u64))
+    }
+    Ok(Endpoint(authority: take authority, host: take host, path: take path))
+}
+
+pub fn authority(e: Endpoint) -> View[String] in e {
+    e.authority
+}
+
+pub fn host_name(e: Endpoint) -> View[String] in e {
+    e.host
+}
+
+pub fn prefix(e: Endpoint) -> View[String] in e {
+    e.path
+}

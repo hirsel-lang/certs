@@ -37,6 +37,7 @@ pub type Endpoints: codec + send {
 /// order that starts with it set sends no new-account request.
 pub type Account: codec + send {
     directory: String,
+    ip_profile: Option[String],
     contact: List[String],
     terms_agreed: bool,
     url: Option[String]
@@ -148,7 +149,7 @@ pub fn ip_addresses(ips: List[Ip], challenge: IpChallenge) -> Result[OrderSubjec
     Ok(IpAddresses(ips: take stored, challenge: challenge))
 }
 
-/// Parse a single identifier at ingress, choosing the shortlived profile for an IP.
+/// Parse a single identifier. IP profiles are chosen by the account operator.
 pub fn parse_subject(name: String, challenge: Challenge) -> Result[OrderSubject, SubjectError] {
     if let Ok(ip) = std.net.parse_ip(name) {
         let kind: IpChallenge = match challenge {
@@ -205,8 +206,22 @@ pub opaque type Order: codec + send {
 
 /// The account key: a Secret with the sign(p256) use and its 65-byte uncompressed point.
 pub type Key {
+    binding: Option[ExternalAccount],
     secret: Secret[Bytes],
     public: Bytes
+}
+
+/// The CA's external account id and its HS256 key. Never stored in an Order.
+pub type ExternalAccount: send {
+    kid: String,
+    mac: Secret[Bytes]
+}
+
+pub fn share_binding(binding: Option[ExternalAccount]) -> Option[ExternalAccount] {
+    match view binding {
+        Some(b) => Some(ExternalAccount(kid: clone(b.kid), mac: secret.share(b.mac))),
+        None => None,
+    }
 }
 
 pub type Method: key = Get | Head | Post
@@ -282,10 +297,14 @@ pub fn order(
     )
 }
 
-fn selected_profile(subject: OrderSubject) -> Option[String] {
-    match view subject {
+pub fn directory(o: Order) -> View[String] in o {
+    o.account.directory
+}
+
+fn selected_profile(o: Order) -> Option[String] {
+    match view o.subject {
         DnsNames(profile: selected, ..) => clone(selected),
-        IpAddresses(..) => Some(string.from("shortlived")),
+        IpAddresses(..) => clone(o.account.ip_profile),
     }
 }
 
@@ -587,6 +606,10 @@ fn post(
     }
     string.push(mut header, "}")
     let signer = std.jwt.signer(Es256, r, secret.share(k.secret))
+    Ok(Request(method: Post, url: string.from(url), body: flattened(signer, header, payload)?))
+}
+
+fn flattened(signer: std.jwt.Signer, header: String, payload: String) -> Result[Bytes, Error] {
     let mut token = string.new()
     std.jwt.sign_jws(signer, mut token, header, string.as_bytes(payload)) ?=> Jws
     let b = string.as_bytes(token)
@@ -601,12 +624,18 @@ fn post(
     list.append(mut body, b"\",\"signature\":\"")
     list.append(mut body, list.slice(b, second + 1, end))
     list.append(mut body, b"\"}")
-    Ok(Request(method: Post, url: string.from(url), body: take body))
+    Ok(take body)
 }
 
-fn account_payload(a: Account, find: bool) -> String {
+fn account_payload(
+    a: Account,
+    find: bool,
+    k: Key,
+    r: Random,
+    url: String,
+) -> Result[String, Error] {
     if find {
-        return "{\"onlyReturnExisting\":true}"
+        return Ok("{\"onlyReturnExisting\":true}")
     }
     let mut out = string.from("{\"termsOfServiceAgreed\":")
     string.push(
@@ -626,8 +655,24 @@ fn account_payload(a: Account, find: bool) -> String {
         first = false
         std.json.push_quoted(mut out, c)
     }
-    string.push(mut out, "]}")
-    out
+    string.push(mut out, "]")
+    if let Some(binding) = view k.binding {
+        // RFC 8555 section 7.3.4. The nested JWS binds this account JWK to
+        // newAccount, with the CA's key id and without a replay nonce.
+        let mut header = string.from("{\"alg\":\"HS256\",\"kid\":")
+        std.json.push_quoted(mut header, binding.kid)
+        string.push(mut header, ",\"url\":")
+        std.json.push_quoted(mut header, url)
+        string.push(mut header, "}")
+        let mut jwk = string.new()
+        push_jwk(mut jwk, k.public)
+        let signer = std.jwt.signer(Hs256, r, secret.share(binding.mac))
+        let nested = flattened(signer, header, jwk)?
+        string.push(mut out, ",\"externalAccountBinding\":")
+        string.push(mut out, option.unwrap(string.view_utf8(nested)))
+    }
+    string.push(mut out, "}")
+    Ok(take out)
 }
 
 fn push_identifier(mut out: String, kind: String, value: String, mut first: bool) {
@@ -660,7 +705,7 @@ fn order_payload(o: Order) -> String {
         },
     }
     string.push(mut out, "]")
-    if let Some(selected) = selected_profile(o.subject) {
+    if let Some(selected) = selected_profile(o) {
         string.push(mut out, ",\"profile\":")
         std.json.push_quoted(mut out, selected)
     }
@@ -699,7 +744,14 @@ pub fn request(o: Order, k: Key, r: Random) -> Result[Request, Error] {
         EnsureAccount(
             endpoints: e,
             lookup_only: lookup,
-        ) => post(o, k, r, e.new_account, account_payload(o.account, lookup), true),
+        ) => post(
+            o,
+            k,
+            r,
+            e.new_account,
+            account_payload(o.account, lookup, k, r, e.new_account)?,
+            true,
+        ),
         CreateOrder(endpoints: e) => post(o, k, r, e.new_order, order_payload(o), false),
         Authorize(authz: authz, ..) => {
             if let Some(Pending(url: url, ..)) = view authz.pending {
@@ -1273,7 +1325,7 @@ fn advance(mut o: Order, public: Bytes, take reply: Response) -> Result[Moved, E
                 retry_after_ms: None,
                 body: take body,
             ))?
-            if let Some(take selected) = selected_profile(o.subject) {
+            if let Some(take selected) = selected_profile(o) {
                 if !std.list.contains(directory.profiles, selected) {
                     return Ok(Stop(ProfileUnavailable(take selected)))
                 }

@@ -469,6 +469,8 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
         let mut step_keks: List[Kek] = list.new()
         list.push(mut step_keks, Kek(gen: 1u32, key: secret.share(kek)))
         let step_seed = Seed(
+            binding: None,
+            supplied: list.new(),
             carrier: take ca_s,
             dns: list.new(),
             keks: take step_keks,

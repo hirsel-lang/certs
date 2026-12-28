@@ -18,6 +18,7 @@ const EXCHANGES: u64 = 4u64
 const CARRIER_BYTES: u64 = 33554432u64
 
 type Carry: send {
+    directory: String,
     line: certs.Line,
     tasks: Tasks,
     ca: Receiver[certs.Exchange],
@@ -29,6 +30,7 @@ type Carry: send {
 // The carrier ending stops the Place, so the entry ends and the host starts it again.
 fn carry(take c: Carry) waits {
     let Carry(
+        directory: take directory,
         line: take line,
         tasks: tasks,
         ca: take ca,
@@ -36,7 +38,7 @@ fn carry(take c: Carry) waits {
         halt: take halt,
         ended: take ended,
     ) = take c
-    certs.carrier(take line, tasks, take ca, take dns)
+    certs.carrier(directory, take line, tasks, take ca, take dns)
     let _ = channel.send(ended, ())
     let _ = channel.send(halt, ())
 }
@@ -101,7 +103,7 @@ fn grants_of(
             3u64
         } else {
             if let Some(directory) = std.string.strip_prefix(name, "--certs-directory=") {
-                config.directory = string.from(directory)
+                certs.select_directory(mut config, directory, None) ?=> |_| Exit(status: 78u8)
             } else if let Some(contact) = std.string.strip_prefix(name, "--certs-contact=") {
                 config.contact = Some(string.from(contact))
             } else if name == "--certs-terms-agreed" {
@@ -121,6 +123,7 @@ fn grants_of(
             Some(take held) => {
                 if fields == 2u64 {
                     Some(Cloudflare(dns_cloudflare.Provider(
+                        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
                         zone_id: string.from(zone),
                         token: take held,
                         ttl: TTL,
@@ -130,6 +133,7 @@ fn grants_of(
                         return Error(usage)
                     }
                     Some(Route53(dns_route53.Provider(
+                        endpoint: result.unwrap(dns_route53.endpoint(dns_route53.BASE)),
                         hosted_zone: string.from(zone),
                         credentials: std.cred.Credentials(
                             access_key_id: string.from(key_id),
@@ -215,6 +219,7 @@ pub fn serve(
                 tasks,
                 bytes CARRIER_BYTES,
                 Carry(
+                    directory: clone(seed.config.directory),
                     line: take line,
                     tasks: tasks,
                     ca: take ca,
@@ -331,6 +336,8 @@ fn serving_seed(
     let mut config = take base
     let dns = grants_of(a, rights, to_dns, c, mut config) ?=> Usage
     Ok(certs.Seed(
+        binding: None,
+        supplied: list.new(),
         carrier: channel.sender(to_ca),
         dns: take dns,
         keks: take keks,

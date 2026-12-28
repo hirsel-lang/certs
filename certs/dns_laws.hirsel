@@ -358,6 +358,7 @@ fn route53_polling(poll_ms: u64) -> certs.DnsApi {
     let root = result
         .unwrap(secret.seal(string.into_bytes("wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"), "kdf"))
     Route53(dns_route53.Provider(
+        endpoint: result.unwrap(dns_route53.endpoint(dns_route53.BASE)),
         hosted_zone: "Z1D633PJN98FT9",
         credentials: std.cred.Credentials(
             access_key_id: "AKIDEXAMPLE",
@@ -455,6 +456,7 @@ fn create_body() -> String {
 fn cloudflare() -> certs.DnsApi {
     let token = result.unwrap(secret.seal(string.into_bytes("cloudflare-law-token"), "redact(64)"))
     Cloudflare(dns_cloudflare.Provider(
+        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
         zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
         token: take token,
         ttl: 60u32,

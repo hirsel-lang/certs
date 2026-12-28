@@ -11,6 +11,7 @@ pub type DnsExchange: send {
 
 /// A granted DNS provider: its API and the carrier its requests leave by.
 pub opaque type DnsProvider: send {
+    refresh: Option[Cred],
     api: DnsApi,
     carrier: Sender[DnsExchange],
     clock: Clock
@@ -21,7 +22,7 @@ pub fn txt_provider(
     take send_requests: Sender[DnsExchange],
     clock: Clock,
 ) -> DnsProvider {
-    DnsProvider(api: take api, carrier: take send_requests, clock)
+    DnsProvider(refresh: None, api: take api, carrier: take send_requests, clock)
 }
 
 pub type AddressZone: send =
@@ -98,7 +99,12 @@ fn share_provider(p: DnsProvider) -> DnsProvider {
         Route53(r) => Route53(dns_route53.share(r)),
         Cloudflare(c) => Cloudflare(dns_cloudflare.share(c)),
     }
-    DnsProvider(api: take api, carrier: channel.sender(p.carrier), clock: p.clock)
+    DnsProvider(
+        refresh: p.refresh,
+        api: take api,
+        carrier: channel.sender(p.carrier),
+        clock: p.clock,
+    )
 }
 
 type TxtOp: codec + key + send = Publish | Withdraw | Inspect
@@ -177,6 +183,14 @@ fn alpn() -> List[Bytes] {
     take ids
 }
 
+/// Retain the platform grant for temporary credentials. The platform caches
+/// credentials until its refresh threshold and supplies fresh session tokens.
+pub fn renewable(take provider: DnsProvider, source: Cred) -> DnsProvider {
+    let mut p = take provider
+    p.refresh = Some(source)
+    take p
+}
+
 // Carries one Route 53 call until it is Done or Accepted, sleeping out each poll
 // interval. Overdue when `until` passes first, or would pass during the next sleep.
 fn route53_steps(
@@ -186,8 +200,12 @@ fn route53_steps(
     until: Until,
 ) -> Result[dns_route53.Next, DnsError] waits {
     let mut c = take call
+    let mut current = dns_route53.share(r)
     loop {
-        match dns_route53.next(r, c, p.clock) {
+        if let Some(source) = p.refresh {
+            current.credentials = std.cred.credentials(source, until) ?=> |_| Ungranted
+        }
+        match dns_route53.next(current, c, p.clock) {
             Send(take request, wait_ms) => {
                 if wait_ms > 0u64 {
                     let due = std.clock.deadline_after_ms(host.mono_ns(p.clock), wait_ms)

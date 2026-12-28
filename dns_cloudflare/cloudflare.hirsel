@@ -39,18 +39,32 @@ pub type Error: codec + send = Refused(u16, String) | Unreadable | Crowded | Out
 /// The granted provider entry: the zone's identifier and an API token with DNS edit
 /// permission on it, as the operator's Secret grant.
 pub type Provider: send {
+    endpoint: dns_records.Endpoint,
     zone_id: String,
     token: Secret[Bytes],
     ttl: u32
 }
 
-const BASE: String = "https://api.cloudflare.com/client/v4"
+pub const BASE: String = "https://api.cloudflare.com/client/v4"
 
 // The documented maximum page size of the DNS records list.
 const PAGE: u64 = 5000000u64
 
+pub fn endpoint(url: String) -> Result[dns_records.Endpoint, ()] {
+    dns_records.endpoint(url)
+}
+
+pub fn token_policy(endpoint: dns_records.Endpoint) -> String {
+    "tls_send(\(dns_records.host_name(endpoint)))"
+}
+
 pub fn share(p: Provider) -> Provider {
-    Provider(zone_id: clone(p.zone_id), token: secret.share(p.token), ttl: p.ttl)
+    Provider(
+        endpoint: clone(p.endpoint),
+        zone_id: clone(p.zone_id),
+        token: secret.share(p.token),
+        ttl: p.ttl,
+    )
 }
 
 type Phase: codec + send = Read | Create | Remove(String) | Finished(bool) | Broken(Error)
@@ -155,7 +169,9 @@ fn id_token(text: String) -> bool {
 }
 
 fn records(p: Provider) -> String {
-    let mut out = string.from(BASE)
+    let mut out = string.from("https://")
+    string.push(mut out, dns_records.authority(p.endpoint))
+    string.push(mut out, dns_records.prefix(p.endpoint))
     string.push(mut out, "/zones/")
     std.uri.encode(mut out, string.as_bytes(p.zone_id), Segment)
     string.push(mut out, "/dns_records")

@@ -1,5 +1,7 @@
 # dns_route53
 
+Set the provider endpoint with `endpoint(BASE)` for the default or pass an HTTPS base URL. The base includes the API path. SigV4 covers the configured authority and path, including change polling.
+
 Amazon Route 53 DNS-01 challenge operations as a step function over a call value.
 The caller sends each request. The `certs` package uses this provider for
 `present`, `clear` and `lookup`.

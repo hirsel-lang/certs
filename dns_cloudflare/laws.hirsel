@@ -29,6 +29,7 @@ fn request(
 fn address_records() -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
     let p = dns_cloudflare.Provider(
+        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
         zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
         token: take token,
         ttl: 60u32,
@@ -39,6 +40,25 @@ fn address_records() -> Result[(), ()] {
         }
     }
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
+    let mut proxy = dns_cloudflare.share(p)
+    proxy.endpoint = result.unwrap(dns_cloudflare.endpoint("https://dns.test:9443/custom/"))
+    let add = dns_cloudflare.address(proxy, zone, Present, "edge.example.org", V4(203, 0, 113, 9))
+    let _ = request(
+        proxy,
+        add,
+        "GET",
+        "https://dns.test:9443/custom/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records?type=A&name=edge.example.org&per_page=5000000",
+    )
+    for bad in [
+        "http://dns.test",
+        "https://dns.test@other.test",
+        "https://dns.test?next=other.test",
+        "https://dns.test:0",
+    ] {
+        if result.is_ok(dns_cloudflare.endpoint(bad)) {
+            fail("invalid API authority admitted")
+        }
+    }
     for name in ["notexample.org", "edge.example.org.attacker.net", "malformed..example.org"] {
         let denied = dns_cloudflare.address(p, zone, Present, name, V4(203, 0, 113, 9))
         if let Failed(OutsideZone) = dns_cloudflare.next(p, denied) {
@@ -133,11 +153,31 @@ fn address_records() -> Result[(), ()] {
 fn https_service_binding() -> Result[(), ()] {
     let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
     let p = dns_cloudflare.Provider(
+        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
         zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
         token: take token,
         ttl: 60u32,
     )
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
+    let mut proxy = dns_cloudflare.share(p)
+    proxy.endpoint = result.unwrap(dns_cloudflare.endpoint("https://dns.test:9443/custom/"))
+    let add = dns_cloudflare.address(proxy, zone, Present, "edge.example.org", V4(203, 0, 113, 9))
+    let _ = request(
+        proxy,
+        add,
+        "GET",
+        "https://dns.test:9443/custom/zones/023e105f4ecef8ad9ca31a8372d0c353/dns_records?type=A&name=edge.example.org&per_page=5000000",
+    )
+    for bad in [
+        "http://dns.test",
+        "https://dns.test@other.test",
+        "https://dns.test?next=other.test",
+        "https://dns.test:0",
+    ] {
+        if result.is_ok(dns_cloudflare.endpoint(bad)) {
+            fail("invalid API authority admitted")
+        }
+    }
     let binding = result.unwrap(dns_records.https_record(1u16, ".", [b"h3", b"h2"]))
     let denied = dns_cloudflare.https(p, zone, Present, "notexample.org", clone(binding))
     if let Failed(OutsideZone) = dns_cloudflare.next(p, denied) {
