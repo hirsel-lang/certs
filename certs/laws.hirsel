@@ -3185,7 +3185,8 @@ fn quic_endpoint(r: Random) -> quic.Endpoint {
                 send_bytes: 16384,
                 flow: quic.flow_defaults(),
                 alpn: ["h3"],
-                client_pins: None,
+                client_trust: None,
+                certificates: quic.handshake.certificate_defaults(),
             ),
         ),
     ]

@@ -30,11 +30,10 @@ jobs:
           persist-credentials: false
       - uses: hirsel-lang/.github/.github/actions/setup-hirsel-direct@2539bbe784d09a2adb3938eebacefaf711d8a0f7
         with:
-          seed: bootstrap-e53f1099
-          sha256: 923385bab5cdf76405d241393de6a2aa6586e42a5abf4c587daec54620f95083
+          seed: bootstrap-bc88102a
       - name: Issue, renew and read ARI against Pebble
         run: |
-          python3 tests/interop/run.py --case pebble --hirsel "$(command -v hirsel)" \
+          python3 tests/interop/run.py --case all --hirsel "$(command -v hirsel)" \
             --work .interop-work --cache "$RUNNER_TEMP/pebble"
       - name: Read pki certificates and requests with OpenSSL
         run: python3 tests/pki_openssl/run.py --hirsel "$(command -v hirsel)"
