@@ -2391,7 +2391,7 @@ fn renewal_trace(
         match runner.operate(take upgrade, take stop, result.unwrap(runner.status_root()), None) {
             Ok(Unstarted) => (),
             Error(problem) => fail(runner.start_text(problem)),
-            Ok(_) => fail("install started serving"),
+            Ok(Stopped(..) | Forced(..) | Deposed(..)) => fail("install started serving"),
         }
         let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
         let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))

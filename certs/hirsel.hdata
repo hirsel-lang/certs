@@ -114,7 +114,7 @@ pkg_v1.Package(
             (
                 "hirsel.ai/certs@2/laws/renewal_from_stored_order",
                 TestRun(
-                    grant_change: Some(ReplaceDirs([Dir("."), ReadOnlyDir("fixtures/renewal")])),
+                    grant_change: Some(ReplaceDirs([Dir("."), ReadOnlyDir("certs/fixtures/renewal")])),
                 ),
             ),
             (
