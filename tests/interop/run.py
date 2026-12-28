@@ -302,9 +302,13 @@ class Interop:
                                        "basicConstraints=critical,CA:FALSE\n"
                                        "keyUsage=critical,digitalSignature\n"
                                        "extendedKeyUsage=serverAuth\n")
-        for kind, alg in [("P-256", ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"]),
-                          ("P-384", ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"]),
-                          ("RSA", ["rsa:2048"]), ("Ed25519", ["ed25519"])]:
+        algorithms = [("P-256", ["ec", "-pkeyopt", "ec_paramgen_curve:P-256"]),
+                      ("P-384", ["ec", "-pkeyopt", "ec_paramgen_curve:P-384"]),
+                      ("Ed25519", ["ed25519"])]
+        if self.opts.case != "pebble":
+            algorithms.extend([("RSA-2048", ["rsa:2048"]), ("RSA-4096", ["rsa:4096"]),
+                               ("other", ["rsa:2048"])])
+        for kind, alg in algorithms:
             sh("openssl", "req", "-newkey", *alg, "-nodes", "-keyout", d / "supply.key",
                "-out", d / "supply.csr", "-subj", "/CN=manual.test")
             leaf = self.work / "in" / f"{kind}.pem"
@@ -419,6 +423,26 @@ class Interop:
                    "--grant", f"Secret:account=file:{(self.tls / 'account.der').relative_to(self.work)} sign(p256)",
                    "--grant", net, "--dir", "in", "--dir", "out"]
         subprocess.run([str(c) for c in command], check=True, cwd=ROOT)
+
+    def rsa(self):
+        seen = []
+        with subprocess.Popen([self.work / "consumer", "rsa", str(ALPN_PORT)], cwd=self.work,
+                              stdout=subprocess.PIPE, text=True) as proc:
+            for line in proc.stdout:
+                if not line.startswith("rsa-ready "):
+                    print(line, end="")
+                    continue
+                kind = line.split()[1]
+                seen.append(kind)
+                peer = sh("openssl", "s_client", "-connect", f"127.0.0.1:{ALPN_PORT}",
+                          "-tls1_3", "-servername", "manual.test", "-alpn", "http/1.1",
+                          "-verify_hostname", "manual.test", "-verify_return_error",
+                          "-CAfile", self.tls / "ca.pem", "-showcerts", input=b"", timeout=20)
+                expected = (self.work / "in" / f"{kind}.pem").read_text()
+                self.check("supply", pem_blocks(peer.decode())[0] == pem_blocks(expected)[0],
+                           f"served {kind} over verified TLS 1.3 after refusing a mismatched key")
+            self.check("supply", proc.wait(timeout=30) == 0 and seen == ["RSA-2048", "RSA-4096"],
+                       f"rotation order {seen}")
 
     def consumer(self, case, mode, name, challenge, prior):
         args = [case, mode, name, challenge, self.directory, str(CHALL_PORT), str(ALPN_PORT)]
@@ -540,10 +564,14 @@ class Interop:
     # Cases ----------------------------------------------------------------------
 
     def run(self):
-        self.binaries()
         self.certificates()
-        self.start()
         self.build()
+        if self.opts.case != "pebble":
+            self.rsa()
+        if self.opts.case == "rsa":
+            return
+        self.binaries()
+        self.start()
         leaves = {}
         for case, mode, name, challenge, prior in CASES:
             print(f"--- {case}", flush=True)
@@ -593,6 +621,7 @@ class Interop:
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--hirsel", default="hirsel")
+    parser.add_argument("--case", choices=["all", "pebble", "rsa"], default="all")
     parser.add_argument("--work", required=True)
     parser.add_argument("--cache", required=True, help="where the Pebble archives are kept")
     opts = parser.parse_args()
@@ -604,6 +633,8 @@ def main():
     if interop.failures:
         print("\nFAILED:\n  " + "\n  ".join(interop.failures))
         for label in ("pebble", "challtestsrv"):
+            if not (interop.work / f"{label}.log").exists():
+                continue
             print(f"\n--- {label}.log (tail)")
             print("".join((interop.work / f"{label}.log").read_text().splitlines(True)[-40:]))
         sys.exit(1)

@@ -226,7 +226,7 @@ type NameRow: codec + send {
 
 /// One name's served certificate. `chain` is the CA's PEM, leaf first. `key_wrap` is the
 /// serving key as a `wrap` blob under the edge KEK of generation `kek_gen`; it binds
-/// `tls_serve` and `sign(p256)`, and each reader narrows at `unwrap` (CERT-6).
+/// `tls_serve` and the leaf signing use. Each reader narrows at `unwrap` (CERT-6).
 pub type CertRow: codec + send {
     /// Only a known issuing directory may receive ARI and replaces.
     issuer: Option[String] = None,
@@ -271,6 +271,13 @@ pub fn supply_pkcs8(
     now_ms: u64,
 ) -> Result[Supplied, String] waits {
     let der = leaf(chain) ?=> |_| "chain"
+    let (start, end) = validity(der) ?=> |_| "invalid leaf validity"
+    if now_ms < start {
+        return Error("certificate not yet valid")
+    }
+    if now_ms >= end {
+        return Error("certificate expired")
+    }
     let (kind, uses) = match std.x509_key.read(der) {
         P256(_) => ("P-256", "tls_serve sign(p256)"),
         Ed25519(_) => ("Ed25519", "tls_serve sign(ed25519)"),
@@ -285,32 +292,6 @@ pub fn supply_pkcs8(
             let id = element(der, mut at, algorithm.end, 0x06) ?=> |_| "invalid leaf key"
             let oid = list.slice(der, id.start, id.end)
             if oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01" {
-                at = spki.start
-                let _ = element(der, mut at, spki.end, 0x30) ?=> |_| "invalid leaf key"
-                let bits = element(der, mut at, spki.end, 0x03) ?=> |_| "invalid leaf key"
-                if bits.start == bits.end || der[bits.start] != 0 {
-                    return Error("invalid leaf key")
-                }
-                at = bits.start + 1u64
-                let rsa = element(der, mut at, bits.end, 0x30) ?=> |_| "invalid leaf key"
-                at = rsa.start
-                let modulus = element(der, mut at, rsa.end, 0x02) ?=> |_| "invalid leaf key"
-                if at >= rsa.end {
-                    return Error("invalid leaf key")
-                }
-                let first = if der[modulus.start] == 0 {
-                    modulus.start + 1u64
-                } else {
-                    modulus.start
-                }
-                let modulus_bytes = modulus.end - first
-                if first >= modulus.end
-                    || modulus_bytes < 256u64
-                    || modulus_bytes > 512u64
-                    || (modulus_bytes == 256u64 && der[first] < 128u8)
-                    || der[modulus.end - 1u64] & 1u8 == 0u8 {
-                    return Error("unsupported leaf key RSA size")
-                }
                 ("RSA", "tls_serve sign(rs256)")
             } else if oid == b"\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a" {
                 return Error("unsupported leaf key RSA-PSS")
@@ -341,40 +322,42 @@ pub fn supply(
     if now_ms < start || now_ms >= end || end > 18446744073709u64 {
         return Error(Key)
     }
-    let mut wraps: List[(u32, Bytes)] = list.new()
-    for kek in keks {
-        let mut wrapped: Bytes = list.with_capacity(WRAP_BYTES)
-        let _ = secret.wrap(kek.key, key, mut wrapped) ?=> |_| Kek
-        if list.is_empty(wraps) {
-            let proof = std
-                .https
-                .edge([std.https.Kek(generation: kek.gen, key: secret.share(kek.key))])
-            std.https.install(
-                proof,
-                std.https.Row(
-                    name: string.from(name),
-                    chain: clone(chain),
-                    key_wrap: clone(wrapped),
-                    kek_gen: kek.gen,
-                    not_after_ns: end * 1000000u64,
-                ),
-                random,
-                now_ms * 1000000u64,
-            )
-                ?=> |_| Key
-        }
-        list.push(mut wraps, (kek.gen, take wrapped))
-    }
-    if list.is_empty(wraps) {
+    let Some(first) = list.get(keks, 0u64) else {
         return Error(Kek)
     }
-    Ok(Supplied(
+    let mut wraps: List[(u32, Bytes)] = list.new()
+    for kek in keks {
+        let mut wrapped: Bytes = list.with_capacity(SUPPLIED_WRAP_BYTES)
+        let _ = secret.wrap(kek.key, key, mut wrapped) ?=> |_| Kek
+        list.push(mut wraps, (kek.gen, take wrapped))
+    }
+    let pair = Supplied(
         name: string.from(name),
         chain: take chain,
         wraps: take wraps,
         not_before: start,
         not_after: end,
-    ))
+    )
+    let proof = std.https.edge([std.https.Kek(generation: first.gen, key: secret.share(first.key))])
+    let row = supplied_row(pair, first.gen) ?=> |_| Kek
+    std.https.install(proof, take row, random, now_ms * 1000000u64) ?=> |_| Key
+    Ok(take pair)
+}
+
+/// The proven chain and wrapped key for a serving edge that holds this generation.
+pub fn supplied_row(pair: Supplied, generation: u32) -> Option[std.https.Row] {
+    for (gen, wrapped) in pair.wraps {
+        if gen == generation {
+            return Some(std.https.Row(
+                name: clone(pair.name),
+                chain: clone(pair.chain),
+                key_wrap: clone(wrapped),
+                kek_gen: gen,
+                not_after_ns: pair.not_after * 1000000u64,
+            ))
+        }
+    }
+    None
 }
 
 fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), Fault] {
@@ -494,6 +477,8 @@ const STEP_CAP: u64 = 96u64
 
 // Room for a wrapped P-256 key: its PKCS#8, its policy and the blob's framing.
 const WRAP_BYTES: u64 = 512u64
+
+const SUPPLIED_WRAP_BYTES: u64 = 4096u64
 
 const FOREVER_MS: u64 = 0xffffffffffffu64
 
@@ -795,6 +780,7 @@ fn forget(mut tx: store.Tx, h: Tables, name: String) -> Result[(), store.Error] 
     let _ = store.delete(mut tx, h.orders, name)?
     let _ = store.delete(mut tx, h.certs, name)?
     let _ = store.delete(mut tx, h.rechecks, name)?
+    let _ = store.delete(mut tx, h.supply_errors, name)?
     let _ = store.delete(mut tx, h.names, name)?
     if let Some(seq) = store.fetch(tx, h.armed, name)? {
         store.put(mut tx, h.armed, name, seq + 1u64)?
@@ -1001,10 +987,15 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
             if provided(supplied, name) || supply_failed(errors, name) {
                 continue
             }
+            if option.is_some(stored(store.fetch(tx, h.supply_errors, name))?) {
+                list.push(mut released, take name)
+                continue
+            }
             if let Some(cert) = stored(store.fetch(tx, h.certs, name))? {
                 if is_operator_certificate(cert)
                     && stored(store.fetch(tx, h.armed, name))? == None {
-                    list.push(mut released, clone(name))
+                    list.push(mut released, take name)
+                    continue
                 }
             }
             if acme.challenge_for(row.subject) == Dns01
@@ -1021,9 +1012,12 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
                 publish_supplied(mut draft, h, pair)?
             }
             for failure in errors {
-                stored(store.put(mut draft, h.supply_errors, failure.name, failure.reason))?
+                if option.is_some(stored(store.fetch(draft, h.names, failure.name))?) {
+                    stored(store.put(mut draft, h.supply_errors, failure.name, failure.reason))?
+                }
             }
             for name in released {
+                let _ = stored(store.delete(mut draft, h.supply_errors, name))?
                 arm(mut draft, h, name, AfterCommit)?
             }
             if list.len(arg.entries) == 1u64 {
@@ -1254,7 +1248,7 @@ fn seed_copy(s: Seed) -> Seed {
     Seed(
         binding: acme.share_binding(s.binding),
         supplied: list.new(),
-        supply_errors: clone(s.supply_errors),
+        supply_errors: list.new(),
         carrier: channel.sender(s.carrier),
         dns: take dns,
         keks: take keks,
@@ -1298,6 +1292,7 @@ fn make_grants(
 ) -> Result[Grants, Capacity] {
     let mut granted = seed_copy(seed)
     granted.supplied = clone(seed.supplied)
+    granted.supply_errors = clone(seed.supply_errors)
     Ok(Grants(context: runner.share_trigger_context(ctx), seed: take granted))
 }
 

@@ -29,7 +29,7 @@ describes the Place and its host contract.
 For serving, pass a `certs.Config` to `certs_host.serve`. Start with
 `certs.defaults()` or parse operator settings with `certs.read_config`. The production and staging directories use the Let's Encrypt budget and IP profile preset. Other directories use no budgets unless selected. The carrier accepts cleartext only at an explicitly selected HTTP origin. Supply a CA root bundle separately from the DNS provider's system trust.
 
-Operator-provided PEM chains and PKCS#8 DER keys go through the same proof and edge KEK wrapping as issued pairs. Use certs.supply_pkcs8 to prepare P-256 or Ed25519 rows for the Seed. Supplied names skip issuance and renewal. The DNS providers accept custom HTTPS endpoints and the host can retain a Cred grant for renewable Route 53 credentials.
+Operator-provided PEM chains and PKCS#8 DER keys go through the same proof and edge KEK wrapping as issued pairs. Use `certs.supply_pkcs8` to prepare P-256, Ed25519 or 2,048–4,096-bit RSA rows for `Seed.supplied`. RSA serves over TLS only. Put per-name failures in `Seed.supply_errors`. Status reports `SupplyRefused(name, reason)` and the Store retains the last valid pair. Supplied names skip issuance and renewal until the operator removes the entry. The DNS providers accept custom HTTPS endpoints and the host can retain a Cred grant for renewable Route 53 credentials.
 
 Use `certs.txt_grant` for challenge records. To publish an HTTPS service binding
 for each catalogued name in a zone, supply an `address_provider` as a

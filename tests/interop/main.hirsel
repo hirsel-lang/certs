@@ -576,6 +576,46 @@ fn verify_ed_identity(chain: Bytes, pkcs8: Bytes, keks: List[certs.Kek], random:
     }
 }
 
+fn serve_rsa(
+    n: Net,
+    c: Clock,
+    r: Random,
+    inputs: Dir,
+    out: Stdout,
+    listen: u16,
+) -> Result[(), String] waits {
+    let kek = result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap"))
+    let keks: List[certs.Kek] = [certs.Kek(gen: 1u32, key: secret.share(kek))]
+    let edge = std.https.edge([std.https.Kek(generation: 1u32, key: take kek)])
+    let (take opened, _) = host.listen(n, std.net.localhost(listen), 2u16) ?=> |_| "listen"
+    let mut listener = take opened
+    for kind in ["RSA-2048", "RSA-4096"] {
+        let mut chain: Bytes = list.new()
+        let mut pkcs8: Bytes = list.new()
+        result.unwrap(std.file.read_bounded(inputs, mut chain, "\(kind).pem", 65536))
+        result.unwrap(std.file.read_bounded(inputs, mut pkcs8, "\(kind).der", 65536))
+        let now = host.wall_ms(c)
+        let pair = certs.supply_pkcs8("manual.test", clone(chain), take pkcs8, keks, r, now)?
+        let row = certs.supplied_row(pair, 1u32) ?=> |_| "missing wrapped key"
+        std.https.install(edge, take row, r, now * 1000000u64) ?=> |_| "install"
+        let mut wrong: Bytes = list.new()
+        result.unwrap(std.file.read_bounded(inputs, mut wrong, "other.der", 65536))
+        if result.is_ok(certs.supply_pkcs8("manual.test", take chain, take wrong, keks, r, now)) {
+            return Error("accepted wrong RSA key")
+        }
+        let _ = stdout.write(out, "rsa-ready \(kind)\n")
+        let deadline: Until = At(c, std.clock.deadline_after_ms(host.mono_ns(c), WAIT_MS))
+        let (take socket, _) = host.accept(mut listener, deadline) ?=> |_| "accept"
+        let (
+            take reader,
+            take writer,
+        ) = std.https.handshake(take socket, edge, deadline) ?=> |_| "TLS handshake"
+        drop(take reader)
+        drop(take writer)
+    }
+    Ok(())
+}
+
 pub fn main(
     n: Net,
     c: Clock,
@@ -588,6 +628,12 @@ pub fn main(
     out: Stdout,
 ) -> Result[(), Exit] waits {
     let case_name = arg(a, 0)
+    if case_name == "rsa" {
+        if let Error(why) = serve_rsa(n, c, random, inputs, out, port(a, 1)) {
+            fail(clone(why))
+        }
+        return Ok(())
+    }
     let mode = arg(a, 1)
     let name = arg(a, 2)
     let challenge = challenge_of(arg(a, 3))

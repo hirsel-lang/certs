@@ -306,6 +306,10 @@ fn settle(mut c: Ca, n: u64) {
 
 // A leaf for NAME, valid from 2026 to 2036, as the PEM the CA serves.
 fn issue(c: Ca, r: Random, serial: u64) -> Bytes {
+    issue_for(c, r, serial, NAME, 1767225600000u64, 2082758400000u64)
+}
+
+fn issue_for(c: Ca, r: Random, serial: u64, name: String, from_ms: u64, until_ms: u64) -> Bytes {
     let issuer = std.x509_build.Issuer(
         key: secret.share(c.key),
         public: clone(c.public),
@@ -318,8 +322,8 @@ fn issue(c: Ca, r: Random, serial: u64) -> Bytes {
             (start, start + 160u64 * HOUR, IP_NAME)
         },
         None => {
-            list.push(mut names, Dns(string.from(NAME)))
-            (1767225600000u64, 2082758400000u64, NAME)
+            list.push(mut names, Dns(string.from(name)))
+            (from_ms, until_ms, clone(name))
         },
     }
     let from = option.unwrap(std.time.from_unix_ms(start_ms))
@@ -744,6 +748,8 @@ fn settings_over(
         stream,
         trace_sink,
         false,
+        list.new(),
+        list.new(),
     )
 }
 
@@ -760,6 +766,8 @@ fn settings_with_dns(
     stream: u64,
     trace_sink: Telemetry,
     advertise: bool,
+    supplied: List[certs.Supplied],
+    errors: List[certs.SupplyError],
 ) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
     let kek = match secret.seal(string.into_bytes("0123456789abcdef0123456789abcdef"), "wrap") {
         Ok(take sealed) => take sealed,
@@ -789,8 +797,8 @@ fn settings_with_dns(
     list.push(mut grants, take entry)
     let seed = certs.Seed(
         binding: None,
-        supplied: list.new(),
-        supply_errors: list.new(),
+        supplied: clone(supplied),
+        supply_errors: clone(errors),
         carrier: channel.sender(carrier),
         dns: take grants,
         keks: take keks,
@@ -945,6 +953,15 @@ fn name_it(dir: Dir, c: Clock, r: Random, tasks: Tasks, challenge: acme.Challeng
 }
 
 fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> () waits {
+    declare_names(take opened, name, challenge, list.new())
+}
+
+fn declare_names(
+    take opened: store.Db,
+    name: String,
+    challenge: acme.Challenge,
+    extra: List[String],
+) -> () waits {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
     let mut names: List[runner.EdgeFeedName] = list.new()
@@ -954,6 +971,9 @@ fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> ()
         Dns01 => Dns01,
     }
     list.push(mut names, runner.EdgeFeedName(name: string.from(name), challenge: method))
+    for other in extra {
+        list.push(mut names, runner.EdgeFeedName(name: clone(other), challenge: Http01))
+    }
     let mut groups: List[runner.EdgeNameGroup] = list.new()
     list.push(
         mut groups,
@@ -1452,7 +1472,7 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
 
 // Whether `name`'s chain is durable and its renewal armed, from the CA's window if `ari`.
 // Naming arms the first run; the transaction that settles a renewal time arms the next.
-fn renewal_armed(dir: Dir, c: Clock, name: String, ari: bool) -> bool waits {
+fn renewal_armed(dir: Dir, c: Clock, name: String, ari: bool, after: u64) -> bool waits {
     let capture = result.unwrap(store.open_read_only(dir, c, runner.triggers.law_options()))
     let rows: store.Table[
         String,
@@ -1484,7 +1504,7 @@ fn renewal_armed(dir: Dir, c: Clock, name: String, ari: bool) -> bool waits {
         Some(_) => true,
         None => false,
     }
-    seq > 1u64 && windowed == ari
+    seq > after && windowed == ari
 }
 
 /// A shortlived IP issuance stores the IP chain and arms renewal in ARI's window,
@@ -1532,7 +1552,7 @@ fn shortlived_ip_renewal(
             }
         }
         let deadline = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
-        while !renewal_armed(dir, c, IP_NAME, ari) {
+        while !renewal_armed(dir, c, IP_NAME, ari, 1u64) {
             if let Some(take x) = receive_within(inbox, c, 5u64) {
                 let replied = serve(mut model, x, r, host.mono_ns(c))
                 let _ = channel.send(x.reply, Replied(take replied))
@@ -2376,6 +2396,9 @@ fn renewal_trace(
     let mut model = ca(r, true, None)
     let mut ari_url = string.new()
     let mut original: Bytes = list.new()
+    let mut pairs: List[certs.Supplied] = list.new()
+    let mut errors: List[certs.SupplyError] = list.new()
+    let mut manual: Bytes = list.new()
     if let Some(source) = fixture {
         let mut archive: Bytes = list.new()
         result.unwrap(std.file.read_bounded(source, mut archive, "minute-six.codec", 131072u64))
@@ -2431,7 +2454,49 @@ fn renewal_trace(
         let replacement = issue(model, r, 2u64)
         model.chains = [clone(old.chain), take replacement]
     } else {
-        name_it(dir, c, r, tasks, Http01)
+        declare_names(
+            result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())),
+            NAME,
+            Http01,
+            ["expired.example.org", "manual.example.org"],
+        )
+        let rng = provide.random(101u64)
+        let peer = tls_identity_peer(rng)
+        let keks: List[
+            certs.Kek,
+        ] = [
+            certs.Kek(
+                gen: 1u32,
+                key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
+            ),
+        ]
+        let expired = issue_for(peer, rng, 11u64, "expired.example.org", EPOCH - HOUR, EPOCH)
+        let Error(
+            take why,
+        ) = certs.supply_pkcs8(
+            "expired.example.org",
+            take expired,
+            list.new(),
+            keks,
+            rng,
+            EPOCH,
+        ) else {
+            fail("accepted expired leaf")
+        }
+        list.push(mut errors, certs.SupplyError(name: "expired.example.org", reason: take why))
+        manual = issue_for(peer, rng, 12u64, "manual.example.org", EPOCH, EPOCH + 24u64 * HOUR)
+        list.push(
+            mut pairs,
+            result
+                .unwrap(certs.supply(
+                "manual.example.org",
+                clone(manual),
+                peer.key,
+                keks,
+                rng,
+                EPOCH,
+            )),
+        )
         model.ari = true
     }
     for (
@@ -2473,7 +2538,7 @@ fn renewal_trace(
                 dns,
                 _,
             ): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
-            let mut cfg = settings_over(
+            let mut cfg = settings_with_dns(
                 runner.disk_backing(dir),
                 runner.triggers.law_options().settings,
                 c,
@@ -2485,6 +2550,9 @@ fn renewal_trace(
                 law_config(),
                 now,
                 trace_sink,
+                false,
+                pairs,
+                errors,
             )
             cfg.idle = Some(1u64)
             let _ = take carrier
@@ -2530,6 +2598,38 @@ fn renewal_trace(
             )
             let (Some(take cert), take pending) = commit(mut db, take read) else {
                 fail("certs law: no served certificate after restart")
+            }
+            if option.is_none(fixture) {
+                let check = store.run(
+                    mut db,
+                    None,
+                    store.copy_env(h),
+                    fn(mut tx, tables) -> Result[Bytes, store.Error] {
+                        let Some(
+                            failed,
+                        ) = certs.status_of(tx, tables, "expired.example.org", EPOCH)? else {
+                            fail("lost expired name")
+                        }
+                        let Some(
+                            SupplyRefused("expired.example.org", "certificate expired"),
+                        ) = failed.declaration else {
+                            fail("missing named expiry refusal")
+                        }
+                        if failed.not_after != None || option.is_some(failed.pending) {
+                            fail("served or ordered an expired supplied name")
+                        }
+                        let Snapshot(rows) = certs.read_edge(tx, tables)? else {
+                            fail("missing mixed certificate snapshot")
+                        }
+                        for row in rows.certificates {
+                            if row.name == "manual.example.org" {
+                                return Ok(clone(row.chain))
+                            }
+                        }
+                        fail("one expired pair suppressed a working name")
+                    },
+                )
+                assert(commit(mut db, take check) == manual)
             }
             result.unwrap(store.close(take db))
             if minute == 0u64 {
@@ -2844,6 +2944,8 @@ fn https_settings(
         7u64,
         trace_sink,
         true,
+        list.new(),
+        list.new(),
     )
 }
 
@@ -3622,12 +3724,26 @@ fn supplied_pair_replacement(
         || result.is_ok(certs.supply("wrong.test", clone(b), next.key, keks, r, now)) {
         fail("accepted a mismatched, expired or uncovered pair")
     }
+    let refused = certs.ApplyHostDns(
+        seq: 0u64,
+        entries: list.new(),
+        supplied: None,
+        errors: Some([certs.SupplyError(name: NAME, reason: "mismatched key")]),
+    )
     let unchanged = store.run(
         mut db,
         None,
-        store.copy_env(h),
-        fn(mut tx, handles) -> Result[Option[certs.CertRow], store.Error] {
-            certs.certificate(tx, handles, NAME)
+        (store.copy_env(h), store.copy_env(refused)),
+        fn(mut tx, e) -> Result[Option[certs.CertRow], certs.Fault] {
+            certs.apply_host_dns(mut tx, e.0, e.1)?
+            let Some(status) = certs.status_of(tx, e.0, NAME, 1800000000000u64) ?=> |_| Store else {
+                return Error(Store)
+            }
+            let Some(SupplyRefused(name, "mismatched key")) = status.declaration else {
+                fail("missing replacement refusal")
+            }
+            assert(name == NAME)
+            Ok(certs.certificate(tx, e.0, NAME) ?=> |_| Store)
         },
     )
     let kept = option.unwrap(commit(mut db, take unchanged))
@@ -3655,6 +3771,26 @@ fn supplied_pair_replacement(
         r,
         now * 1000000u64,
     ))
+    let removed = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(refused)),
+        fn(mut tx, e) -> Result[(), certs.Fault] {
+            certs.apply_host_dns(mut tx, e.0, e.1)?
+            certs.apply_host_dns(
+                mut tx,
+                e.0,
+                certs.ApplyHostDns(seq: 0u64, entries: list.new(), supplied: None, errors: None),
+            )?
+            let Some(status) = certs.status_of(tx, e.0, NAME, 1800000000000u64) ?=> |_| Store else {
+                return Error(Store)
+            }
+            assert(!option.is_some(status.declaration))
+            Ok(())
+        },
+    )
+    commit(mut db, take removed)
     result.unwrap(store.close(take db))
+    assert(renewal_armed(dir, c, NAME, false, 0u64))
     Ok(())
 }

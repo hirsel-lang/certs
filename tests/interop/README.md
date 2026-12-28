@@ -2,7 +2,7 @@
 
 `run.py --work DIR --cache DIR` runs the `local/certs_interop` consumer
 (`main.hirsel`) against [Pebble](https://github.com/letsencrypt/pebble) v2.10.3 and
-`pebble-challtestsrv`. CI runs it as the `interop` job in
+`pebble-challtestsrv`. CI runs `--case pebble` as the `interop` job in
 `.github/workflows/interop.yml`.
 
 The consumer drives `acme.request` and `acme.step` through `certs.carrier`: real
@@ -59,4 +59,10 @@ None of these share code with the packages.
   which is read against the wall clock to the second. Finalize always carries
   one, so at least one wait must happen.
 
-The harness requires Go for the independent plain HTTP issuer. It verifies the pinned Pebble source archive and changes the ACME listener and expected JWS scheme to HTTP. Management still uses verified TLS. Both issuers require external account binding with a synthetic MAC key. The OpenSSL fixtures also exercise P-256, Ed25519, P-384 and RSA-2048 operator chains through the Front installation proof.
+The harness requires Go for the independent plain HTTP issuer. It verifies the pinned Pebble source archive and changes the ACME listener and expected JWS scheme to HTTP. Management still uses verified TLS. Both issuers require external account binding with a synthetic MAC key. The OpenSSL fixtures exercise P-256 and Ed25519 pairs and verify that Front refuses P-384.
+
+With a kit whose `std.https` supports RSA, run `--case rsa` in a workspace
+locked to that kit. OpenSSL checks the hostname, trust chain and exact leaf
+over TLS 1.3 before and after the same server rotates from RSA-2048 to
+RSA-4096. Both installs also reject a mismatched key. The pinned CI seed
+lacks the RSA installation proof. The default runs both cases.
