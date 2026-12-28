@@ -129,8 +129,8 @@ pub fn select_directory(
 
 pub fn ip_profile(config: Config) -> Option[String] {
     match config.budget_preset {
-        Some(LetsEncrypt) => Some("shortlived"),
-        None | Some(Unmetered) => None,
+        None | Some(LetsEncrypt) => Some("shortlived"),
+        Some(Unmetered) => None,
     }
 }
 
@@ -228,7 +228,7 @@ type NameRow: codec + send {
 /// serving key as a `wrap` blob under the edge KEK of generation `kek_gen`; it binds
 /// `tls_serve` and `sign(p256)`, and each reader narrows at `unwrap` (CERT-6).
 pub type CertRow: codec + send {
-    /// None denotes an operator pair. Only its issuing CA may receive ARI and replaces.
+    /// Only a known issuing directory may receive ARI and replaces.
     issuer: Option[String] = None,
     /// Rows written before operator certificates existed were all ACME rows. This default
     /// keeps those rows renewing when their historical directory is not recorded.
@@ -424,12 +424,11 @@ fn publish_supplied(mut tx: store.Tx, h: Tables, pair: Supplied) -> Result[(), F
 }
 
 fn is_operator_certificate(cert: CertRow) -> bool {
-    cert.operator_supplied
+    cert.operator_supplied || (cert.issuer == None && cert.renew_at == 0u64)
 }
 
 fn issued_by(cert: CertRow, directory: String) -> bool {
-    !is_operator_certificate(cert)
-        && (cert.issuer == Some(string.from(directory)) || cert.issuer == None)
+    !is_operator_certificate(cert) && cert.issuer == Some(string.from(directory))
 }
 
 type Live: codec + send {
@@ -591,7 +590,19 @@ pub fn challenge(tx: store.Tx, h: Tables, route: String) -> Result[Option[Bytes]
 
 /// The served certificate of `name`.
 pub fn certificate(tx: store.Tx, h: Tables, name: String) -> Result[Option[CertRow], store.Error] {
-    store.fetch(tx, h.certs, name)
+    let Some(take row) = store.fetch(tx, h.certs, name)? else {
+        return Ok(None)
+    }
+    let mut cert = take row
+    if cert.issuer == None && !is_operator_certificate(cert) {
+        let mut accounts = store.range(tx, h.account, Unbounded, Unbounded)?
+        if let Some((take directory, _)) = store.next_in(tx, mut accounts)? {
+            if let None = store.next_in(tx, mut accounts)? {
+                cert.issuer = Some(take directory)
+            }
+        }
+    }
+    Ok(Some(take cert))
 }
 
 /// An order that has not issued: the attempts that failed, when the next one is due, and
@@ -1929,13 +1940,18 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
         stored(store.put(mut tx, h.orders, a.name, resumed))?
         return Ok(Go(take order, take signer))
     }
-    let served = stored(store.fetch(tx, h.certs, a.name))?
+    let served = stored(certificate(tx, h, a.name))?
     if let Some(cert) = view served {
         if row.attempt == 0u32
-            && issued_by(cert, clone(a.config.directory))
+            && !is_operator_certificate(cert)
+            && (cert.issuer == None || issued_by(cert, a.config.directory))
             && now < cert.renew_at {
             let mut due = cert.renew_at
             if let Some((at, take ask)) = stored(store.fetch(tx, h.rechecks, a.name))? {
+                if cert.issuer == None {
+                    arm(mut tx, h, a.name, At(due))?
+                    return Ok(Stop(Waiting(due)))
+                }
                 if at <= now {
                     return Ok(Recheck(take ask))
                 }
@@ -1962,7 +1978,7 @@ fn begin(mut tx: store.Tx, h: Tables, a: Begin) -> Result[Plan, Fault] {
     let mut replaces: Option[String] = None
     if !row.no_replaces {
         if let Some(cert) = view served {
-            if issued_by(cert, clone(a.config.directory)) {
+            if issued_by(cert, a.config.directory) {
                 if let Some(der) = leaf(cert.chain) {
                     replaces = acme.certificate_id(der)
                 }

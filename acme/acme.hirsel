@@ -196,6 +196,7 @@ type Phase: codec + send =
 
 /// Everything the next request and the reading of its reply depend on.
 pub opaque type Order: codec + send {
+    default_ip_profile: bool = true,
     account: Account,
     subject: OrderSubject,
     csr: Bytes,
@@ -288,6 +289,7 @@ pub fn order(
     take replaces: Option[String],
 ) -> Order {
     Order(
+        default_ip_profile: false,
         account: take account,
         subject: take subject,
         csr: take csr,
@@ -304,6 +306,7 @@ pub fn directory(o: Order) -> View[String] in o {
 fn selected_profile(o: Order) -> Option[String] {
     match view o.subject {
         DnsNames(profile: selected, ..) => clone(selected),
+        IpAddresses(..) if o.default_ip_profile => Some("shortlived"),
         IpAddresses(..) => clone(o.account.ip_profile),
     }
 }

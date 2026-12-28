@@ -2345,14 +2345,95 @@ fn renewal_survives_restart(
     n: Net,
     trace_sink: Telemetry,
 ) -> Result[(), ()] waits {
+    renewal_trace(d, real, r, tasks, n, trace_sink, None)
+}
+
+@test
+fn renewal_from_stored_order(
+    d: Dir,
+    fixture: Dir,
+    real: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] waits {
+    renewal_trace(d, real, r, tasks, n, trace_sink, Some(fixture))
+}
+
+fn renewal_trace(
+    d: Dir,
+    real: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+    fixture: Option[Dir],
+) -> Result[(), ()] waits {
     let dir = fresh_dir(d)
     let (c, take wall) = provide.clock(0u64, EPOCH)
     let mut hand = take wall
-    name_it(dir, c, r, tasks, Http01)
     let mut model = ca(r, true, None)
-    model.ari = true
     let mut ari_url = string.new()
     let mut original: Bytes = list.new()
+    if let Some(source) = fixture {
+        let mut archive: Bytes = list.new()
+        result.unwrap(std.file.read_bounded(source, mut archive, "minute-six.codec", 131072u64))
+        let files: List[(String, Bytes)] = result.unwrap(std.codec.decode(std.codec.of(), archive))
+        for (file, content) in files {
+            result.unwrap(std.file.write(dir, file, content))
+        }
+        let (carrier, _): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let mut upgrade = settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink)
+        upgrade.selection = Install(runner.fate.none())
+        let (_keep, stop): (Sender[()], Receiver[()]) = channel.new(1u64)
+        match runner.operate(take upgrade, take stop, result.unwrap(runner.status_root()), None) {
+            Ok(Unstarted) => (),
+            Error(problem) => fail(runner.start_text(problem)),
+            Ok(_) => fail("install started serving"),
+        }
+        let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
+        let read = store.run(
+            mut db,
+            None,
+            store.copy_env(h),
+            fn(mut tx, tables) -> Result[runner.EdgeCertificate, store.Error] {
+                let Some(cert) = certs.certificate(tx, tables, NAME)? else {
+                    fail("lost old certificate")
+                }
+                if cert.issuer != Some(path("/dir")) {
+                    fail("old certificate lost its issuing directory")
+                }
+                let Some(status) = certs.status_of(tx, tables, NAME, EPOCH + 6u64 * MINUTE)? else {
+                    fail("lost old name")
+                }
+                if status.renew_at != Some(EPOCH + 4u64 * MINUTE) {
+                    fail("old ACME certificate lost its renewal")
+                }
+                let Snapshot(rows) = certs.read_edge(tx, tables)? else {
+                    fail("old certificate did not reach Front")
+                }
+                Ok(clone(rows.certificates[0u64]))
+            },
+        )
+        let old = commit(mut db, take read)
+        result.unwrap(store.close(take db))
+        assert(
+            old.name == NAME
+                && std.sha256.hex(old.chain)
+                    == "62821617ecd660b0dbbc6f6fd5f796423fe19064589057f0970b1281604c7ba5",
+        )
+        original = clone(old.key_wrap)
+        model.orders = [Valid, Processing]
+        model.authz = [Proved, Proved]
+        let replacement = issue(model, r, 2u64)
+        model.chains = [clone(old.chain), take replacement]
+    } else {
+        name_it(dir, c, r, tasks, Http01)
+        model.ari = true
+    }
     for (
         minute,
         expected,
@@ -2368,6 +2449,9 @@ fn renewal_survives_restart(
         (6u64, " /dir /nonce /order /authz/2 /chall/2 /authz/2 /order/2 /finalize/2"),
         (7u64, " /order/2 /cert/2"),
     ] {
+        if option.is_some(fixture) && minute < 7u64 {
+            continue
+        }
         for early in [true, false] {
             if early && minute == 0u64 {
                 continue
@@ -2467,7 +2551,9 @@ fn renewal_survives_restart(
                 }
             } else if cert.chain != model.chains[1u64]
                 || cert.key_wrap == original
-                || cert.chain == model.chains[0u64] {
+                || cert.chain == model.chains[0u64]
+                || cert.renew_at <= now
+                || cert.renew_at >= cert.not_after {
                 fail("certs law: replacement did not switch both key and chain")
             }
             if elapsed >= 4u64 * MINUTE && elapsed < 7u64 * MINUTE {

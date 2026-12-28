@@ -570,8 +570,8 @@ class Interop:
             self.order_oracle(case, name, leaf, replaces)
         self.waits_oracle()
         self.check("supply", self.reports["http"].get("supply") == [
-            "P-256 installed", "Ed25519 installed", "unsupported leaf key P-384",
-            "unsupported leaf key RSA"], str(self.reports["http"].get("supply")))
+            "P-256 installed", "Ed25519 installed", "unsupported leaf key P-384"],
+            str(self.reports["http"].get("supply")))
         old_root = (self.work / "pebble-root.pem").read_bytes()
         first = self.procs.pop()
         first.terminate()

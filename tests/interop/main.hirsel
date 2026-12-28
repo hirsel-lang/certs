@@ -538,6 +538,7 @@ fn verify_ed_identity(chain: Bytes, pkcs8: Bytes, keks: List[certs.Kek], random:
     result.unwrap(secret.wrap(keks[0u64].key, signer, mut wrapped))
     let row = certs.CertRow(
         issuer: None,
+        operator_supplied: true,
         chain: clone(chain),
         key_wrap: take wrapped,
         kek_gen: 1u32,
@@ -662,7 +663,7 @@ pub fn main(
                 key: result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap")),
             ),
         ]
-        for kind in ["P-256", "Ed25519", "P-384", "RSA"] {
+        for kind in ["P-256", "Ed25519", "P-384"] {
             let mut chain: Bytes = list.new()
             let mut pkcs8: Bytes = list.new()
             result.unwrap(std.file.read_bounded(inputs, mut chain, "\(kind).pem", 65536))

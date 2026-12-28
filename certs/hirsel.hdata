@@ -112,6 +112,12 @@ pkg_v1.Package(
         ],
         runs: [
             (
+                "hirsel.ai/certs@2/laws/renewal_from_stored_order",
+                TestRun(
+                    grant_change: Some(ReplaceDirs([Dir("."), ReadOnlyDir("fixtures/renewal")])),
+                ),
+            ),
+            (
                 "hirsel.ai/certs@2/certs/ticket_rotation_keeps_only_live_generations",
                 TestRun(
                     grant_change: Some(ReplaceNonDir([
