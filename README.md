@@ -44,8 +44,9 @@ and opened strictly as `tls_ticket` secrets into `tls.TicketKey` handles. The en
 key rotates every 12 hours and expired keys are pruned after 24 hours.
 
 For QUIC, publish `identity_material` from the current certificate row through
-`Latest`. Read it with `quic_identity` and pass the result to `quic.set_identity`.
-It carries the leaf-first DER chain and its TLS-serving Secret.
+`Latest`. Read it with `quic_identity`. Move the returned `ServingIdentity` fields
+`chain`, `key` and `alg` into `quic.handshake.Identity` for `quic.set_identity`.
+The algorithm follows the leaf key, P-256 or Ed25519.
 
 ## Regenerating the Public Suffix List
 

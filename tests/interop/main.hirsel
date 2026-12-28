@@ -531,6 +531,50 @@ fn run_case(
 /// Arguments: case, mode (issue | renew), DNS name, challenge (http | dns | alpn),
 /// directory URL, challtestsrv management port, TLS-ALPN-01 port, and for renew the case
 /// whose chain is renewed. Writes `<case>.report` and `<case>.chain.pem` to `outputs`.
+// Exercise the TLS CertificateVerify key extracted from an operator's Ed25519 chain.
+fn verify_ed_identity(chain: Bytes, pkcs8: Bytes, keks: List[certs.Kek], random: Random) {
+    let signer = result.unwrap(secret.seal(clone(pkcs8), "tls_serve sign(ed25519)"))
+    let mut wrapped: Bytes = list.with_capacity(512u64)
+    result.unwrap(secret.wrap(keks[0u64].key, signer, mut wrapped))
+    let row = certs.CertRow(
+        issuer: None,
+        chain: clone(chain),
+        key_wrap: take wrapped,
+        kek_gen: 1u32,
+        not_before: 0u64,
+        not_after: 2u64,
+        renew_at: 0u64,
+        ari: None,
+    )
+    let material: Option[certs.IdentityMaterial] = Some(result.unwrap(certs.identity_material(row)))
+    let feed = latest.new(arc.new(take material))
+    let Some(take identity) = result.unwrap(certs.quic_identity(feed, keks, 1u64)) else {
+        fail("missing operator identity")
+    }
+    let Ed25519(public) = std.x509_key.read(identity.chain[0u64]) else {
+        fail("wrong leaf type")
+    }
+    let hash = b"0123456789abcdef0123456789abcdef"
+    let mut signature: Bytes = list.with_capacity(64u64)
+    result
+        .unwrap(secret.sign_tls_server_verify(
+        identity.key,
+        identity.alg,
+        random,
+        hash,
+        mut signature,
+    ))
+    let mut message: Bytes = list.with_capacity(160u64)
+    for _ in 0u64 .. 64u64 {
+        list.push(mut message, 0x20u8)
+    }
+    list.append(mut message, b"TLS 1.3, server CertificateVerify\x00")
+    list.append(mut message, hash)
+    if !ed25519.verify(public, message, signature) {
+        fail("wrong Ed25519 signer for QUIC")
+    }
+}
+
 pub fn main(
     n: Net,
     c: Clock,
@@ -623,6 +667,9 @@ pub fn main(
             let mut pkcs8: Bytes = list.new()
             result.unwrap(std.file.read_bounded(inputs, mut chain, "\(kind).pem", 65536))
             result.unwrap(std.file.read_bounded(inputs, mut pkcs8, "\(kind).der", 65536))
+            if kind == "Ed25519" {
+                verify_ed_identity(chain, pkcs8, keks, random)
+            }
             match certs.supply_pkcs8(
                 "manual.test",
                 take chain,

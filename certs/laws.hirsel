@@ -2967,11 +2967,11 @@ fn verify_quic_identity(
     peer: Ca,
     r: Random,
 ) {
-    let Some(
-        take current_id,
-    ) = result.unwrap(certs.quic_identity(feed, keks, 1800000000000u64)) else {
+    let Some(take serving) = result.unwrap(certs.quic_identity(feed, keks, 1800000000000u64)) else {
         fail("the current certificate had no QUIC identity")
     }
+    let certs.ServingIdentity(chain: take chain, key: take key, alg: alg) = take serving
+    let current_id: quic.handshake.Identity = Identity(chain: take chain, key: take key, alg: alg)
     {
         let Identity(chain: chain, key: key, alg: P256) = view current_id else {
             fail("the QUIC identity used the wrong signing algorithm")

@@ -23,16 +23,6 @@ pkg_v1.Package(
     ],
     dependencies: [
         (
-            "quic",
-            Published(
-                package: "hirsel.ai/quic",
-                major: 3,
-                root: "sha256:121b758a48015dfa19d3eb8b08a07ab5b5650305a026ad8f40e02ee716b15f98",
-                locator: Store,
-                authority: [Net, Clock, Random, Secret],
-            ),
-        ),
-        (
             "dns_records",
             Path(package: "hirsel.ai/dns_records", major: 1, path: "../dns_records", authority: []),
         ),
@@ -77,6 +67,16 @@ pkg_v1.Package(
     ],
     tests: Some(Tests(
         dependencies: Some([
+            (
+                "quic",
+                Published(
+                    package: "hirsel.ai/quic",
+                    major: 3,
+                    root: "sha256:121b758a48015dfa19d3eb8b08a07ab5b5650305a026ad8f40e02ee716b15f98",
+                    locator: Store,
+                    authority: [Net, Clock, Random, Secret],
+                ),
+            ),
             (
                 "s3",
                 Published(

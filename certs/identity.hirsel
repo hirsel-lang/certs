@@ -47,12 +47,19 @@ fn read_identity(row: Option[IdentityMaterial]) -> Option[View[IdentityMaterial]
     }
 }
 
+/// Components of the QUIC handshake identity for the consumer's endpoint.
+pub type ServingIdentity: send {
+    chain: List[Bytes],
+    key: Secret[Bytes],
+    alg: SignAlg,
+}
+
 /// Read the current identity for new QUIC handshakes. Its key is opened only for TLS serving.
 pub fn quic_identity(
     feed: Latest[Option[IdentityMaterial]],
     keks: List[Kek],
     now: u64,
-) -> Result[Option[quic.handshake.Identity], Fault] {
+) -> Result[Option[ServingIdentity], Fault] {
     let current = latest.read(feed)
     let Some(row) = read_identity(current) else {
         return Ok(None)
@@ -63,11 +70,12 @@ pub fn quic_identity(
     for kek in keks {
         if kek.gen == row.kek_gen {
             let key = secret.unwrap(kek.key, row.key_wrap, "tls_serve") ?=> |_| Kek
-            let id: quic.handshake.Identity = Identity(
-                chain: clone(row.chain),
-                key: take key,
-                alg: P256,
-            )
+            let alg: SignAlg = match std.x509_key.read(row.chain[0u64]) {
+                P256(_) => P256,
+                Ed25519(_) => Ed25519,
+                P384(_) | Invalid => return Error(Key),
+            }
+            let id = ServingIdentity(chain: clone(row.chain), key: take key, alg: alg)
             return Ok(Some(take id))
         }
     }
