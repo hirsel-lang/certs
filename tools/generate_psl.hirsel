@@ -2,40 +2,134 @@ const REVISION: String = "54a1e28ea37f29a8e4fdcc3d68efd9249b428b11"
 
 const DIGEST: String = "348a1a96b2f6c11fcb3fcc49ffd1a82b2511fd99a8ab2c5a0ec91bd0c3b13b6c"
 
-fn encode_rule(rule: String) -> String {
-    let (prefix, name) = if let Some(tail) = string.strip_prefix(rule, "!") {
-        ("!", string.from(tail))
-    } else if let Some(tail) = string.strip_prefix(rule, "*.") {
-        ("*.", string.from(tail))
-    } else {
-        ("", string.from(rule))
-    }
-    let Some(ascii) = try_ascii_name(name) else {
-        fail("punycode failed for \(rule)")
-    }
-    if string.is_empty(ascii) {
-        fail("empty suffix")
-    }
-    for c in string.as_bytes(ascii) {
-        if !(c >= b'a' && c <= b'z')
-            && !std.int.is_ascii_digit(c)
-            && c != b'.'
-            && c != b'_'
-            && c != b'-' {
-            fail("unexpected suffix \(rule)")
-        }
-    }
-    "\(prefix)\(ascii)"
+const FLAG_PLAIN: u64 = 1u64
+
+const FLAG_WILD: u64 = 2u64
+
+const FLAG_EXCL: u64 = 4u64
+
+const POOL_BIT: u64 = 0x8000_0000_0000_0000u64
+
+const TLD_CAP: u64 = 512u64
+
+const EDGE_CAP: u64 = 16384u64
+
+const HEX: FrozenBytes = b"0123456789abcdef"
+
+type Edge {
+    parent: u64,
+    label: String,
+    child: u64,
+    flags: u64,
 }
 
-fn generate(snapshot: String) -> String {
+fn split_labels_rev(body: String) -> List[String] {
+    let mut rev: List[String] = list.new()
+    let raw = string.as_bytes(body)
+    let mut end = list.len(raw)
+    let mut i = end
+    while i > 0u64 {
+        i -= 1u64
+        if raw[i] == b'.' {
+            list.push(mut rev, string.from(string.slice(body, i + 1u64, end)))
+            end = i
+        }
+    }
+    list.push(mut rev, string.from(string.slice(body, 0u64, end)))
+    rev
+}
+
+fn validate_ascii_label(label: String, rule: String) {
+    if string.is_empty(label) {
+        fail("empty label in \(rule)")
+    }
+    for c in string.as_bytes(label) {
+        if !(c >= b'a' && c <= b'z') && !std.int.is_ascii_digit(c) && c != b'_' && c != b'-' {
+            fail("unexpected byte in \(rule)")
+        }
+    }
+}
+
+fn hash_inline_entry(parent: u64, bs: Bytes) -> (u64, u64) noalloc {
+    let n = list.len(bs)
+    let mut w = 0u64
+    let mut idx = 0u64
+    let mut p = n
+    while p > 0u64 {
+        p -= 1u64
+        w = w | (int.widen(bs[p]) << (idx << 3u64))
+        idx += 1u64
+    }
+    let k = (parent << 38u64) | (n << 32u64) | w
+    let h = int.wrapping_mul(k ^ (k >> 29u64), 0xbf58476d1ce4e5b9u64)
+    (k, h)
+}
+
+fn hash_pool_entry(parent: u64, bs: Bytes) -> (u64, u64) noalloc {
+    let n = list.len(bs)
+    let mut fnv = 0xcbf29ce484222325u64
+    let mut p = n
+    while p > 0u64 {
+        p -= 1u64
+        fnv = int.wrapping_mul(fnv ^ int.widen(bs[p]), 0x100000001b3u64)
+    }
+    let h0 = fnv ^ ((parent << 16u64) | n)
+    let h1 = int.wrapping_mul(h0 ^ (h0 >> 33u64), 0xff51afd7ed558ccdu64)
+    let h = h1 ^ (h1 >> 33u64)
+    let tag16 = (h >> 34u64) & 0xffffu64
+    (tag16, h)
+}
+
+fn push_bytes_str(mut out: Bytes, s: String) {
+    for b in string.as_bytes(s) {
+        list.push(mut out, b)
+    }
+}
+
+fn push_escaped_bytes(mut out: Bytes, data: Bytes) {
+    let hex = bytebuf.as_bytes(HEX)
+    list.push(mut out, b'b')
+    list.push(mut out, b'"')
+    for b in data {
+        list.push(mut out, b'\\')
+        list.push(mut out, b'x')
+        let hi: u64 = int.widen(b >> 4u8)
+        let lo: u64 = int.widen(b & 0x0fu8)
+        list.push(mut out, hex[hi])
+        list.push(mut out, hex[lo])
+    }
+    list.push(mut out, b'"')
+}
+
+fn push_u64_table(mut out: Bytes, slots: List[u64]) {
+    let mut raw: Bytes = list.with_capacity(list.len(slots) * 8u64)
+    for v in slots {
+        list.push(mut raw, int.truncate(v))
+        list.push(mut raw, int.truncate(v >> 8u64))
+        list.push(mut raw, int.truncate(v >> 16u64))
+        list.push(mut raw, int.truncate(v >> 24u64))
+        list.push(mut raw, int.truncate(v >> 32u64))
+        list.push(mut raw, int.truncate(v >> 40u64))
+        list.push(mut raw, int.truncate(v >> 48u64))
+        list.push(mut raw, int.truncate(v >> 56u64))
+    }
+    push_escaped_bytes(mut out, raw)
+}
+
+fn generate(snapshot: String) -> Bytes {
     if std.sha256.hex(string.as_bytes(snapshot)) != DIGEST {
         fail("expected public_suffix_list.dat from publicsuffix/list@\(REVISION)")
     }
-    let mut buckets: List[List[String]] = list.new()
-    for _ in 0u64 .. 256 {
-        list.push(mut buckets, list.new())
-    }
+    // Reversed-label trie: node 0 is root.
+    // Both UTF-8 and xn-- spellings of a non-ASCII label point to the same child node ID.
+    let mut node_flags: List[u64] = list.new()
+    let mut node_has_child: List[bool] = list.new()
+    let mut node_edges: List[List[(String, u64)]] = list.new()
+    let mut edge_map: Map[(u64, String), u64] = map.new()
+    list.push(mut node_flags, 0u64)
+    list.push(mut node_has_child, false)
+    list.push(mut node_edges, list.new())
+
     let mut at = 0u64
     while let Some((line, next)) = std.string.next_line(snapshot, at) {
         at = next
@@ -43,45 +137,194 @@ fn generate(snapshot: String) -> String {
         if string.is_empty(text) || string.starts_with(text, "//") {
             continue
         }
-        let rule = encode_rule(text)
-        let bucket = suffix_bucket(rule)
-        list.push(mut buckets[int.widen(bucket)], take rule)
+        let (kind, body) = if let Some(tail) = string.strip_prefix(text, "!") {
+            (FLAG_EXCL, string.from(tail))
+        } else if let Some(tail) = string.strip_prefix(text, "*.") {
+            (FLAG_WILD, string.from(tail))
+        } else {
+            (FLAG_PLAIN, string.from(text))
+        }
+        let rev_labels = split_labels_rev(body)
+        let mut cur = 0u64
+        for lab in rev_labels {
+            let Some(ascii) = try_ascii_label(lab) else {
+                fail("punycode failed for \(text)")
+            }
+            validate_ascii_label(ascii, text)
+            let key = (cur, clone(lab))
+            if let Some(existing) = map.get(edge_map, key) {
+                cur = existing
+            } else {
+                let nid = list.len(node_flags)
+                list.push(mut node_flags, 0u64)
+                list.push(mut node_has_child, false)
+                list.push(mut node_edges, list.new())
+                node_has_child[cur] = true
+                map.insert(mut edge_map, (cur, clone(lab)), nid)
+                list.push(mut node_edges[cur], (clone(lab), nid))
+                if ascii != lab {
+                    list.push(mut node_edges[cur], (take ascii, nid))
+                }
+                cur = nid
+            }
+        }
+        node_flags[cur] = node_flags[cur] | kind
     }
-    let mut out = "// Generated by tools/generate_psl.hirsel. Source: publicsuffix/list@\(REVISION)\n"
-    string.push(mut out, "// public_suffix_list.dat SHA-256: \(DIGEST)\n")
-    string.push(
+
+    // Renumber internal nodes (nodes with children) into 0 .. internal_count - 1.
+    let total_nodes = list.len(node_flags)
+    let mut remap: List[u64] = list.with_capacity(total_nodes)
+    for _ in 0u64 .. total_nodes {
+        list.push(mut remap, 0u64)
+    }
+    let mut internal_nodes: List[u64] = list.new()
+    list.push(mut internal_nodes, 0u64)
+    for nid in 1u64 .. total_nodes {
+        if node_has_child[nid] {
+            let new_id = list.len(internal_nodes)
+            remap[nid] = new_id
+            list.push(mut internal_nodes, nid)
+        }
+    }
+    if list.len(internal_nodes) >= 2048u64 {
+        fail("internal node count exceeds 11-bit limit")
+    }
+
+    // Collect kept edges (pruning leaf-only plain 1-label TLDs covered by implicit "*").
+    let mut edges: List[Edge] = list.new()
+    let mut long_labels: List[String] = list.new()
+    for new_pid in 0u64 .. list.len(internal_nodes) {
+        let old_pid = internal_nodes[new_pid]
+        let mut ch = clone(node_edges[old_pid])
+        std.list.sort(
+            mut ch,
+            fn(a: (String, u64), b: (String, u64)) -> Order {
+                list.compare_bytes(string.as_bytes(a.0), string.as_bytes(b.0))
+            },
+        )
+        for (lab, old_cid) in ch {
+            let fl = node_flags[old_cid]
+            let has_ch = node_has_child[old_cid]
+            if old_pid == 0u64 && fl == FLAG_PLAIN && !has_ch {
+                continue
+            }
+            let new_cid = if has_ch {
+                remap[old_cid]
+            } else {
+                0u64
+            }
+            let blen = string.byte_len(lab)
+            if blen == 0u64 || blen > 63u64 {
+                fail("label length out of range: \(lab)")
+            }
+            if blen > 4u64 {
+                list.push(mut long_labels, clone(lab))
+            }
+            list.push(
+                mut edges,
+                Edge(parent: new_pid, label: clone(lab), child: new_cid, flags: fl),
+            )
+        }
+    }
+
+    // Deduplicate and pack LABEL_POOL for labels with byte_len > 4.
+    std.list.sort(
+        mut long_labels,
+        fn(a: String, b: String) -> Order {
+            list.compare_bytes(string.as_bytes(a), string.as_bytes(b))
+        },
+    )
+    let mut pool: Bytes = list.new()
+    let mut pool_off: Map[String, u64] = map.new()
+    for lab in long_labels {
+        if let Some(_) = map.get(pool_off, lab) {
+            continue
+        }
+        let off = list.len(pool)
+        map.insert(mut pool_off, clone(lab), off)
+        for b in string.as_bytes(lab) {
+            list.push(mut pool, b)
+        }
+    }
+    if list.len(pool) >= 65536u64 {
+        fail("label pool exceeds 16-bit offset limit")
+    }
+
+    // Fill TLD_SLOTS (512 x u64) and EDGE_SLOTS (16384 x u64).
+    let mut tld_slots: List[u64] = list.with_capacity(TLD_CAP)
+    for _ in 0u64 .. TLD_CAP {
+        list.push(mut tld_slots, 0u64)
+    }
+    let mut edge_slots: List[u64] = list.with_capacity(EDGE_CAP)
+    for _ in 0u64 .. EDGE_CAP {
+        list.push(mut edge_slots, 0u64)
+    }
+
+    for e in edges {
+        let bs = string.as_bytes(e.label)
+        let n = list.len(bs)
+        let (entry, h) = if n <= 4u64 {
+            let (k, hv) = hash_inline_entry(e.parent, bs)
+            (k | (e.child << 49u64) | (e.flags << 60u64), hv)
+        } else {
+            let (tag16, hv) = hash_pool_entry(e.parent, bs)
+            let Some(po) = map.get(pool_off, e.label) else {
+                fail("missing pool offset")
+            }
+            let ent = POOL_BIT
+                | (e.flags << 60u64)
+                | (e.child << 49u64)
+                | (e.parent << 38u64)
+                | (n << 32u64)
+                | (tag16 << 16u64)
+                | po
+            (ent, hv)
+        }
+        if e.parent == 0u64 {
+            let mut slot = (h >> 55u64) & (TLD_CAP - 1u64)
+            while tld_slots[slot] != 0u64 {
+                slot = (slot + 1u64) & (TLD_CAP - 1u64)
+            }
+            tld_slots[slot] = entry
+        } else {
+            let mut slot = (h >> 50u64) & (EDGE_CAP - 1u64)
+            while edge_slots[slot] != 0u64 {
+                slot = (slot + 1u64) & (EDGE_CAP - 1u64)
+            }
+            edge_slots[slot] = entry
+        }
+    }
+
+    let mut out: Bytes = list.with_capacity(800000u64)
+    push_bytes_str(
+        mut out, "// Generated by tools/generate_psl.hirsel. Source: publicsuffix/list@\(REVISION)\n",
+    )
+    push_bytes_str(mut out, "// public_suffix_list.dat SHA-256: \(DIGEST)\n")
+    push_bytes_str(
         mut out,
         "// This Source Code Form is subject to the Mozilla Public License, v. 2.0.\n",
     )
-    string.push(mut out, "// See LICENSE-PSL or https://mozilla.org/MPL/2.0/.\n")
-    string.push(mut out, "fn psl_bucket(bucket: u8) -> String {\n    match bucket {\n")
-    for i in 0u64 .. 256 {
-        std.list.sort(
-            mut buckets[i],
-            fn(a: String, b: String) -> Order {
-                list.compare_bytes(string.as_bytes(a), string.as_bytes(b))
-            },
-        )
-        let pattern = if i == 255 {
-            "_"
-        } else {
-            "\(i)"
-        }
-        string.push(mut out, "        \(pattern) =>\n            \"|")
-        for rule in buckets[i] {
-            string.push(mut out, rule)
-            string.push_char(mut out, '|')
-        }
-        string.push(mut out, "\",\n")
-    }
-    string.push(mut out, "    }\n}\n")
+    push_bytes_str(mut out, "// See LICENSE-PSL or https://mozilla.org/MPL/2.0/.\n\n")
+    push_bytes_str(mut out, "const TLD_SLOTS: FrozenBytes =\n    ")
+    push_u64_table(mut out, tld_slots)
+    push_bytes_str(mut out, "\n\nconst EDGE_SLOTS: FrozenBytes =\n    ")
+    push_u64_table(mut out, edge_slots)
+    push_bytes_str(mut out, "\n\nconst LABEL_POOL: FrozenBytes =\n    ")
+    push_escaped_bytes(mut out, pool)
+    list.push(mut out, b'\n')
     take out
 }
 
 pub fn main(d: Dir) -> Result[(), Exit] waits {
     let mut snapshot = string.new()
-    result.unwrap(std.file.read_string_bounded(d, mut snapshot, "public_suffix_list.dat", 1048576))
+    result
+        .unwrap(std.file.read_string_bounded(
+        d,
+        mut snapshot,
+        "tests/public_suffix_list.dat",
+        1048576,
+    ))
     let source = generate(snapshot)
-    result.unwrap(std.file.write(d, "psl/psl_data.hirsel", string.as_bytes(source)))
+    result.unwrap(std.file.write(d, "psl/psl_data.hirsel", source))
     Ok(())
 }

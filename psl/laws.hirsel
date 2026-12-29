@@ -166,5 +166,178 @@ fn malformed_and_boundary_inputs() -> Result[(), ()] {
     }
     assert(psl.registered("\(emoji_uni).co.uk") == Some("\(emoji_uni).co.uk"))
     let _ = psl.domain_bucket("\(emoji_uni).co.uk")
+    // Mixed-case label inside a deeper suffix after a shorter provisional match.
+    assert(
+        psl.registered("sub.s3.EU-WEST-1.amazonaws.com") == Some("sub.s3.eu-west-1.amazonaws.com"),
+    )
+    assert(
+        psl.domain_bucket("*.sub.s3.EU-WEST-1.amazonaws.com.")
+            == "domain/sub.s3.eu-west-1.amazonaws.com",
+    )
+    // Mixed UTF-8 and xn-- labels in the same host name.
+    check_lower("a.食狮.xn--55qx5d.cn", Some("食狮.xn--55qx5d.cn"))
+    check_lower("a.xn--85x722f.公司.cn", Some("xn--85x722f.公司.cn"))
+    Ok(())
+}
+
+fn oracle_ascii_label(label: String) -> String {
+    if string.scalar_count(label) == string.byte_len(label) {
+        return string.from(label)
+    }
+    let Ok(take encoded) = encodings.punycode.encode(label) else {
+        fail("oracle punycode failed for \(label)")
+    }
+    "xn--\(encoded)"
+}
+
+fn oracle_split_labels(name: String) -> List[String] {
+    let mut out: List[String] = list.new()
+    let mut start: u64 = 0
+    let n = string.byte_len(name)
+    while let Some(dot) = std.string.find(name, start, ".") {
+        list.push(mut out, string.from(string.slice(name, start, dot)))
+        start = dot + 1
+    }
+    list.push(mut out, string.from(string.slice(name, start, n)))
+    out
+}
+
+fn oracle_join_from(labels: List[String], from: u64) -> String {
+    let mut out = string.new()
+    let n = list.len(labels)
+    for i in from .. n {
+        if i > from {
+            string.push_char(mut out, '.')
+        }
+        string.push(mut out, labels[i])
+    }
+    take out
+}
+
+// Direct implementation of the Public Suffix List formal algorithm:
+// - Collect all matching plain, wildcard, and exception rules.
+// - If any exception rule matches, it prevails and its leftmost label is not part of the suffix.
+// - Otherwise the matching rule with the most labels prevails; if none match, implicit "*" prevails.
+// - The registrable domain is the prevailing public suffix plus one additional label.
+fn oracle_registered(
+    name: String,
+    plain: Map[String, bool],
+    wild: Map[String, bool],
+    excl: Map[String, bool],
+) -> Option[String] {
+    let n = string.byte_len(name)
+    if n == 0u64 {
+        return None
+    }
+    let has_dot = string.as_bytes(name)[n - 1u64] == b'.'
+    let trimmed = if has_dot {
+        string.slice(name, 0u64, n - 1u64)
+    } else {
+        name
+    }
+    if string.is_empty(trimmed) {
+        return None
+    }
+    let labels = oracle_split_labels(trimmed)
+    let count = list.len(labels)
+    let mut ascii_labels: List[String] = list.with_capacity(count)
+    for lab in labels {
+        if string.is_empty(lab) {
+            return None
+        }
+        list.push(mut ascii_labels, oracle_ascii_label(lab))
+    }
+    let mut best_len: u64 = 1u64
+    let mut best_is_excl = false
+    for i in 0u64 .. count {
+        let suffix_len = count - i
+        let cand = oracle_join_from(ascii_labels, i)
+        if let Some(_) = map.get(excl, cand) {
+            best_len = suffix_len - 1u64
+            best_is_excl = true
+            break
+        }
+        if !best_is_excl && suffix_len > best_len {
+            if let Some(_) = map.get(plain, cand) {
+                best_len = suffix_len
+            }
+        }
+        if !best_is_excl && i > 0u64 && suffix_len + 1u64 > best_len {
+            if let Some(_) = map.get(wild, cand) {
+                best_len = suffix_len + 1u64
+            }
+        }
+    }
+    if count <= best_len {
+        return None
+    }
+    let start_label = count - best_len - 1u64
+    let mut dom = oracle_join_from(labels, start_label)
+    if has_dot {
+        string.push_char(mut dom, '.')
+    }
+    Some(take dom)
+}
+
+@test
+fn generated_table_matches_plain_psl_walk(d: Dir) -> Result[(), ()] waits {
+    let mut snapshot = string.new()
+    result.unwrap(std.file.read_string_bounded(d, mut snapshot, "public_suffix_list.dat", 1048576))
+    let mut plain: Map[String, bool] = map.new()
+    let mut wild: Map[String, bool] = map.new()
+    let mut excl: Map[String, bool] = map.new()
+    let mut rules: List[(u8, String)] = list.new()
+
+    let mut at = 0u64
+    while let Some((line, next)) = std.string.next_line(snapshot, at) {
+        at = next
+        let text = std.string.trim_ascii(line)
+        if string.is_empty(text) || string.starts_with(text, "//") {
+            continue
+        }
+        let (kind, body) = if let Some(tail) = string.strip_prefix(text, "!") {
+            (2u8, string.from(tail))
+        } else if let Some(tail) = string.strip_prefix(text, "*.") {
+            (1u8, string.from(tail))
+        } else {
+            (0u8, string.from(text))
+        }
+        let labels = oracle_split_labels(body)
+        let mut ascii_labels: List[String] = list.with_capacity(list.len(labels))
+        for lab in labels {
+            list.push(mut ascii_labels, oracle_ascii_label(lab))
+        }
+        let ascii_body = oracle_join_from(ascii_labels, 0u64)
+        if kind == 0u8 {
+            map.insert(mut plain, take ascii_body, true)
+        } else if kind == 1u8 {
+            map.insert(mut wild, take ascii_body, true)
+        } else {
+            map.insert(mut excl, take ascii_body, true)
+        }
+        list.push(mut rules, (kind, take body))
+    }
+
+    assert(list.len(rules) == 10534u64)
+
+    for (kind, body) in rules {
+        let mut probes: List[String] = list.new()
+        list.push(mut probes, clone(body))
+        list.push(mut probes, "one.\(body)")
+        list.push(mut probes, "two.one.\(body)")
+        if kind == 1u8 {
+            list.push(mut probes, "three.two.one.\(body)")
+        }
+        for p in probes {
+            let expected = oracle_registered(p, plain, wild, excl)
+            check_lower(p, clone(expected))
+            let dotted = "\(p)."
+            let expected_dot = match expected {
+                Some(dom) => Some("\(dom)."),
+                None => None,
+            }
+            check_lower(dotted, expected_dot)
+        }
+    }
     Ok(())
 }

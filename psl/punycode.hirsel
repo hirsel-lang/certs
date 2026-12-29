@@ -27,11 +27,3 @@ fn try_ascii_name(name: String) -> Option[String] {
     string.push(mut out, tail)
     Some(take out)
 }
-
-fn suffix_bucket(rule: String) -> u8 noalloc {
-    let mut bucket: u8 = 0
-    for b in string.as_bytes(rule) {
-        bucket = int.wrapping_add(int.wrapping_mul(bucket, 31), b)
-    }
-    bucket
-}

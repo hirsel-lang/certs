@@ -51,6 +51,6 @@ The algorithm follows the leaf key, P-256 or Ed25519.
 
 ## Regenerating the Public Suffix List
 
-Place `public_suffix_list.dat` from [publicsuffix/list at 54a1e28](https://github.com/publicsuffix/list/tree/54a1e28ea37f29a8e4fdcc3d68efd9249b428b11) in the repository root.
-Run `hirsel run . --frozen --package-store vendor --dir .` there.
+The pinned snapshot lives at `tests/public_suffix_list.dat` from [publicsuffix/list at 54a1e28](https://github.com/publicsuffix/list/tree/54a1e28ea37f29a8e4fdcc3d68efd9249b428b11).
+Run `hirsel run . --frozen --package-store vendor --grant Dir=.` from the repository root.
 The generator verifies the snapshot digest before writing `psl/psl_data.hirsel`.

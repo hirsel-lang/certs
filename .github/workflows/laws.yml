@@ -38,7 +38,7 @@ jobs:
         dns_records
         dns_route53 --grant Clock
         pki
-        psl
+        psl --grant Fs
       required: |-
         hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
         hirsel.ai/acme@1/laws/advances_each_authorization_after_nonce_and_doubt
@@ -108,7 +108,8 @@ jobs:
         hirsel.ai/psl@1/laws/public_suffix_domains
         hirsel.ai/psl@1/laws/registrable_bucket_parity
         hirsel.ai/psl@1/laws/malformed_and_boundary_inputs
-      floors: '{"acme":10,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant Cred:issuer=synthetic-v1 --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":19,"psl":3}'
+        hirsel.ai/psl@1/laws/generated_table_matches_plain_psl_walk
+      floors: '{"acme":10,"certs --grant Fs --grant Clock --grant Random --grant Telemetry --grant Tasks --grant Net --grant Cred:issuer=synthetic-v1 --grant ''Secret:kek=file:fixtures/ticket-law-kek.key wrap'' --grant ''Secret:broad=file:fixtures/ticket-law-kek.key wrap mac''":21,"dns_cloudflare":2,"dns_records":1,"dns_route53 --grant Clock":2,"pki":19,"psl --grant Fs":4}'
       corpus: |-
         acme --exact hirsel.ai/acme@1/laws/rfc8555_finalize_recovery_traces
       corpus-required: |-
