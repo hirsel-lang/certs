@@ -6,7 +6,7 @@ on:
         description: Member to publish (each member releases on its own version)
         required: true
         type: choice
-        options: [acme, pki, dns_records, dns_cloudflare, dns_route53, certs]
+        options: [acme, pki, psl, dns_records, dns_cloudflare, dns_route53, certs]
 
 permissions:
   id-token: write

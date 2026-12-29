@@ -101,31 +101,10 @@ pub fn law_supply(mut tx: store.Tx, h: Tables, name: String, chain: Bytes) -> Re
     )
 }
 
+/// Class-level leaf DER canonicalization, PEM chain validation, and IdentityMaterial
+/// fuzz/security oracle.
 @test
-fn registrable_bucket_parity() -> Result[(), ()] {
-    let cases = [
-        ("a.b.食狮.公司.cn", "食狮.公司.cn", "xn--85x722f.xn--55qx5d.cn"),
-        ("a.b.BÜCHER.DE", "bücher.de", "xn--bcher-kva.de"),
-        ("www.a.b.test.ck", "b.test.ck", "b.test.ck"),
-        ("www.city.kobe.jp", "city.kobe.jp", "city.kobe.jp"),
-        ("食狮.city.kobe.jp", "city.kobe.jp", "city.kobe.jp"),
-        ("a.b.test.k12.ak.us", "test.k12.ak.us", "test.k12.ak.us"),
-    ]
-    for (host, domain, ascii) in cases {
-        assert(registered(host) == Some(clone(domain)))
-        assert(registered("\(host).") == Some("\(domain)."))
-        assert(domain_bucket(host) == "domain/\(ascii)")
-        assert(domain_bucket("*.\(host).") == domain_bucket(ascii))
-    }
-    assert(domain_bucket("*.公司.cn.") == "domain/xn--55qx5d.cn")
-    assert(domain_bucket("a.b.example.com..") == "domain/example.com.")
-    Ok(())
-}
-
-/// Class-level leaf DER canonicalization, PEM chain validation, IdentityMaterial, and
-/// PSL/Punycode fuzz/security oracle.
-@test
-fn leaf_der_pem_and_psl_fuzz_oracle() -> Result[(), ()] {
+fn leaf_der_pem_fuzz_oracle() -> Result[(), ()] {
     let alg_p256 = b"\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
     let alg_ed = b"\x30\x05\x06\x03\x2b\x65\x70"
     let issuer_ok = b"\x30\x0e\x31\x0c\x30\x0a\x06\x03\x55\x04\x03\x0c\x03ca1"
@@ -703,71 +682,6 @@ fn leaf_der_pem_and_psl_fuzz_oracle() -> Result[(), ()] {
             if b_ms >= a_ms {
                 fail("mutated cert \(m_i) yielded non-increasing validity")
             }
-        }
-    }
-
-    // 6. PSL & Punycode security oracle (injection, control chars, Unicode overflow, 500 PRNG).
-    assert(registered("a.b.example.com") == Some("example.com"))
-    assert(registered("a.b.example.com.") == Some("example.com."))
-    assert(registered("foo.co.uk") == Some("foo.co.uk"))
-    assert(registered("co.uk") == None)
-    assert(domain_bucket("*.Example.COM.") == "domain/example.com")
-    let bad_psl: List[
-        String,
-    ] = [
-        "",
-        ".",
-        "..",
-        ".example.com",
-        "a..b.com",
-        "a.com\x00.evil.com",
-        "a.com\n.evil.com",
-        "a.com\r.evil.com",
-        "a.com\t.evil.com",
-        "a b.example.com",
-        "com|evil.com",
-        "foo|bar.co.uk",
-        "a\x7f.example.com",
-    ]
-    for bad in bad_psl {
-        if registered(bad) != None {
-            fail("registered() accepted malformed/injected domain: \(bad)")
-        }
-    }
-    // Adversarial long Unicode labels (must never panic on Punycode encoding).
-    let mut long_uni = string.new()
-    for _ in 0u64 .. 120u64 {
-        string.push(mut long_uni, "ü")
-    }
-    let uni_host = "\(long_uni).example.com"
-    let _ = registered(uni_host)
-    let _ = domain_bucket(uni_host)
-    let mut emoji_uni = string.new()
-    for _ in 0u64 .. 80u64 {
-        string.push(mut emoji_uni, "🚀")
-    }
-    let _ = registered("\(emoji_uni).co.uk")
-    let _ = domain_bucket("\(emoji_uni).co.uk")
-    let psl_chars: Bytes = b"aA0-.*| \x00\n\r\t\x7f"
-    for p_i in 0u64 .. 500u64 {
-        let len = leaf_rng_below(mut g, 64u64)
-        let mut raw: Bytes = list.with_capacity(len)
-        for _ in 0u64 .. len {
-            if p_i % 5u64 == 0u64 && leaf_rng_below(mut g, 4u64) == 0u64 {
-                list.append(mut raw, b"\xc3\xbc")
-            } else {
-                list.push(mut raw, psl_chars[leaf_rng_below(mut g, list.len(psl_chars))])
-            }
-        }
-        if let Ok(s) = string.from_utf8(raw) {
-            if let Some(dom) = registered(s) {
-                for b in string.as_bytes(dom) {
-                    if b <= 0x20u8 || b == 0x7fu8 || b == b'|' {
-                        fail("registered() returned domain with forbidden byte: \(dom)")
-                    }
-                }
-            }
-            let _ = domain_bucket(s)
         }
     }
     Ok(())

@@ -82,6 +82,6 @@ pub fn main(d: Dir) -> Result[(), Exit] waits {
     let mut snapshot = string.new()
     result.unwrap(std.file.read_string_bounded(d, mut snapshot, "public_suffix_list.dat", 1048576))
     let source = generate(snapshot)
-    result.unwrap(std.file.write(d, "certs/psl_data.hirsel", string.as_bytes(source)))
+    result.unwrap(std.file.write(d, "psl/psl_data.hirsel", string.as_bytes(source)))
     Ok(())
 }

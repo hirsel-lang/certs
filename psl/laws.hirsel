@@ -1,0 +1,170 @@
+fn check_registered(name: String, expected: Option[String]) {
+    if psl.registered(name) != expected {
+        fail("registered mismatch for \(name)")
+    }
+}
+
+fn check_lower(name: String, expected: Option[String]) {
+    check_registered(name, clone(expected))
+    let got_off = psl.registered_offset(name)
+    match (got_off, expected) {
+        (Some(off), Some(exp)) => {
+            if string.slice(name, off, string.byte_len(name)) != exp {
+                fail("registered_offset mismatch for \(name)")
+            }
+        },
+        (None, None) => {},
+        _ => fail("registered_offset presence mismatch for \(name)"),
+    }
+}
+
+@test
+fn public_suffix_domains() -> Result[(), ()] {
+    check_registered("COM", None)
+    check_registered("example.COM", Some("example.com"))
+    check_registered("WwW.example.COM", Some("example.com"))
+    check_lower(".com", None)
+    check_lower(".example", None)
+    check_lower(".example.com", None)
+    check_lower(".example.example", None)
+    check_lower("example", None)
+    check_lower("example.example", Some("example.example"))
+    check_lower("b.example.example", Some("example.example"))
+    check_lower("a.b.example.example", Some("example.example"))
+    check_lower("biz", None)
+    check_lower("domain.biz", Some("domain.biz"))
+    check_lower("b.domain.biz", Some("domain.biz"))
+    check_lower("a.b.domain.biz", Some("domain.biz"))
+    check_lower("com", None)
+    check_lower("example.com", Some("example.com"))
+    check_lower("b.example.com", Some("example.com"))
+    check_lower("a.b.example.com", Some("example.com"))
+    check_lower("uk.com", None)
+    check_lower("example.uk.com", Some("example.uk.com"))
+    check_lower("b.example.uk.com", Some("example.uk.com"))
+    check_lower("a.b.example.uk.com", Some("example.uk.com"))
+    check_lower("test.ac", Some("test.ac"))
+    check_lower("mm", None)
+    check_lower("c.mm", None)
+    check_lower("b.c.mm", Some("b.c.mm"))
+    check_lower("a.b.c.mm", Some("b.c.mm"))
+    check_lower("jp", None)
+    check_lower("test.jp", Some("test.jp"))
+    check_lower("www.test.jp", Some("test.jp"))
+    check_lower("ac.jp", None)
+    check_lower("test.ac.jp", Some("test.ac.jp"))
+    check_lower("www.test.ac.jp", Some("test.ac.jp"))
+    check_lower("kyoto.jp", None)
+    check_lower("test.kyoto.jp", Some("test.kyoto.jp"))
+    check_lower("ide.kyoto.jp", None)
+    check_lower("b.ide.kyoto.jp", Some("b.ide.kyoto.jp"))
+    check_lower("a.b.ide.kyoto.jp", Some("b.ide.kyoto.jp"))
+    check_lower("c.kobe.jp", None)
+    check_lower("b.c.kobe.jp", Some("b.c.kobe.jp"))
+    check_lower("a.b.c.kobe.jp", Some("b.c.kobe.jp"))
+    check_lower("city.kobe.jp", Some("city.kobe.jp"))
+    check_lower("www.city.kobe.jp", Some("city.kobe.jp"))
+    check_lower("ck", None)
+    check_lower("test.ck", None)
+    check_lower("b.test.ck", Some("b.test.ck"))
+    check_lower("a.b.test.ck", Some("b.test.ck"))
+    check_lower("www.ck", Some("www.ck"))
+    check_lower("www.www.ck", Some("www.ck"))
+    check_lower("us", None)
+    check_lower("test.us", Some("test.us"))
+    check_lower("www.test.us", Some("test.us"))
+    check_lower("ak.us", None)
+    check_lower("test.ak.us", Some("test.ak.us"))
+    check_lower("www.test.ak.us", Some("test.ak.us"))
+    check_lower("k12.ak.us", None)
+    check_lower("test.k12.ak.us", Some("test.k12.ak.us"))
+    check_lower("www.test.k12.ak.us", Some("test.k12.ak.us"))
+    check_lower("食狮.com.cn", Some("食狮.com.cn"))
+    check_lower("食狮.公司.cn", Some("食狮.公司.cn"))
+    check_lower("www.食狮.公司.cn", Some("食狮.公司.cn"))
+    check_lower("shishi.公司.cn", Some("shishi.公司.cn"))
+    check_lower("公司.cn", None)
+    check_lower("食狮.中国", Some("食狮.中国"))
+    check_lower("www.食狮.中国", Some("食狮.中国"))
+    check_lower("shishi.中国", Some("shishi.中国"))
+    check_lower("中国", None)
+    check_lower("xn--85x722f.com.cn", Some("xn--85x722f.com.cn"))
+    check_lower("xn--85x722f.xn--55qx5d.cn", Some("xn--85x722f.xn--55qx5d.cn"))
+    check_lower("www.xn--85x722f.xn--55qx5d.cn", Some("xn--85x722f.xn--55qx5d.cn"))
+    check_lower("shishi.xn--55qx5d.cn", Some("shishi.xn--55qx5d.cn"))
+    check_lower("xn--55qx5d.cn", None)
+    check_lower("xn--85x722f.xn--fiqs8s", Some("xn--85x722f.xn--fiqs8s"))
+    check_lower("www.xn--85x722f.xn--fiqs8s", Some("xn--85x722f.xn--fiqs8s"))
+    check_lower("shishi.xn--fiqs8s", Some("shishi.xn--fiqs8s"))
+    check_lower("xn--fiqs8s", None)
+    Ok(())
+}
+
+@test
+fn registrable_bucket_parity() -> Result[(), ()] {
+    let cases = [
+        ("a.b.食狮.公司.cn", "食狮.公司.cn", "xn--85x722f.xn--55qx5d.cn"),
+        ("a.b.BÜCHER.DE", "bücher.de", "xn--bcher-kva.de"),
+        ("www.a.b.test.ck", "b.test.ck", "b.test.ck"),
+        ("www.city.kobe.jp", "city.kobe.jp", "city.kobe.jp"),
+        ("食狮.city.kobe.jp", "city.kobe.jp", "city.kobe.jp"),
+        ("a.b.test.k12.ak.us", "test.k12.ak.us", "test.k12.ak.us"),
+    ]
+    for (host, domain, ascii) in cases {
+        assert(psl.registered(host) == Some(clone(domain)))
+        assert(psl.registered("\(host).") == Some("\(domain)."))
+        assert(psl.domain_bucket(host) == "domain/\(ascii)")
+        assert(psl.domain_bucket("*.\(host).") == psl.domain_bucket(ascii))
+    }
+    assert(psl.domain_bucket("*.公司.cn.") == "domain/xn--55qx5d.cn")
+    assert(psl.domain_bucket("a.b.example.com..") == "domain/example.com.")
+    Ok(())
+}
+
+@test
+fn malformed_and_boundary_inputs() -> Result[(), ()] {
+    assert(psl.registered("a.b.example.com") == Some("example.com"))
+    assert(psl.registered("a.b.example.com.") == Some("example.com."))
+    assert(psl.registered("foo.co.uk") == Some("foo.co.uk"))
+    assert(psl.registered("co.uk") == None)
+    assert(psl.domain_bucket("*.Example.COM.") == "domain/example.com")
+    let bad_psl: List[
+        String,
+    ] = [
+        "",
+        ".",
+        "..",
+        ".example.com",
+        "a..b.com",
+        "a.com\x00.evil.com",
+        "a.com\n.evil.com",
+        "a.com\r.evil.com",
+        "a.com\t.evil.com",
+        "a b.example.com",
+        "com|evil.com",
+        "foo|bar.co.uk",
+        "a\x7f.example.com",
+    ]
+    for bad in bad_psl {
+        if psl.registered(bad) != None {
+            fail("registered() accepted malformed/injected domain: \(bad)")
+        }
+        if psl.registered_offset(bad) != None {
+            fail("registered_offset() accepted malformed/injected domain: \(bad)")
+        }
+    }
+    let mut long_uni = string.new()
+    for _ in 0u64 .. 120u64 {
+        string.push(mut long_uni, "ü")
+    }
+    let uni_host = "\(long_uni).example.com"
+    assert(psl.registered(uni_host) == Some("example.com"))
+    assert(psl.domain_bucket(uni_host) == "domain/example.com")
+    let mut emoji_uni = string.new()
+    for _ in 0u64 .. 80u64 {
+        string.push(mut emoji_uni, "🚀")
+    }
+    assert(psl.registered("\(emoji_uni).co.uk") == Some("\(emoji_uni).co.uk"))
+    let _ = psl.domain_bucket("\(emoji_uni).co.uk")
+    Ok(())
+}

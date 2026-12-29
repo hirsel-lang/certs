@@ -1,0 +1,35 @@
+pkg_v1.Package(
+    name: "hirsel.ai/psl",
+    version: "1.0.0",
+    min_hirsel: "0.6.0",
+    description: Some("Pure Public Suffix List registrable-domain lookup."),
+    topics: Some(["dns", "psl", "domains", "networking"]),
+    charge: ChargeV1,
+    sources: [
+        ("punycode.hirsel", "psl"),
+        ("psl.hirsel", "psl"),
+        ("psl_data.hirsel", "psl"),
+    ],
+    dependencies: [
+        ("std", Toolchain(package: "std", major: 1, authority: [])),
+        (
+            "encodings",
+            Published(
+                package: "hirsel.ai/encodings",
+                major: 1,
+                root: "sha256:b6a35b465f82e4e120ade49a55ef6c9231292d1ee4d689332282c43df42bd7ed",
+                locator: Git(
+                    url: "https://github.com/hirsel-lang/encodings",
+                    rev: "6d6e5569fb7e11c2b4254dd3138d241c91d1d72c",
+                ),
+                authority: [],
+            ),
+        ),
+    ],
+    tests: Some(Tests(
+        sources: [("laws.hirsel", "laws")],
+        root_limit: Some(67108864),
+        grants: [],
+        runs: [],
+    )),
+)

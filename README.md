@@ -1,13 +1,14 @@
 # Certificates for Hirsel
 
-This repository contains six packages for ACME certificate issuance and renewal and for
-building X.509 certificates and requests.
+This repository contains seven packages for ACME certificate issuance and renewal,
+building X.509 certificates and requests, and Public Suffix List lookups.
 Certs and its DNS providers share a workspace lock for the DNS record types and SigV4 binding.
 
 | Package | Purpose |
 | --- | --- |
 | [`hirsel.ai/acme`](acme/) | ACME order state machine and renewal information |
 | [`hirsel.ai/pki`](pki/) | X.509 v3 certificates and PKCS #10 requests for P-256 and Ed25519: build, parse, verify |
+| [`hirsel.ai/psl`](psl/) | Pure Public Suffix List registrable-domain lookup (`registered`, `registered_offset`, `domain_bucket`) |
 | [`hirsel.ai/dns_records`](dns_records/) | RFC 9460 HTTPS service bindings |
 | [`hirsel.ai/dns_cloudflare`](dns_cloudflare/) | DNS-01 challenge records through the Cloudflare DNS API |
 | [`hirsel.ai/dns_route53`](dns_route53/) | DNS-01 challenge records through the Amazon Route 53 API |
@@ -52,4 +53,4 @@ The algorithm follows the leaf key, P-256 or Ed25519.
 
 Place `public_suffix_list.dat` from [publicsuffix/list at 54a1e28](https://github.com/publicsuffix/list/tree/54a1e28ea37f29a8e4fdcc3d68efd9249b428b11) in the repository root.
 Run `hirsel run . --frozen --package-store vendor --dir .` there.
-The generator verifies the snapshot digest before writing `certs/psl_data.hirsel`.
+The generator verifies the snapshot digest before writing `psl/psl_data.hirsel`.

@@ -46,7 +46,7 @@ The path table leaves out:
   a trust anchor;
 - cases tracked as toolchain findings.
 
-The Public Suffix List data is distributed under the license in [certs/LICENSE-PSL](certs/LICENSE-PSL).
+The Public Suffix List data is distributed under the license in [psl/LICENSE-PSL](psl/LICENSE-PSL).
 
 RFC 8555 §7.4 covers order finalization. The law `rfc8555_finalize_recovery_traces` replays 18 terminal traces against a scripted CA.
 The model in `acme/proofs/Finalize.tla` emits the expected traces with TLC 1.7.4

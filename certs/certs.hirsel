@@ -1731,7 +1731,7 @@ fn order_budget(
     }
     if let Some(
         until,
-    ) = closed(tx, h, budget_key(config, domain_bucket(name)), config.domain, now)? {
+    ) = closed(tx, h, budget_key(config, psl.domain_bucket(name)), config.domain, now)? {
         return Ok(Some(Deferred(by: Domain, until_ms: until)))
     }
     if let Some(
@@ -1750,7 +1750,7 @@ fn count_order(
     now: u64,
 ) -> Result[(), Fault] {
     count(mut tx, h, joined("orders/", config.directory), config.orders, now)?
-    count(mut tx, h, budget_key(config, domain_bucket(name)), config.domain, now)?
+    count(mut tx, h, budget_key(config, psl.domain_bucket(name)), config.domain, now)?
     count(mut tx, h, budget_key(config, joined("name/", name)), config.name_set, now)
 }
 

@@ -276,6 +276,20 @@ fn registrable_start(name: String, mut candidate: String) -> Option[(u64, u64)] 
     registrable_start_idn(name, raw, n, end, inline_starts, overflow, count, mut candidate)
 }
 
+fn domain_prefixed(rest: String) -> String {
+    let mut out = string.from("domain/")
+    string.push(mut out, rest)
+    out
+}
+
+/// Byte offset of the registrable domain within a lowercase, NFC-normalized host name.
+/// Preserves any trailing root dot in the slice `name[offset..]`.
+pub fn registered_offset(name: String) -> Option[u64] {
+    let mut candidate = string.new()
+    let (start, _) = registrable_start(name, mut candidate)?
+    Some(start)
+}
+
 /// The PSL registrable domain, lowercased, preserving a trailing root dot.
 /// A suffix itself has no registrable domain.
 pub fn registered(name: String) -> Option[String] {
@@ -293,9 +307,8 @@ pub fn registered(name: String) -> Option[String] {
     Some(string.from(string.slice(lower, start, string.byte_len(lower))))
 }
 
-// ACME wildcard identifiers and absolute names share the base host's budget.
-// Charge a public suffix issued as a certificate name to its own host key.
-fn domain_bucket(name: String) -> String {
+/// ACME rate-limit bucket key for a host name or wildcard identifier.
+pub fn domain_bucket(name: String) -> String {
     let n = string.byte_len(name)
     let start: u64 = if std.string.starts_with(name, "*.") {
         2
@@ -312,24 +325,24 @@ fn domain_bucket(name: String) -> String {
     let mut candidate = string.new()
     if state == 0u8 {
         if let Some((dom_start, _)) = registrable_start(host, mut candidate) {
-            return joined("domain/", string.slice(host, dom_start, string.byte_len(host)))
+            return domain_prefixed(string.slice(host, dom_start, string.byte_len(host)))
         }
-        return joined("domain/", host)
+        return domain_prefixed(host)
     }
     let lower = lower_dns_with_state(host, state)
     if let Some((dom_start, len)) = registrable_start(lower, mut candidate) {
         if string.is_empty(candidate) {
-            return joined("domain/", string.slice(lower, dom_start, string.byte_len(lower)))
+            return domain_prefixed(string.slice(lower, dom_start, string.byte_len(lower)))
         }
         let size = string.byte_len(candidate)
-        return joined("domain/", string.slice(candidate, size - len, size))
+        return domain_prefixed(string.slice(candidate, size - len, size))
     }
     if state == 1u8 {
-        return joined("domain/", lower)
+        return domain_prefixed(lower)
     }
     let key = match try_ascii_name(lower) {
         Some(take ascii) => take ascii,
         None => take lower,
     }
-    joined("domain/", key)
+    domain_prefixed(key)
 }

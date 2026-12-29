@@ -4,7 +4,7 @@ pkg_v1.Workspace(
         version: "1.0.0",
         min_hirsel: "0.6.0",
         charge: ChargeV1,
-        sources: [("tools/generate_psl.hirsel", "main"), ("certs/punycode.hirsel", "main")],
+        sources: [("tools/generate_psl.hirsel", "main"), ("psl/punycode.hirsel", "main")],
         dependencies: [
             (
                 "encodings",
@@ -27,6 +27,7 @@ pkg_v1.Workspace(
     members: [
         "acme",
         "pki",
+        "psl",
         "dns_records",
         "dns_cloudflare",
         "dns_route53",
