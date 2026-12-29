@@ -177,6 +177,14 @@ fn malformed_and_boundary_inputs() -> Result[(), ()] {
     // Mixed UTF-8 and xn-- labels in the same host name.
     check_lower("a.食狮.xn--55qx5d.cn", Some("食狮.xn--55qx5d.cn"))
     check_lower("a.xn--85x722f.公司.cn", Some("xn--85x722f.公司.cn"))
+    // registered_offset rejects any ASCII capital anywhere in the host name.
+    assert(psl.registered_offset("example.COM") == None)
+    assert(psl.registered_offset("foo.CO.UK") == None)
+    assert(psl.registered_offset("sub.s3.EU-WEST-1.amazonaws.com") == None)
+    assert(psl.registered_offset("WWW.example.com") == None)
+    assert(psl.registered_offset("a.b.c.d.E.f.example.com") == None)
+    assert(psl.registered_offset("a.b.c.d..e.f.example.com") == None)
+    assert(psl.registered("a.b.c.d..e.f.example.com") == None)
     Ok(())
 }
 
@@ -286,7 +294,7 @@ fn generated_table_matches_plain_psl_walk(d: Dir) -> Result[(), ()] waits {
     let mut plain: Map[String, bool] = map.new()
     let mut wild: Map[String, bool] = map.new()
     let mut excl: Map[String, bool] = map.new()
-    let mut rules: List[(u8, String)] = list.new()
+    let mut rules: List[(u8, String, String)] = list.new()
 
     let mut at = 0u64
     while let Some((line, next)) = std.string.next_line(snapshot, at) {
@@ -309,18 +317,18 @@ fn generated_table_matches_plain_psl_walk(d: Dir) -> Result[(), ()] waits {
         }
         let ascii_body = oracle_join_from(ascii_labels, 0u64)
         if kind == 0u8 {
-            map.insert(mut plain, take ascii_body, true)
+            map.insert(mut plain, clone(ascii_body), true)
         } else if kind == 1u8 {
-            map.insert(mut wild, take ascii_body, true)
+            map.insert(mut wild, clone(ascii_body), true)
         } else {
-            map.insert(mut excl, take ascii_body, true)
+            map.insert(mut excl, clone(ascii_body), true)
         }
-        list.push(mut rules, (kind, take body))
+        list.push(mut rules, (kind, take body, take ascii_body))
     }
 
     assert(list.len(rules) == 10534u64)
 
-    for (kind, body) in rules {
+    for (kind, body, ascii_body) in rules {
         let mut probes: List[String] = list.new()
         list.push(mut probes, clone(body))
         list.push(mut probes, "one.\(body)")
@@ -328,15 +336,29 @@ fn generated_table_matches_plain_psl_walk(d: Dir) -> Result[(), ()] waits {
         if kind == 1u8 {
             list.push(mut probes, "three.two.one.\(body)")
         }
+        if ascii_body != body {
+            list.push(mut probes, clone(ascii_body))
+            list.push(mut probes, "one.\(ascii_body)")
+            list.push(mut probes, "two.one.\(ascii_body)")
+            if kind == 1u8 {
+                list.push(mut probes, "three.two.one.\(ascii_body)")
+            }
+        }
         for p in probes {
             let expected = oracle_registered(p, plain, wild, excl)
             check_lower(p, clone(expected))
+            let mut upper = string.from(p)
+            string.make_ascii_upper(mut upper)
+            check_registered(upper, clone(expected))
             let dotted = "\(p)."
             let expected_dot = match expected {
                 Some(dom) => Some("\(dom)."),
                 None => None,
             }
-            check_lower(dotted, expected_dot)
+            check_lower(dotted, clone(expected_dot))
+            let mut upper_dot = string.from(dotted)
+            string.make_ascii_upper(mut upper_dot)
+            check_registered(upper_dot, expected_dot)
         }
     }
     Ok(())
