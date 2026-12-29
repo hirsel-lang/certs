@@ -24,24 +24,31 @@ fn request(
     take req
 }
 
-/// A and AAAA records share a name. Withdrawal deletes the exact address's record ID.
-@test
-fn address_records() -> Result[(), ()] {
-    let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
-    let p = dns_cloudflare.Provider(
-        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
+fn provider(url: String) -> dns_cloudflare.Provider {
+    let endpoint = result.unwrap(dns_cloudflare.endpoint(url))
+    let token = result.unwrap(secret.seal(b"fake token", dns_cloudflare.token_policy(endpoint)))
+    dns_cloudflare.Provider(
+        endpoint: take endpoint,
         zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
         token: take token,
         ttl: 60u32,
     )
+}
+
+/// A and AAAA records share a name. Withdrawal deletes the exact address's record ID.
+@test
+fn address_records() -> Result[(), ()] {
+    let p = provider(dns_cloudflare.BASE)
+    if dns_cloudflare.token_policy(p.endpoint) != "tls_send(api.cloudflare.com)" {
+        fail("the token must be restricted to the Cloudflare API host")
+    }
     for invalid in [".", "", "bad..example.org"] {
         if let Ok(_) = dns_cloudflare.address_zone(invalid) {
             fail("an invalid address zone was granted")
         }
     }
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
-    let mut proxy = dns_cloudflare.share(p)
-    proxy.endpoint = result.unwrap(dns_cloudflare.endpoint("https://dns.test:9443/custom/"))
+    let proxy = provider("https://dns.test:9443/custom/")
     let add = dns_cloudflare.address(proxy, zone, Present, "edge.example.org", V4(203, 0, 113, 9))
     let _ = request(
         proxy,
@@ -151,13 +158,7 @@ fn address_records() -> Result[(), ()] {
 /// through its listing and withdrawal uses the matching ID.
 @test
 fn https_service_binding() -> Result[(), ()] {
-    let token = result.unwrap(secret.seal(b"fake token", "redact(64)"))
-    let p = dns_cloudflare.Provider(
-        endpoint: result.unwrap(dns_cloudflare.endpoint("https://dns.test:9443/custom/")),
-        zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
-        token: take token,
-        ttl: 60u32,
-    )
+    let p = provider("https://dns.test:9443/custom/")
     let zone = result.unwrap(dns_cloudflare.address_zone("example.org"))
     if dns_cloudflare.token_policy(p.endpoint) != "tls_send(dns.test)" {
         fail("the token must be restricted to the configured host")

@@ -454,9 +454,11 @@ fn create_body() -> String {
 }
 
 fn cloudflare() -> certs.DnsApi {
-    let token = result.unwrap(secret.seal(string.into_bytes("cloudflare-law-token"), "redact(64)"))
+    let endpoint = result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE))
+    let token = result
+        .unwrap(secret.seal(b"cloudflare-law-token", dns_cloudflare.token_policy(endpoint)))
     Cloudflare(dns_cloudflare.Provider(
-        endpoint: result.unwrap(dns_cloudflare.endpoint(dns_cloudflare.BASE)),
+        endpoint: take endpoint,
         zone_id: "023e105f4ecef8ad9ca31a8372d0c353",
         token: take token,
         ttl: 60u32,
