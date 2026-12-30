@@ -9,7 +9,7 @@ pkg_v1.Package(
             "pki",
             Path(
                 package: "hirsel.ai/pki",
-                major: 1,
+                major: 2,
                 path: "../../pki",
                 authority: [Random, Secret],
             ),

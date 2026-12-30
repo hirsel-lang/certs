@@ -103,6 +103,18 @@ fn params(serial: Bytes, subject: List[pki.Attr], extensions: List[pki.Extension
     )
 }
 
+fn raw_signature(algorithm: pki.Signature, der: Bytes) -> bool {
+    match algorithm {
+        RawSignature(found) => found == der,
+        EcdsaP256Sha256 | PureEd25519 => false,
+    }
+}
+
+fn extensions_of(cert: Bytes) -> List[pki.Extension] {
+    let parsed = result.unwrap(pki.parse_certificate(cert))
+    result.unwrap(pki.extension_list(parsed.extensions))
+}
+
 /// OpenSSL built this TBSCertificate: serial 128 (DER 02 02 00 80, the sign octet a
 /// high bit needs), CN media.test, notBefore 2024-01-01 as UTCTime and notAfter
 /// 2050-01-01 as GeneralizedTime. The signature is the independent RFC 6979 value.
@@ -121,91 +133,88 @@ fn self_signed_matches_openssl_reference() -> Result[(), ()] {
     // openssl req -new -x509 -set_serial 7, with the public algorithm
     // and key bit string independently exported by openssl x509 -pubkey.
     {
-        let cert = result
-            .unwrap(pki
-            .parse_certificate(hex(
+        let der = hex(
             b"308202f6308201dea003020102020107300d06092a864886f70d01010b050030143112301006035504030c09726561642e74657374301e170d3236313232383032343530365a170d3237303132373032343530365a30143112301006035504030c09726561642e7465737430820122300d06092a864886f70d01010105000382010f003082010a02820101009a67e6218e86c1a6674ae2d027524893269b702b2273c5ff46ee5b34074b1422d42856efa58778afa2cad0c6dc0fba767ea8ba525faff03e1c6b9f5a03f8c53e09396033401f4b271d34215e82d68734fa7c7135a3587bfb4f52bd572d0590be778a6c0c480df50bad801719a8415a39e578431ae40827d50993ed4ea836461c57eefe07790f77e8491e32392a2501bda7b280d15126bdba44f6564b98a67b71fe7f22176fa8da057365227ef349bbe1c145212837a32813a0a64a90e1958275521431da48479141b358a026f9c94efcfb3d14fb1f3daf23af620a0fd51f3154feb7d92eb649ca1102026166be74159ec22a6bdf58143fbd1f0e01b7d002b3af0203010001a3533051301d0603551d0e0416041411f579a8d9195c760ab8b10d90ec68c6da206ef5301f0603551d2304183016801411f579a8d9195c760ab8b10d90ec68c6da206ef5300f0603551d130101ff040530030101ff300d06092a864886f70d01010b0500038201010031f39bbaf42e622bc29e21080e4f0ef926cf73f98e7b9d24715b7fa744b8b82614e4352be1f7127fbc4fb964d8a0d82971dbb22726631796d6ad5c4154e39b95023434d9214d5f2c0655e15af4b1b5ce5082cd5100d57829e6edf924aecf7d18b36fb8f3838d703fb7d02c7543319531bae202decb70ad3ea0230353f1e7c67056a559ba7898991abf2da0399d266baeaf6bfb6d183dda91026262b2a104056db6af37449f5ed12beff8f87c7b28cac43d2612ac8fd389299f467e9bb22f0c0c907c6d65fb7978e4f74743869a6282d2effa35b3d7743d0b909aaab3425ef2264281aa33f0f97b153c4aa17b25561e79b9f76c2b3f0efef68ada34458e47da30",
-        )))
-        if cert.public
+        )
+        let cert = result.unwrap(pki.parse_certificate(der))
+        let public = result.unwrap(pki.public_key(cert.public))
+        if public
             != RawKey(
                 hex(b"300d06092a864886f70d0101010500"),
                 hex(
                     b"3082010a02820101009a67e6218e86c1a6674ae2d027524893269b702b2273c5ff46ee5b34074b1422d42856efa58778afa2cad0c6dc0fba767ea8ba525faff03e1c6b9f5a03f8c53e09396033401f4b271d34215e82d68734fa7c7135a3587bfb4f52bd572d0590be778a6c0c480df50bad801719a8415a39e578431ae40827d50993ed4ea836461c57eefe07790f77e8491e32392a2501bda7b280d15126bdba44f6564b98a67b71fe7f22176fa8da057365227ef349bbe1c145212837a32813a0a64a90e1958275521431da48479141b358a026f9c94efcfb3d14fb1f3daf23af620a0fd51f3154feb7d92eb649ca1102026166be74159ec22a6bdf58143fbd1f0e01b7d002b3af0203010001",
                 ),
             )
-            || cert.signature_algorithm != RawSignature(hex(b"300d06092a864886f70d01010b0500"))
-            || pki.verify_certificate(cert, cert.public) != CannotVerify {
+            || !raw_signature(cert.signature_algorithm, hex(b"300d06092a864886f70d01010b0500"))
+            || pki.verify_certificate(cert, public) != CannotVerify {
             fail("unavailable OpenSSL signature lost its algorithm or verified")
         }
     }
     {
-        let cert = result
-            .unwrap(pki
-            .parse_certificate(hex(
+        let der = hex(
             b"308201a63082012da003020102020107300a06082a8648ce3d04030330143112301006035504030c09726561642e74657374301e170d3236313232383032343530365a170d3237303132373032343530365a30143112301006035504030c09726561642e746573743076301006072a8648ce3d020106052b8104002203620004769efaf45b805fa97eeb1ce682a5b1be2116bb96107152c8777d6a1d4caa4ce6056781c6934f05df9716174948cae78fdda0efe58ffeea3994de4e43c4d9d6b5a7317cd6a58a0e01e9445208f6af2272ed6ec2e1c4f347fc980946f708c49e2aa3533051301d0603551d0e04160414ae2a5215927a208a803b9ae9347a2785fd4e72e7301f0603551d23041830168014ae2a5215927a208a803b9ae9347a2785fd4e72e7300f0603551d130101ff040530030101ff300a06082a8648ce3d040303036700306402300a80d3979154e0d2de09dfd447d28803b1bbf43cc66f7a5b486ef34b13dbdc078ddf3c46c49e41c05d0b9fd22817d896023046e1b47dfdab88ef615fc09d64b703575fdc6872f42f3f56df0e1fffa72415280f7ffe1beb5987def4e2d3190cc69239",
-        )))
-        if cert.public
+        )
+        let cert = result.unwrap(pki.parse_certificate(der))
+        let public = result.unwrap(pki.public_key(cert.public))
+        if public
             != RawKey(
                 hex(b"301006072a8648ce3d020106052b81040022"),
                 hex(
                     b"04769efaf45b805fa97eeb1ce682a5b1be2116bb96107152c8777d6a1d4caa4ce6056781c6934f05df9716174948cae78fdda0efe58ffeea3994de4e43c4d9d6b5a7317cd6a58a0e01e9445208f6af2272ed6ec2e1c4f347fc980946f708c49e2a",
                 ),
             )
-            || cert.signature_algorithm != RawSignature(hex(b"300a06082a8648ce3d040303"))
-            || pki.verify_certificate(cert, cert.public) != CannotVerify {
+            || !raw_signature(cert.signature_algorithm, hex(b"300a06082a8648ce3d040303"))
+            || pki.verify_certificate(cert, public) != CannotVerify {
             fail("unavailable OpenSSL signature lost its algorithm or verified")
         }
     }
     {
-        let cert = result
-            .unwrap(pki
-            .parse_certificate(hex(
+        let der = hex(
             b"308201f230820153a003020102020107300a06082a8648ce3d04030430143112301006035504030c09726561642e74657374301e170d3236313232383032343530365a170d3237303132373032343530365a30143112301006035504030c09726561642e7465737430819b301006072a8648ce3d020106052b81040023038186000400f621710cc6531103a8eeaaa4c943527d72d8f1c132cc6155863e13e0168810a571827626bb4f5de860ff7729f71df7dc0a55ed668716aaa5a58433a889c08860e000285413c9e5ebe2c4495b0c1a7a527335a6c0bdd1f3549788b7075223b752d4b0cef6e655daa2b7cca72d57eeff77a3c2fc31f768344c199e76c4bb47a56251d3b4a3533051301d0603551d0e0416041487e6c4d8270c8e1b990beba047d20df39084e51c301f0603551d2304183016801487e6c4d8270c8e1b990beba047d20df39084e51c300f0603551d130101ff040530030101ff300a06082a8648ce3d04030403818c00308188024200a416ff11887f0ae80a9c9f676db4f23a9d0a8b066b9688b0910a0829459108c92e087b2681bb11761781cdb6df3cbd188024f3c43b5f7cacfd29bea43c9b3db6e5024200ff7747609b60e805d8ff9185decc9489a4ff71b79c31982acd64d70767887c09b1c6d23a83bc53daceafe4fe984417f0a2844214fb5c7e9b830d475b525d862489",
-        )))
-        if cert.public
+        )
+        let cert = result.unwrap(pki.parse_certificate(der))
+        let public = result.unwrap(pki.public_key(cert.public))
+        if public
             != RawKey(
                 hex(b"301006072a8648ce3d020106052b81040023"),
                 hex(
                     b"0400f621710cc6531103a8eeaaa4c943527d72d8f1c132cc6155863e13e0168810a571827626bb4f5de860ff7729f71df7dc0a55ed668716aaa5a58433a889c08860e000285413c9e5ebe2c4495b0c1a7a527335a6c0bdd1f3549788b7075223b752d4b0cef6e655daa2b7cca72d57eeff77a3c2fc31f768344c199e76c4bb47a56251d3b4",
                 ),
             )
-            || cert.signature_algorithm != RawSignature(hex(b"300a06082a8648ce3d040304"))
-            || pki.verify_certificate(cert, cert.public) != CannotVerify {
+            || !raw_signature(cert.signature_algorithm, hex(b"300a06082a8648ce3d040304"))
+            || pki.verify_certificate(cert, public) != CannotVerify {
             fail("unavailable OpenSSL signature lost its algorithm or verified")
         }
     }
     {
-        let cert = result
-            .unwrap(pki
-            .parse_certificate(hex(
+        let der = hex(
             b"3082016a30820110a003020102020100300a06082a8648ce3d04030230143112301006035504030c09726561642e74657374301e170d3236313232383032343530365a170d3237303132373032343530365a30143112301006035504030c09726561642e746573743059301306072a8648ce3d020106082a8648ce3d03010703420004dcd2eca9f5d407b56dbadad6b2fce4828902d2d85e4059cf753d26126030ad04b0dd22e51199a29862a0e1df05489a1c85e4ae398987fcf9fb417c02c3a63c53a3533051301d0603551d0e04160414f5db632f4ea3970b514df063ff000f3bbdb99bfe301f0603551d23041830168014f5db632f4ea3970b514df063ff000f3bbdb99bfe300f0603551d130101ff040530030101ff300a06082a8648ce3d0403020348003045022022113b7f59c91c6316410b245eeb330e342165c9d5dd33fa0c37ad3b34942632022100fd25d52010423ab5bf80e1e5da45281acc2889e290354d3925877d2337e13d71",
-        )))
+        )
+        let cert = result.unwrap(pki.parse_certificate(der))
+        let public = result.unwrap(pki.public_key(cert.public))
         if cert.serial != hex(b"00")
             || cert.serial_negative != false
-            || pki.verify_certificate(cert, cert.public) != Verified {
+            || pki.verify_certificate(cert, public) != Verified {
             fail("legacy OpenSSL serial changed the signed certificate")
         }
     }
     {
-        let cert = result
-            .unwrap(pki
-            .parse_certificate(hex(
+        let der = hex(
             b"308201293081dca0030201020201ff300506032b657030143112301006035504030c09726561642e74657374301e170d3236313232383032343530365a170d3237303132373032343530365a30143112301006035504030c09726561642e74657374302a300506032b65700321009b4fd9d23282d72a41ef8438e3f7205a8a5c6b44a74f2cb6342dd78c570a079ba3533051301d0603551d0e041604143c3349312a59b8f1e3d261d4306a554d019fa027301f0603551d230418301680143c3349312a59b8f1e3d261d4306a554d019fa027300f0603551d130101ff040530030101ff300506032b657003410088208673145eecd3d0263d03638a6cd60ba095f9ca801917d62c3896527dcd05e41047a56f03fc0c2782f3d6455bec097b51edd49612864b5c55de5da0398704",
-        )))
+        )
+        let cert = result.unwrap(pki.parse_certificate(der))
+        let public = result.unwrap(pki.public_key(cert.public))
         if cert.serial != hex(b"ff")
             || cert.serial_negative != true
-            || pki.verify_certificate(cert, cert.public) != Verified {
+            || pki.verify_certificate(cert, public) != Verified {
             fail("legacy OpenSSL serial changed the signed certificate")
         }
     }
     // The TLS invalid-IP fixture has a malformed iPAddress GeneralName.
-    if !refused_certificate(
-        pki
-            .parse_certificate(hex(
-            b"308201ac30820153a003020102020108300a06082a8648ce3d04030230293127302506035504030c1e48697273656c20636c69656e74206964656e7469747920746573742043413020170d3236313230383034313634365a180f32313236313131343034313634365a30143112301006035504030c09626574612e746573743059301306072a8648ce3d020106082a8648ce3d03010703420004d94fab81741b7da52a729b2f5905e68b029173ef14e80056a7564ab1908164df2887ddbc105300809e746cc80ff98333032ea98858476d738cc26fb9e8039fe2a37f307d300c0603551d130101ff0402300030130603551d25040c300a06082b0601050507030230180603551d110411300f8209626574612e746573748702c000301d0603551d0e04160414731257523137d65e2e5fe9b9eef88eb7800ea9f7301f0603551d230418301680143987f42db56d0ec7dbe825dd5b4a99509526d70c300a06082a8648ce3d040302034700304402207c607d1610cff2404afb12f99decdf00bd6eea2325c4ef265da2e5dd8606b297022027199f0143b7e3abadb5a717592f642d59637f73f5b560eee2f11fbfa2f15135",
-        )),
-        Malformed,
-    ) {
+    let bad_ip = hex(
+        b"308201ac30820153a003020102020108300a06082a8648ce3d04030230293127302506035504030c1e48697273656c20636c69656e74206964656e7469747920746573742043413020170d3236313230383034313634365a180f32313236313131343034313634365a30143112301006035504030c09626574612e746573743059301306072a8648ce3d020106082a8648ce3d03010703420004d94fab81741b7da52a729b2f5905e68b029173ef14e80056a7564ab1908164df2887ddbc105300809e746cc80ff98333032ea98858476d738cc26fb9e8039fe2a37f307d300c0603551d130101ff0402300030130603551d25040c300a06082b0601050507030230180603551d110411300f8209626574612e746573748702c000301d0603551d0e04160414731257523137d65e2e5fe9b9eef88eb7800ea9f7301f0603551d230418301680143987f42db56d0ec7dbe825dd5b4a99509526d70c300a06082a8648ce3d040302034700304402207c607d1610cff2404afb12f99decdf00bd6eea2325c4ef265da2e5dd8606b297022027199f0143b7e3abadb5a717592f642d59637f73f5b560eee2f11fbfa2f15135",
+    )
+    if !refused_certificate(pki.parse_certificate(bad_ip), Malformed) {
         fail("bad IP address length accepted")
     }
     Ok(())
@@ -227,8 +236,8 @@ fn request_matches_python_reference() -> Result[(), ()] {
         fail("the request differs from the Python cryptography reference")
     }
     let parsed = result.unwrap(pki.parse_request(der))
-    if parsed.extensions != names
-        || parsed.public != P256Key(point)
+    if result.unwrap(pki.extension_list(parsed.extensions)) != names
+        || result.unwrap(pki.public_key(parsed.public)) != P256Key(point)
         || parsed.subject != b"\x30\x00" {
         fail("the parsed request lost its names, key or empty subject")
     }
@@ -366,7 +375,7 @@ fn alt_names_encode_each_form_and_turn_critical_without_subject() -> Result[(), 
         fail("the subjectAltName is not the hand-encoded DER or is not critical")
     }
     let parsed = result.unwrap(pki.parse_certificate(der))
-    if parsed.extensions != extensions
+    if result.unwrap(pki.extension_list(parsed.extensions)) != extensions
         || parsed.subject != b"\x30\x00"
         || pki.verify_certificate(parsed, ca_public) != Verified {
         fail("the names did not read back")
@@ -418,7 +427,7 @@ fn usages_and_constraints_are_hand_encoded_der() -> Result[(), ()] {
     ) {
         fail("extKeyUsage is not the four id-kp OIDs in order")
     }
-    if result.unwrap(pki.parse_certificate(der)).extensions != ca {
+    if extensions_of(der) != ca {
         fail("the CA extensions did not read back")
     }
     let leaf = exts([Constraints(EndEntity), Usage([DigitalSignature, DecipherOnly])])
@@ -437,7 +446,7 @@ fn usages_and_constraints_are_hand_encoded_der() -> Result[(), ()] {
             "an end entity is not 30 00 or digitalSignature with decipherOnly is not 03 03 07 80 80",
         )
     }
-    if result.unwrap(pki.parse_certificate(end_entity)).extensions != leaf {
+    if extensions_of(end_entity) != leaf {
         fail("the end-entity extensions did not read back")
     }
     Ok(())
@@ -502,10 +511,8 @@ fn chain(r: Random, leaf_usage: List[pki.ExtKeyUsage]) -> Chain {
     )
     let mut intermediate: Bytes = list.new()
     result.unwrap(pki.issue(mut intermediate, mid_params, mid_public, root_issuer, r))
-    let mid_issuer = pki.Issuer(
-        authority: pki.authority_of(result.unwrap(pki.parse_certificate(intermediate))),
-        key: mid_key,
-    )
+    let mid = result.unwrap(pki.parse_certificate(intermediate))
+    let mid_issuer = pki.Issuer(authority: result.unwrap(pki.authority_of(mid)), key: mid_key)
     let (_, leaf_public) = p256_key(r)
     let leaf_params = params(
         b"\x00\x80\x00",
@@ -579,9 +586,11 @@ fn chain_verifies_under_an_independent_verifier() -> Result[(), ()] {
         || root.authority_key_id != None {
         fail("issuer names or key identifiers do not link the chain")
     }
-    if pki.verify_certificate(mid, root.public) != Verified
-        || pki.verify_certificate(leaf, mid.public) != Verified
-        || pki.verify_certificate(leaf, root.public) != WrongSignature
+    let root_key = result.unwrap(pki.public_key(root.public))
+    let mid_key = result.unwrap(pki.public_key(mid.public))
+    if pki.verify_certificate(mid, root_key) != Verified
+        || pki.verify_certificate(leaf, mid_key) != Verified
+        || pki.verify_certificate(leaf, root_key) != WrongSignature
         || leaf.serial != b"\x80\x00" {
         fail("a link does not verify under exactly its issuer, or the serial lost its padding")
     }
@@ -735,15 +744,15 @@ fn request_round_trips_and_refuses_tampering() -> Result[(), ()] {
     let mut der: Bytes = list.new()
     result.unwrap(pki.signed_request(mut der, subject, extensions, key, public, r))
     let parsed = result.unwrap(pki.parse_request(der))
-    if parsed.subject_attrs != subject
-        || parsed.extensions != extensions
-        || parsed.public != public {
+    if result.unwrap(pki.attributes(parsed.subject)) != subject
+        || result.unwrap(pki.extension_list(parsed.extensions)) != extensions
+        || result.unwrap(pki.public_key(parsed.public)) != public {
         fail("the request did not read back")
     }
     let mut pem: Bytes = list.new()
     assert(pki.request_pem(mut pem, der))
     if !holds(pem, b"-----BEGIN CERTIFICATE REQUEST-----\n")
-        || result.unwrap(pki.request_from_pem(pem)).info != parsed.info {
+        || result.unwrap(pki.request_der(pem)) != der {
         fail("the PEM request did not round-trip")
     }
     let n = list.len(der)

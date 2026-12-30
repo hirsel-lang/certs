@@ -104,9 +104,9 @@ pkg_v1.Lock(
             ),
             edges: ["std@1"],
         )),
-        ("hirsel.ai/pki@1", LockRow(
+        ("hirsel.ai/pki@2", LockRow(
             kind: Member(
-                version: "1.0.1",
+                version: "2.0.0",
                 dir: "pki",
             ),
             edges: ["std@1"],
@@ -169,7 +169,7 @@ pkg_v1.Lock(
                 version: "1.0.0",
                 dir: "tests/pki_openssl",
             ),
-            edges: ["hirsel.ai/pki@1", "std@1"],
+            edges: ["hirsel.ai/pki@2", "std@1"],
         )),
         ("runner@1", LockRow(
             kind: Toolchain,

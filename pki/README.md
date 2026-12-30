@@ -58,10 +58,28 @@ pki.issue(mut leaf, leaf_params, leaf_public, issuer, r)?
 
 ## Parsing
 
-`parse_certificate`, `parse_request`, `certificate_from_pem` and `request_from_pem` read
-strict DER with minimal lengths, no trailing bytes, matching inner and outer algorithms, and either RFC 5280 time form. Certificate readers accept minimal signed serials of up to 20 octets, including zero. Negative serials retain their signed contents and set `serial_negative`. They return the
-raw issuer and subject Names, the known subject attributes, the key, the extensions in
-order and the signature. Parse errors:
+```hirsel
+let der = pki.certificate_der(pem)?
+let cert = pki.parse_certificate(der)?
+let names = pki.extension_list(cert.extensions)?
+let key = pki.public_key(cert.public)?
+```
+
+`parse_certificate` and `parse_request` read strict DER with minimal lengths, no trailing
+bytes, matching inner and outer algorithms, and either RFC 5280 time form. Certificates may
+have minimal signed serials of up to 20 octets, including zero. Negative serials retain
+their signed contents and set `serial_negative`. `certificate_der` and `request_der` take
+the DER out of a PEM block.
+
+A `ParsedCertificate` or `ParsedRequest` borrows from the DER, so the DER must outlive it.
+Parsing checks every field and copies none. These functions build the values a caller
+keeps:
+
+- `attributes(name)`: the known attributes of the issuer or subject.
+- `public_key(info)`: the key.
+- `extension_list(extensions)`: the extensions, in order.
+
+Parse errors:
 
 - `Malformed`: input that is not DER, a repeated extension, or a name form or key
   identifier field that RFC 5280 does not define. Defined name forms and purposes without

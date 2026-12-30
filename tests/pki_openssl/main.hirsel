@@ -93,10 +93,8 @@ pub fn main(out: Stdout) -> Result[(), Exit] waits {
     result.unwrap(pki.issue(mut intermediate, mid_params, mid_public, root_issuer, r))
     certificate(out, string.from("intermediate"), intermediate)
 
-    let mid_issuer = pki.Issuer(
-        authority: pki.authority_of(result.unwrap(pki.parse_certificate(intermediate))),
-        key: mid_key,
-    )
+    let mid = result.unwrap(pki.parse_certificate(intermediate))
+    let mid_issuer = pki.Issuer(authority: result.unwrap(pki.authority_of(mid)), key: mid_key)
     let (_, leaf_public) = p256_key(r)
     let leaf_subject = attrs([
         Country("NL"),

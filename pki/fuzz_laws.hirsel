@@ -313,9 +313,9 @@ fn extension_identity_and_order() -> Result[(), ()] {
                 SubjectKeyId,
                 AuthorityKeyId,
             ]
-            assert(parsed.extensions == expected)
-            assert(parsed.subject_key_id == Some(b"\x33"))
-            assert(parsed.authority_key_id == Some(b"\x42"))
+            assert(result.unwrap(pki.extension_list(parsed.extensions)) == expected)
+            assert(option.unwrap(parsed.subject_key_id) == b"\x33")
+            assert(option.unwrap(parsed.authority_key_id) == b"\x42")
         }
     }
     Ok(())
@@ -330,8 +330,15 @@ fn assert_parse_rejected(der: Bytes, label: String) {
 fn probe_all_parsers(data: Bytes) {
     let _ = pki.parse_certificate(data)
     let _ = pki.parse_request(data)
-    let _ = pki.certificate_from_pem(data)
-    let _ = pki.request_from_pem(data)
+    if let Ok(take der) = pki.certificate_der(data) {
+        let _ = pki.parse_certificate(der)
+    }
+    if let Ok(take der) = pki.request_der(data) {
+        let _ = pki.parse_request(der)
+    }
+    let _ = pki.attributes(data)
+    let _ = pki.public_key(data)
+    let _ = pki.extension_list(data)
     let _ = std.x509_key.read(data)
     let _ = std.x509_key.spki_range(data)
     let _ = std.x509_key.dns_names(data)
@@ -1046,12 +1053,12 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
         clone(e_csr_pem),
     ]
     for pem in bad_pems {
-        if result.is_ok(pki.certificate_from_pem(pem)) {
-            fail("certificate_from_pem accepted invalid PEM")
+        if result.is_ok(pki.certificate_der(pem)) {
+            fail("certificate_der accepted invalid PEM")
         }
     }
-    if result.is_ok(pki.request_from_pem(p_cert_pem)) {
-        fail("request_from_pem accepted CERTIFICATE PEM")
+    if result.is_ok(pki.request_der(p_cert_pem)) {
+        fail("request_der accepted CERTIFICATE PEM")
     }
 
     // 11. 2,500 deterministic PRNG raw / ASN.1-tag-biased / PEM-biased fuzz streams.
