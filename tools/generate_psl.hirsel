@@ -315,7 +315,7 @@ fn generate(snapshot: String) -> Bytes {
     take out
 }
 
-pub fn main(d: Dir) -> Result[(), Exit] waits {
+pub fn main(d: Dir) -> Result[(), Exit] {
     let mut snapshot = string.new()
     result
         .unwrap(std.file.read_string_bounded(

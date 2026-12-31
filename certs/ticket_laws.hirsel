@@ -64,7 +64,7 @@ fn ticket_rotation_keeps_only_live_generations(
     tasks: Tasks,
     kek: Secret[Bytes],
     broad: Secret[Bytes],
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let epoch = 1767225600000u64
     let (c, take wall) = provide.clock(0u64, epoch)
     let mut hand = take wall
@@ -202,7 +202,7 @@ fn read_edge_delivers_live_tickets_and_refuses_bad_rows(
     r: Random,
     tasks: Tasks,
     kek: Secret[Bytes],
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let epoch = 1767225600000u64
     let hour = 3600000u64
     let (c, take wall) = provide.clock(0u64, epoch)
@@ -363,7 +363,7 @@ type TicketPlaceJob: send {
     watch: Sender[Receiver[runner.Phase]]
 }
 
-fn run_ticket_place(take job: TicketPlaceJob) -> Result[runner.Ended, runner.StartError] waits {
+fn run_ticket_place(take job: TicketPlaceJob) -> Result[runner.Ended, runner.StartError] {
     let TicketPlaceJob(
         config: take cfg,
         stop: take st,
@@ -380,7 +380,7 @@ type TicketClockTick: send {
     stop: Receiver[()]
 }
 
-fn tick_sim_clock(take job: TicketClockTick) -> (ClockHand, u64) waits {
+fn tick_sim_clock(take job: TicketClockTick) -> (ClockHand, u64) {
     let TicketClockTick(real: real, hand: take hand0, mono: mono0, stop: take stop) = take job
     let mut hand = take hand0
     let mut mono = mono0
@@ -410,7 +410,7 @@ fn ticket_place_rotates_and_serves_edge_snapshot(
     n: Net,
     trace_sink: Telemetry,
     kek: Secret[Bytes],
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let epoch = 1767225600000u64
     let hour = 3600000u64
     let mut mono = 1000000u64

@@ -706,7 +706,7 @@ type Demo: send {
     watch: Sender[Receiver[runner.Phase]]
 }
 
-fn operate(take demo: Demo) -> Result[runner.Ended, runner.StartError] waits {
+fn operate(take demo: Demo) -> Result[runner.Ended, runner.StartError] {
     let Demo(
         config: take config,
         stop: take stop,
@@ -855,7 +855,7 @@ fn settings_for(
 fn start_place(
     tasks: Tasks,
     take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
-) -> Running waits {
+) -> Running {
     let (stop, stopping): (Sender[()], Receiver[()]) = channel.new(1u64)
     let (
         watch,
@@ -888,7 +888,7 @@ fn start_place(
     Running(handle: take running, stop: take stop)
 }
 
-fn stop_place(take running: Running) -> () waits {
+fn stop_place(take running: Running) -> () {
     let Running(handle: take handle, stop: take stop) = take running
     result.unwrap(channel.send(stop, ()))
     match task.join(take handle) {
@@ -902,7 +902,7 @@ fn stop_place(take running: Running) -> () waits {
     }
 }
 
-fn receive_within[T: send](inbox: Receiver[T], c: Clock, within_ms: u64) -> Option[T] waits {
+fn receive_within[T: send](inbox: Receiver[T], c: Clock, within_ms: u64) -> Option[T] {
     let deadline = int.saturating_add(host.mono_ns(c), within_ms * 1000000u64)
     loop {
         match channel.try_receive(inbox) {
@@ -919,7 +919,7 @@ fn receive_within[T: send](inbox: Receiver[T], c: Clock, within_ms: u64) -> Opti
 fn commit[R, E](
     mut db: store.Db,
     take attempted: Result[store.Outcome[R, E], store.Error],
-) -> R waits {
+) -> R {
     match take attempted {
         Ok(Committed(store.Done(value: take value, ticket: ticket, ..))) => {
             result.unwrap(store.durable(mut db, ticket))
@@ -940,13 +940,13 @@ fn commit[R, E](
 fn found(
     tasks: Tasks,
     take settings: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
-) -> () waits {
+) -> () {
     stop_place(start_place(tasks, take settings))
 }
 
 // The catalog's write of the front group's names: NAME, answered over HTTP-01, or over
 // DNS-01 with example.org's zone row naming the granted entry "cf".
-fn name_it(dir: Dir, c: Clock, r: Random, tasks: Tasks, challenge: acme.Challenge) -> () waits {
+fn name_it(dir: Dir, c: Clock, r: Random, tasks: Tasks, challenge: acme.Challenge) -> () {
     name_in(
         result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options())),
         NAME,
@@ -954,7 +954,7 @@ fn name_it(dir: Dir, c: Clock, r: Random, tasks: Tasks, challenge: acme.Challeng
     )
 }
 
-fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> () waits {
+fn name_in(take opened: store.Db, name: String, challenge: acme.Challenge) -> () {
     declare_names(take opened, name, challenge, list.new())
 }
 
@@ -963,7 +963,7 @@ fn declare_names(
     name: String,
     challenge: acme.Challenge,
     extra: List[String],
-) -> () waits {
+) -> () {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
     let mut names: List[runner.EdgeFeedName] = list.new()
@@ -1003,20 +1003,20 @@ fn declare_names(
 }
 
 // The chain the stopped Place serves for NAME.
-fn served(dir: Dir, c: Clock, r: Random, tasks: Tasks) -> Option[Bytes] waits {
+fn served(dir: Dir, c: Clock, r: Random, tasks: Tasks) -> Option[Bytes] {
     let mut options = runner.triggers.law_options()
     options.settings.create = Some(false)
     served_in(result.unwrap(store.open(tasks, dir, c, r, options)))
 }
 
-fn served_in(take opened: store.Db) -> Option[Bytes] waits {
+fn served_in(take opened: store.Db) -> Option[Bytes] {
     match card_in(take opened, NAME) {
         Some(take cert) => Some(clone(cert.chain)),
         None => None,
     }
 }
 
-fn card_in(take opened: store.Db, name: String) -> Option[certs.CertRow] waits {
+fn card_in(take opened: store.Db, name: String) -> Option[certs.CertRow] {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
     let read = store.run(
@@ -1033,13 +1033,13 @@ fn card_in(take opened: store.Db, name: String) -> Option[certs.CertRow] waits {
 }
 
 // Why no certificate is served: the pending order's attempts and last cause.
-fn why(dir: Dir, c: Clock, r: Random, tasks: Tasks) -> String waits {
+fn why(dir: Dir, c: Clock, r: Random, tasks: Tasks) -> String {
     let mut options = runner.triggers.law_options()
     options.settings.create = Some(false)
     why_in(result.unwrap(store.open(tasks, dir, c, r, options)))
 }
 
-fn why_in(take opened: store.Db) -> String waits {
+fn why_in(take opened: store.Db) -> String {
     let mut db = take opened
     let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
     let read = store.run(
@@ -1078,7 +1078,7 @@ fn law_config() -> certs.Config {
     config
 }
 
-fn fresh_dir(parent: Dir) -> Dir waits {
+fn fresh_dir(parent: Dir) -> Dir {
     let mut name = string.with_capacity(64u64)
     string.push(mut name, "certs-law-")
     result.unwrap(host.mkdtemp(parent, mut name))
@@ -1097,7 +1097,7 @@ type Again {
 }
 
 // A loopback port with no listener: a connect to it is refused.
-fn refused_port(n: Net) -> u16 waits {
+fn refused_port(n: Net) -> u16 {
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let _ = take listener
     addr.port
@@ -1110,14 +1110,14 @@ type Carrying: send {
     dns: Receiver[certs.DnsExchange]
 }
 
-fn carrying(take job: Carrying) waits {
+fn carrying(take job: Carrying) {
     let Carrying(line: take line, tasks: tasks, inbox: take inbox, dns: take dns) = take job
     certs.carrier("https://ca.test/dir", take line, tasks, take inbox, take dns)
 }
 
 // What the production carrier answers to `x` over `line`, once it has served it and
 // ended.
-fn carried_by(take line: certs.Line, tasks: Tasks, take x: certs.Exchange) -> certs.Carried waits {
+fn carried_by(take line: certs.Line, tasks: Tasks, take x: certs.Exchange) -> certs.Carried {
     let (to, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     let (
         dns,
@@ -1166,7 +1166,7 @@ fn issuance_arrival(
     dir: Dir,
     c: Clock,
     model: Ca,
-) -> Option[Arrival] waits {
+) -> Option[Arrival] {
     let deadline = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
     let orders = list.len(model.orders)
     loop {
@@ -1214,7 +1214,7 @@ fn issuance(
     challenge: acme.Challenge,
     take cut: Option[Cut],
     trace_sink: Telemetry,
-) -> u64 waits {
+) -> u64 {
     let dir = fresh_dir(parent)
     name_it(dir, c, r, tasks, challenge)
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
@@ -1388,7 +1388,7 @@ fn certs_one_sender(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let mut kinds: List[acme.Challenge] = list.new()
     list.push(mut kinds, Http01)
     list.push(mut kinds, Dns01)
@@ -1431,7 +1431,7 @@ fn certs_unsent_sends_again(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let requests = issuance(d, c, r, tasks, n, Http01, None, trace_sink)
     for at in 0u64 .. requests {
         let _ = issuance(d, c, r, tasks, n, Http01, Some(Cut(at: at, loss: Unreached)), trace_sink)
@@ -1439,7 +1439,7 @@ fn certs_unsent_sends_again(
     Ok(())
 }
 
-fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
+fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) {
     let dir = fresh_dir(d)
     let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
     let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
@@ -1474,7 +1474,7 @@ fn refuse_ip_dns(d: Dir, c: Clock, r: Random, tasks: Tasks) waits {
 
 // Whether `name`'s chain is durable and its renewal armed, from the CA's window if `ari`.
 // Naming arms the first run; the transaction that settles a renewal time arms the next.
-fn renewal_armed(dir: Dir, c: Clock, name: String, ari: bool, after: u64) -> bool waits {
+fn renewal_armed(dir: Dir, c: Clock, name: String, ari: bool, after: u64) -> bool {
     let capture = result.unwrap(store.open_read_only(dir, c, runner.triggers.law_options()))
     let rows: store.Table[
         String,
@@ -1519,7 +1519,7 @@ fn shortlived_ip_renewal(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     refuse_ip_dns(d, c, r, tasks)
     for ari in [false, true] {
         let dir = fresh_dir(d)
@@ -1597,7 +1597,7 @@ type S3: send {
     clock: Clock
 }
 
-fn serve_s3(take job: S3) -> () waits {
+fn serve_s3(take job: S3) -> () {
     let S3(listener: take listener, service: take service, clock: clock) = take job
     let mut serving = take listener
     let _ = s3.sim.serve_loopback(mut serving, take service, clock)
@@ -1660,7 +1660,7 @@ fn open_bucket(
     r: Random,
     endpoint: String,
     key: Secret[Bytes],
-) -> store.Db waits {
+) -> store.Db {
     let due = std.clock.deadline_after_ms(host.mono_ns(c), 15000u64)
     let client = result
         .unwrap(s3.start(
@@ -1691,7 +1691,7 @@ fn next_of(
     second: Receiver[certs.Exchange],
     c: Clock,
     within_ms: u64,
-) -> Option[(bool, certs.Exchange)] waits {
+) -> Option[(bool, certs.Exchange)] {
     let deadline = int.saturating_add(host.mono_ns(c), within_ms * 1000000u64)
     loop {
         if let Ok(take x) = channel.try_receive(first) {
@@ -1723,7 +1723,7 @@ fn moved(
     at: u64,
     how: Move,
     trace_sink: Telemetry,
-) -> bool waits {
+) -> bool {
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 64u16))
     let key = result
         .unwrap(secret.seal(
@@ -1927,7 +1927,7 @@ fn certs_one_sender_two_hosts(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let _ = d
     for at in 0u64 .. 64u64 {
         if !moved(c, r, tasks, n, at, Unsent, trace_sink) {
@@ -2005,7 +2005,7 @@ fn bucket_objects(
     r: Random,
     endpoint: String,
     key: Secret[Bytes],
-) -> List[Bytes] waits {
+) -> List[Bytes] {
     let mut client = result
         .unwrap(s3.start(
         n,
@@ -2078,7 +2078,7 @@ fn key_never_clear_at_rest(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let _ = d
     let mut drawn: Bytes = list.with_capacity(64u64)
     host.random(provide.random(KEY_STREAM), mut drawn)
@@ -2206,7 +2206,7 @@ fn renew_budget(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let dir = fresh_dir(d)
     name_it(dir, c, r, tasks, Http01)
     let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
@@ -2251,7 +2251,7 @@ fn retry_reply(
     status: String,
     retry: String,
     body: Bytes,
-) -> certs.Reply waits {
+) -> certs.Reply {
     let mut head = string.from("HTTP/1.1 ")
     string.push(mut head, status)
     string.push(mut head, "\r\nRetry-After: ")
@@ -2280,7 +2280,7 @@ fn renewal_reply(
     c: Clock,
     n: Net,
     tasks: Tasks,
-) -> certs.Reply waits {
+) -> certs.Reply {
     let at = host.wall_ms(c) - EPOCH
     if std.string.starts_with(x.url, "https://ca.test/renewal-info/") {
         if x.verb != Fetch || list.len(model.orders) != 1u64 {
@@ -2339,7 +2339,7 @@ fn renewal_survives_restart(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     renewal_trace(d, real, r, tasks, n, trace_sink, None)
 }
 
@@ -2352,7 +2352,7 @@ fn renewal_from_stored_order(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     renewal_trace(d, real, r, tasks, n, trace_sink, Some(fixture))
 }
 
@@ -2364,7 +2364,7 @@ fn renewal_trace(
     n: Net,
     trace_sink: Telemetry,
     fixture: Option[Dir],
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let dir = fresh_dir(d)
     let (c, take wall) = provide.clock(0u64, EPOCH)
     let mut hand = take wall
@@ -2709,7 +2709,7 @@ type Asking: send {
     x: certs.Exchange
 }
 
-fn asking(take job: Asking) -> certs.Carried waits {
+fn asking(take job: Asking) -> certs.Carried {
     let Asking(line: take line, tasks: tasks, x: take x) = take job
     carried_by(take line, tasks, take x)
 }
@@ -2755,7 +2755,7 @@ fn against_peer(
     at: String,
     body: Bytes,
     response: Option[Bytes],
-) -> (Bytes, certs.Carried) waits {
+) -> (Bytes, certs.Carried) {
     let me = identity()
     let (take opened, addr) = result.unwrap(host.listen(n, std.net.localhost(0u16), 1u16))
     let mut listener = take opened
@@ -2802,7 +2802,7 @@ fn against_peer(
 // clock. Oracle: the RFC's example date, Fri, 31 Dec 1999 23:59:59 GMT, is
 // 946684799000 ms after the epoch, and the clock reads one minute before it.
 @test
-fn certs_carrier_reads_retry_after_date(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] waits {
+fn certs_carrier_reads_retry_after_date(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] {
     let (fixed, hand) = provide.clock(0, 946684739000)
     let line = certs.Line(net: n, clock: fixed, trust: System, wait_ms: 10000u64)
     let empty: Bytes = list.new()
@@ -2835,7 +2835,7 @@ fn certs_carrier_reads_retry_after_date(c: Clock, tasks: Tasks, n: Net) -> Resul
 // acted on it, so the answer is Doubt; a connect that is refused wrote no byte, so the
 // answer is Unsent.
 @test
-fn certs_carrier_doubt_and_unsent(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] waits {
+fn certs_carrier_doubt_and_unsent(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] {
     let body = string.into_bytes(string.from("{\"protected\":\"e30\"}"))
     let line = certs.Line(net: n, clock: c, trust: System, wait_ms: 10000u64)
     let (request, carried) = against_peer(n, tasks, take line, Submit, "/finalize/1", body, None)
@@ -2858,7 +2858,7 @@ fn certs_carrier_doubt_and_unsent(c: Clock, tasks: Tasks, n: Net) -> Result[(), 
 // CERT-8, RFC 8555 section 6.2: a Submit is a POST of exactly its body as
 // application/jose+json.
 @test
-fn certs_carrier_submit_is_jose_post(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] waits {
+fn certs_carrier_submit_is_jose_post(c: Clock, tasks: Tasks, n: Net) -> Result[(), ()] {
     let body = string
         .into_bytes(string.from(
         "{\"protected\":\"eyJhbGciOiJFUzI1NiJ9\",\"payload\":\"\",\"signature\":\"c2ln\"}",
@@ -2941,7 +2941,7 @@ fn assert_https_request(request: std.http_client.Fetch, method: String, uri: Str
 fn next_https_exchange(
     inbox: Receiver[certs.DnsExchange],
     until: Until,
-) -> certs.DnsExchange waits {
+) -> certs.DnsExchange {
     let Ok(take x) = channel.receive_until(inbox, until) else {
         fail("the certs Place never converged the served name's HTTPS record")
     }
@@ -2955,7 +2955,7 @@ fn https_exchange(
     uri: String,
     body: Bytes,
     response: String,
-) waits {
+) {
     let stop = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
     let x = next_https_exchange(inbox, At(c, stop))
     assert_https_request(x.request, method, uri)
@@ -2972,7 +2972,7 @@ fn https_exchange(
 
 // The previous process may have stopped before its Publish result committed.
 // Reconciliation can read that record again. The only possible write is withdrawal.
-fn withdraw_https(inbox: Receiver[certs.DnsExchange], c: Clock, query: String, live: String) waits {
+fn withdraw_https(inbox: Receiver[certs.DnsExchange], c: Clock, query: String, live: String) {
     let stop = std.clock.deadline_after_ms(host.mono_ns(c), 20000u64)
     let mut read = false
     loop {
@@ -3010,7 +3010,7 @@ fn catalog_converges_https(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let dir = fresh_dir(d)
     let (
         ca_carrier,
@@ -3244,7 +3244,7 @@ fn edge_feed_grant(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let (to_ca, _calls): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(1u64)
     let (
         dns,
@@ -3371,7 +3371,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
     tasks: Tasks,
     n: Net,
     trace_sink: Telemetry,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     // 1. Store-level unit checks for empty, single-entry, explicit override, and multi-entry.
     {
         let mut db = result
@@ -3664,7 +3664,7 @@ fn reconcile_pair(
     mut db: store.Db,
     h: certs.Tables,
     take pairs: List[certs.Supplied],
-) -> runner.EdgeCertificate waits {
+) -> runner.EdgeCertificate {
     let arg = certs.ApplyHostDns(
         seq: 0u64,
         entries: list.new(),
@@ -3713,7 +3713,7 @@ fn supplied_pair_replacement(
     c: Clock,
     entropy: Random,
     tasks: Tasks,
-) -> Result[(), ()] waits {
+) -> Result[(), ()] {
     let dir = fresh_dir(d)
     name_it(dir, c, entropy, tasks, Http01)
     let r = provide.random(91u64)

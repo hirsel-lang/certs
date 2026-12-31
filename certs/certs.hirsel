@@ -269,7 +269,7 @@ pub fn supply_pkcs8(
     keks: List[Kek],
     random: Random,
     now_ms: u64,
-) -> Result[Supplied, String] waits {
+) -> Result[Supplied, String] {
     let der = leaf(chain) ?=> |_| "chain"
     let (start, end) = validity(der) ?=> |_| "invalid leaf validity"
     if now_ms < start {
@@ -316,7 +316,7 @@ pub fn supply(
     keks: List[Kek],
     random: Random,
     now_ms: u64,
-) -> Result[Supplied, Fault] waits {
+) -> Result[Supplied, Fault] {
     let der = leaf(chain) ?=> |_| Key
     let (start, end) = validity(der) ?=> |_| Key
     if now_ms < start || now_ms >= end || end > 18446744073709u64 {
@@ -1051,7 +1051,7 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
 fn host_dns_run(
     mut ctx: runner.steps.Ctx[Seed],
     take arg: ApplyHostDns,
-) -> Result[(), runner.steps.StepError[Fault]] waits {
+) -> Result[(), runner.steps.StepError[Fault]] {
     runner.steps.transaction(mut ctx, take arg, code.describe(apply_host_dns))
 }
 
@@ -1061,7 +1061,7 @@ fn sync_host_dns(
     _snap: store.Snapshot,
     caller: runner.Caller,
     take arg: SyncHostDns,
-) -> Result[(), Capacity] waits {
+) -> Result[(), Capacity] {
     let mut allowed: Map[u64, Seed] = map.new()
     for index in 0u64 .. HOST_DNS_STEPS {
         map.insert(mut allowed, index, seed_copy(g.seed))
@@ -1305,7 +1305,7 @@ fn carry(
     id: Bytes,
     looking: bool,
     request: acme.Request,
-) -> Carried waits {
+) -> Carried {
     let verb: Verb = match request.method {
         Get => Fetch,
         Head => Probe,
@@ -1428,7 +1428,7 @@ fn exchange(
     take o: acme.Order,
     a: Outbound,
     looking: bool,
-) -> Result[Stepped, Fault] waits {
+) -> Result[Stepped, Fault] {
     if acme.directory(o) != p.config.directory {
         return Error(Key)
     }
@@ -1471,7 +1471,7 @@ fn exchange(
     }
 }
 
-fn send(p: Seed, id: Bytes, take a: Outbound) -> Result[Stepped, Fault] waits {
+fn send(p: Seed, id: Bytes, take a: Outbound) -> Result[Stepped, Fault] {
     let o: acme.Order = clone(a.order)
     exchange(p, id, take o, a, false)
 }
@@ -1479,7 +1479,7 @@ fn send(p: Seed, id: Bytes, take a: Outbound) -> Result[Stepped, Fault] waits {
 // Resolves a doubtful request (CERT-2): `acme.doubt` turns it into its lookup. A new
 // order has none, because the reply that named it is lost: nothing is sent here, and the
 // next attempt sends a new order after the budget has counted it again.
-fn find(p: Seed, id: Bytes, take a: Outbound) -> Result[Stepped, Fault] waits {
+fn find(p: Seed, id: Bytes, take a: Outbound) -> Result[Stepped, Fault] {
     let o: acme.Order = acme.doubt(clone(a.order))
     if acme.at(a.order) == NewOrder {
         return Ok(Stepped(order: take o, next: Lost))
@@ -1518,7 +1518,7 @@ fn txt_until(p: Seed) -> Until {
     At(p.clock, std.clock.deadline_after_ms(host.mono_ns(p.clock), p.config.dns_wait_ms))
 }
 
-fn txt_send(p: Seed, id: Bytes, take a: Txt) -> Result[TxtDone, Fault] waits {
+fn txt_send(p: Seed, id: Bytes, take a: Txt) -> Result[TxtDone, Fault] {
     let Some(provider) = provider_of(p, a.entry) else {
         return Ok(Broke(Ungranted))
     }
@@ -1534,7 +1534,7 @@ fn txt_send(p: Seed, id: Bytes, take a: Txt) -> Result[TxtDone, Fault] waits {
 }
 
 // The lookup of CERT-2: a read of the record at the provider. As the step wanted: done.
-fn txt_find(p: Seed, id: Bytes, take a: Txt) -> Result[TxtDone, Fault] waits {
+fn txt_find(p: Seed, id: Bytes, take a: Txt) -> Result[TxtDone, Fault] {
     let Some(provider) = provider_of(p, a.entry) else {
         return Ok(Broke(Ungranted))
     }
@@ -1564,7 +1564,7 @@ fn txt_step(
     mut ctx: runner.steps.Ctx[Seed],
     name: String,
     take a: Txt,
-) -> Result[TxtDone, runner.steps.StepError[Fault]] waits {
+) -> Result[TxtDone, runner.steps.StepError[Fault]] {
     let entry: Option[
         String,
     ] = runner.steps.transaction(mut ctx, Zone(name: clone(name)), code.describe(entry_for))?
@@ -1650,7 +1650,7 @@ type AriAsk: codec + send {
 
 type AriRead: codec + send = Suggested(acme.Window) | Unavailable(Option[u64])
 
-fn read_window(p: Seed, id: Bytes, take a: AriAsk) -> Result[AriRead, Fault] waits {
+fn read_window(p: Seed, id: Bytes, take a: AriAsk) -> Result[AriRead, Fault] {
     let Some(take request) = acme.renewal_request(a.endpoints, a.id) else {
         return Ok(Unavailable(None))
     }
@@ -2313,7 +2313,7 @@ fn schedule_renewal(
     jitter: u64,
     take ask: Option[AriAsk],
     fresh: bool,
-) -> Result[Outcome, runner.steps.StepError[Fault]] waits {
+) -> Result[Outcome, runner.steps.StepError[Fault]] {
     let info: AriRead = match view ask {
         Some(wanted) => {
             let read = runner.steps.keyed(
@@ -2434,7 +2434,7 @@ fn wrapping(mut tx: store.Tx, h: Tables, held: Option[u32]) -> Result[u32, Fault
 fn process(
     mut ctx: runner.steps.Ctx[Seed],
     take run: Run,
-) -> Result[Outcome, runner.steps.StepError[Fault]] waits {
+) -> Result[Outcome, runner.steps.StepError[Fault]] {
     let minting: MintAsk = match runner.steps.transaction(
         mut ctx,
         PrepareMint(name: clone(run.name), held: run.held),
@@ -2614,7 +2614,7 @@ fn renew(
     _snap: store.Snapshot,
     caller: runner.Caller,
     take arg: Renew,
-) -> Result[Outcome, Capacity] waits {
+) -> Result[Outcome, Capacity] {
     if provided(g.seed.supplied, arg.name) || supply_failed(g.seed.supply_errors, arg.name) {
         return Ok(Superseded)
     }

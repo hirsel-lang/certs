@@ -67,7 +67,7 @@ type Job: send {
     act: Act
 }
 
-fn act(take job: Job) -> Outcome waits {
+fn act(take job: Job) -> Outcome {
     let Job(provider: take provider, act: take what) = take job
     let done = match what {
         Present => match certs.present(provider, NAME, VALUE, Never) {
@@ -138,7 +138,7 @@ fn play(
     what: Act,
     take script: List[Exchange],
     case: String,
-) -> Outcome waits {
+) -> Outcome {
     let (
         carrier,
         inbox,
@@ -469,7 +469,7 @@ fn cloudflare() -> certs.DnsApi {
 // a provider's refusal is a DnsError after which the record is not there, and Route 53's
 // present returns only once its change is INSYNC.
 @test
-fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn dns_provider_wire(c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (fixed, _) = provide.clock(0, SIGNED_AT)
     // Route 53: present reads, upserts, and polls GetChange through PENDING to INSYNC.
     let mut present: List[Exchange] = list.new()
@@ -768,7 +768,7 @@ fn apply_batch(set: List[Ip], text: String) -> List[Ip] {
     next
 }
 
-fn zone_reply(reply: Sender[certs.Carried], take body: String) waits {
+fn zone_reply(reply: Sender[certs.Carried], take body: String) {
     let _ = channel.send(
         reply,
         Replied(certs.Reply(
@@ -794,7 +794,7 @@ fn change_info_of(mut body: String, id: u64, insync: bool) {
     )
 }
 
-fn run_zone(take zone: Zone) waits {
+fn run_zone(take zone: Zone) {
     let mut set: List[Ip] = list.new()
     let mut changes: List[ZoneChange] = list.new()
     let mut holding = false
@@ -961,7 +961,7 @@ fn expect_pending(
     id: String,
     c: Clock,
     case: String,
-) waits {
+) {
     let Ok(Pending) = certs.await_change(p, token, within(c, 300u64)) else {
         let mut out = string.from("dns law: a held change was not Pending in ")
         string.push(mut out, case)
@@ -982,7 +982,7 @@ fn expect_insync(
     id: String,
     c: Clock,
     case: String,
-) waits {
+) {
     let Ok(InSync) = certs.await_change(p, token, within(c, 5000u64)) else {
         let mut out = string.from("dns law: a released change was not InSync in ")
         string.push(mut out, case)
@@ -1001,7 +1001,7 @@ const ADDRESS: Ip = V4(203, 0, 113, 9)
 /// bug: Route 53 still reports an address change PENDING when the caller's deadline ends, and the change id is dropped with the provider's call, so the caller cannot learn when resolvers stop serving the old answer.
 /// oracle: The zone's change history and Route 53's ChangeInfo semantics. Each write returns the token of exactly the change the zone issued; awaiting it is Pending while the zone answers PENDING, and InSync only after the zone answered INSYNC for that change. A call that writes nothing has no token.
 @test
-fn route53_address_change_awaits_insync(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn route53_address_change_awaits_insync(c: Clock, tasks: Tasks) -> Result[(), ()] {
     let h = start_zone(tasks)
     let p = edge_provider(h, c)
     let added = token_of(certs.set_address(p, EDGE, ADDRESS, true, within(c, 5000u64)), "publish")
@@ -1038,7 +1038,7 @@ fn route53_address_change_awaits_insync(c: Clock, tasks: Tasks) -> Result[(), ()
 /// bug: The process that withdrew an address stops while Route 53 still reports the change PENDING; a token that carries a handle or connection state cannot be stored, or one read back resumes another wait than the one in flight.
 /// oracle: The zone's change history. The token is encoded to bytes, the provider that wrote it is dropped, and a provider built afresh awaits the decoded token: Pending while the zone answers PENDING for the issued change, InSync after its INSYNC answer. A token of another provider, or whose id is not a Route 53 change id, is UnknownChange and sends nothing.
 @test
-fn route53_stored_change_resumes_in_a_new_provider(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn route53_stored_change_resumes_in_a_new_provider(c: Clock, tasks: Tasks) -> Result[(), ()] {
     let h = start_zone(tasks)
     let _ = channel.send(h.commands, Hold)
     let mut stored: Bytes = list.new()
@@ -1090,7 +1090,7 @@ type AddressJob: send {
     publish: bool
 }
 
-fn set_edge(take job: AddressJob) -> Result[Option[certs.DnsChange], certs.DnsError] waits {
+fn set_edge(take job: AddressJob) -> Result[Option[certs.DnsChange], certs.DnsError] {
     let AddressJob(provider: take provider, publish: publish) = take job
     certs.set_address(provider, EDGE, ADDRESS, publish, Never)
 }
@@ -1098,7 +1098,7 @@ fn set_edge(take job: AddressJob) -> Result[Option[certs.DnsChange], certs.DnsEr
 /// bug: A provider that applies address changes synchronously hands back a change token, so its caller waits for a propagation that does not exist.
 /// oracle: Cloudflare's API v4 reference: a created DNS record is answered with the record itself and has no change to poll. Publishing lists the name's A records, creates the record, and returns no token.
 @test
-fn cloudflare_address_change_has_no_token(c: Clock, tasks: Tasks) -> Result[(), ()] waits {
+fn cloudflare_address_change_has_no_token(c: Clock, tasks: Tasks) -> Result[(), ()] {
     let (
         carrier,
         inbox,

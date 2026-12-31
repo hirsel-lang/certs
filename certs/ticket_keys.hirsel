@@ -411,7 +411,7 @@ fn defer_ticket_rotation(mut tx: store.Tx, h: Tables, a: TicketDefer) -> Result[
 fn ticket_rotation_run(
     mut ctx: runner.steps.Ctx[Seed],
     take job: TicketRun,
-) -> Result[(), runner.steps.StepError[Fault]] waits {
+) -> Result[(), runner.steps.StepError[Fault]] {
     let TicketRun(seq: seq, held: held, retry_ms: retry_ms) = take job
     let plan: TicketPlan = match runner.steps.transaction(
         mut ctx,
@@ -477,7 +477,7 @@ fn turn_tickets(
     _snap: store.Snapshot,
     caller: runner.Caller,
     take arg: TurnTickets,
-) -> Result[(), Capacity] waits {
+) -> Result[(), Capacity] {
     let mut allowed: Map[u64, Seed] = map.new()
     for index in 0u64 .. TICKET_STEPS {
         map.insert(mut allowed, index, seed_copy(g.seed))

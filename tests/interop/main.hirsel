@@ -46,7 +46,7 @@ type Carry: send {
     dns: Receiver[certs.DnsExchange]
 }
 
-fn carry(take x: Carry) waits {
+fn carry(take x: Carry) {
     let Carry(
         directory: take directory,
         line: take line,
@@ -104,7 +104,7 @@ fn exchange(
     r: Run,
     step: Option[acme.NextStep],
     req: acme.Request,
-) -> Result[acme.Response, String] waits {
+) -> Result[acme.Response, String] {
     let (tx, rx): (Sender[certs.Carried], Receiver[certs.Carried]) = channel.new(1u64)
     let verb: certs.Verb = match req.method {
         Get => Fetch,
@@ -148,7 +148,7 @@ fn exchange(
 
 // A JSON POST to pebble-challtestsrv's management port: how this caller publishes the
 // HTTP-01 and DNS-01 proofs it is given.
-fn manage(r: Run, path: String, body: String) -> Result[(), String] waits {
+fn manage(r: Run, path: String, body: String) -> Result[(), String] {
     let deadline = clock.deadline_after_ms(host.mono_ns(r.c), WAIT_MS)
     let mut headers: List[std.http_client.Header] = list.new()
     list.push(
@@ -206,7 +206,7 @@ type Responder: send {
 
 // Serves the TLS-ALPN-01 challenge certificate (RFC 8737 section 3) to every handshake
 // that names the identifier and offers acme-tls/1, until cancelled.
-fn respond(take x: Responder) waits {
+fn respond(take x: Responder) {
     let Responder(
         n: _,
         c: _,
@@ -241,7 +241,7 @@ fn respond(take x: Responder) waits {
     }
 }
 
-fn start_responder(mut r: Run, name: String, digest: Bytes) -> Result[(), String] waits {
+fn start_responder(mut r: Run, name: String, digest: Bytes) -> Result[(), String] {
     let mut public: Bytes = list.with_capacity(65u64)
     let Ok(key) = secret.sign_key(P256, r.random, "tls_serve sign(p256)", mut public) else {
         return Error(string.from("responder key"))
@@ -303,7 +303,7 @@ fn start_responder(mut r: Run, name: String, digest: Bytes) -> Result[(), String
     }
 }
 
-fn publish(mut r: Run, proof: acme.Proof) -> Result[(), String] waits {
+fn publish(mut r: Run, proof: acme.Proof) -> Result[(), String] {
     match proof {
         HttpToken(token: token, key_authorization: text) => {
             let mut body = string.from("{\"token\":\"")
@@ -361,7 +361,7 @@ fn error_text(e: acme.Error) -> String {
 
 // Drives one order from its first request to its chain. Before the request that tells the
 // CA a challenge is ready, the proof is published (acme README, "The step contract").
-fn drive(mut r: Run, take order: acme.Order) -> Result[(Bytes, acme.Endpoints), String] waits {
+fn drive(mut r: Run, take order: acme.Order) -> Result[(Bytes, acme.Endpoints), String] {
     let mut o = take order
     let mut req = acme.request(o, r.key, r.random) ?=> |e| error_text(e)
     let mut published = false
@@ -442,7 +442,7 @@ fn leaf_of(chain: Bytes) -> Option[Bytes] {
 }
 
 // The renewal information for the certificate `id` names, read through the carrier.
-fn renewal_info(mut r: Run, id: String) -> Result[(), String] waits {
+fn renewal_info(mut r: Run, id: String) -> Result[(), String] {
     let directory = exchange(r, None, acme.directory_request(r.directory))?
     let endpoints = acme.endpoints(take directory) ?=> |e| error_text(e)
     let Some(req) = acme.renewal_request(endpoints, id) else {
@@ -466,7 +466,7 @@ fn run_case(
     challenge: acme.Challenge,
     prior: String,
     outputs: Dir,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut replaces: Option[String] = None
     if mode == "renew" {
         let mut bundle: Bytes = list.new()
@@ -583,7 +583,7 @@ fn serve_rsa(
     inputs: Dir,
     out: Stdout,
     listen: u16,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let kek = result.unwrap(secret.seal(b"0123456789abcdef0123456789abcdef", "wrap"))
     let keks: List[certs.Kek] = [certs.Kek(gen: 1u32, key: secret.share(kek))]
     let edge = std.https.edge([std.https.Kek(generation: 1u32, key: take kek)])
@@ -626,7 +626,7 @@ pub fn main(
     inputs: Dir,
     outputs: Dir,
     out: Stdout,
-) -> Result[(), Exit] waits {
+) -> Result[(), Exit] {
     let case_name = arg(a, 0)
     if case_name == "rsa" {
         if let Error(why) = serve_rsa(n, c, random, inputs, out, port(a, 1)) {

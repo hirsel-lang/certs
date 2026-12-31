@@ -48,7 +48,7 @@ pub fn carrier(
     tasks: Tasks,
     take ca: Receiver[Exchange],
     take dns: Receiver[DnsExchange],
-) waits {
+) {
     let lane = DnsLane(
         line: Line(net: line.net, clock: line.clock, trust: System, wait_ms: line.wait_ms),
         inbox: take dns,
@@ -95,13 +95,13 @@ pub fn carrier(
     let _ = task.join(take dns_task)
 }
 
-fn carry_dns_lane(take lane: DnsLane) waits {
+fn carry_dns_lane(take lane: DnsLane) {
     let DnsLane(line: take line, inbox: take inbox) = take lane
     dns_carrier(take line, take inbox)
 }
 
 /// Carries only DNS provider requests over verified HTTPS.
-pub fn dns_carrier(take line: Line, take inbox: Receiver[DnsExchange]) waits {
+pub fn dns_carrier(take line: Line, take inbox: Receiver[DnsExchange]) {
     loop {
         let Ok(take x) = channel.receive(inbox) else {
             return
@@ -220,7 +220,7 @@ fn permitted(directory: Option[String], target: Origin) -> bool {
 
 // A verified TLS connection to the first of the origin's addresses that completes the
 // handshake. No request byte has been written on it.
-fn connect(line: Line, o: Origin, deadline: u64) -> Option[std.http_client.Connection] waits {
+fn connect(line: Line, o: Origin, deadline: u64) -> Option[std.http_client.Connection] {
     let mut peers: List[Ip] = list.with_capacity(ADDRESSES)
     match std.net.parse_ip(o.host) {
         Ok(ip) => list.push(mut peers, ip),
@@ -310,7 +310,7 @@ fn exchange_http(
     url: String,
     headers: List[std.http_client.Header],
     body: List[std.http_client.Segment],
-) -> Carried waits {
+) -> Carried {
     let deadline = std.clock.deadline_after_ms(host.mono_ns(line.clock), line.wait_ms)
     let Some(o) = origin_of(url) else {
         return Unsent

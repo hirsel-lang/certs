@@ -156,7 +156,7 @@ fn carry_dns(
     p: DnsProvider,
     take request: std.http_client.Fetch,
     until: Until,
-) -> Result[(u16, Bytes), DnsError] waits {
+) -> Result[(u16, Bytes), DnsError] {
     let (to, from): (Sender[Carried], Receiver[Carried]) = channel.new(1u64)
     if let Error(_) = channel.send(p.carrier, DnsExchange(request: take request, reply: take to)) {
         return Error(Unreached)
@@ -201,7 +201,7 @@ fn route53_steps(
     r: dns_route53.Provider,
     take call: dns_route53.Call,
     until: Until,
-) -> Result[dns_route53.Next, DnsError] waits {
+) -> Result[dns_route53.Next, DnsError] {
     let mut c = take call
     let mut current = dns_route53.share(r)
     loop {
@@ -248,7 +248,7 @@ fn drive(
     name: String,
     record: DnsRecord,
     until: Until,
-) -> Result[Driven, DnsError] waits {
+) -> Result[Driven, DnsError] {
     match view p.api {
         Route53(r) => {
             let c = match view record {
@@ -330,7 +330,7 @@ pub fn present(
     name: String,
     value: String,
     until: Until,
-) -> Result[(), DnsError] waits {
+) -> Result[(), DnsError] {
     if found_after(drive(p, Publish, name, Text(string.from(value)), until)?) {
         Ok(())
     } else {
@@ -344,7 +344,7 @@ pub fn clear(
     name: String,
     value: String,
     until: Until,
-) -> Result[(), DnsError] waits {
+) -> Result[(), DnsError] {
     if found_after(drive(p, Withdraw, name, Text(string.from(value)), until)?) {
         Error(Garbled)
     } else {
@@ -359,7 +359,7 @@ pub fn lookup(
     name: String,
     value: String,
     until: Until,
-) -> Result[bool, DnsError] waits {
+) -> Result[bool, DnsError] {
     Ok(found_after(drive(p, Inspect, name, Text(string.from(value)), until)?))
 }
 
@@ -386,7 +386,7 @@ pub fn set_address(
     ip: Ip,
     publish: bool,
     until: Until,
-) -> Result[Option[DnsChange], DnsError] waits {
+) -> Result[Option[DnsChange], DnsError] {
     let driven = drive(
         p.provider,
         if publish {
@@ -415,7 +415,7 @@ pub fn await_change(
     p: AddressDnsProvider,
     change: DnsChange,
     until: Until,
-) -> Result[ChangeStatus, DnsError] waits {
+) -> Result[ChangeStatus, DnsError] {
     match (view p.provider.api, view change) {
         (
             Route53(r),

@@ -355,7 +355,7 @@ fn refuse(mut tx: store.Tx, h: Tables, a: Rewrap) -> Result[Rewrapped, Fault] {
 fn turn(
     mut ctx: runner.steps.Ctx[Seed],
     take run: Rewrap,
-) -> Result[Rewrapped, runner.steps.StepError[Fault]] waits {
+) -> Result[Rewrapped, runner.steps.StepError[Fault]] {
     let checked = runner.steps.step(mut ctx, (run.gen : u32), code.describe(holds))
     let held: bool = match take checked {
         Ok(found) => found,
@@ -436,7 +436,7 @@ fn rewrap(
     _snap: store.Snapshot,
     caller: runner.Caller,
     take arg: Rewrap,
-) -> Result[Rewrapped, Capacity] waits {
+) -> Result[Rewrapped, Capacity] {
     let mut allowed: Map[u64, Seed] = map.new()
     for index in 0u64 .. STEP_CAP {
         map.insert(mut allowed, index, seed_copy(g.seed))

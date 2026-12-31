@@ -42,7 +42,7 @@ fn params(serial: Bytes, subject: List[pki.Attr], extensions: List[pki.Extension
     )
 }
 
-fn emit(out: Stdout, label: String, pem: Bytes) waits {
+fn emit(out: Stdout, label: String, pem: Bytes) {
     let mut head = string.from("# ")
     string.push(mut head, label)
     string.push_char(mut head, '\n')
@@ -50,13 +50,13 @@ fn emit(out: Stdout, label: String, pem: Bytes) waits {
     let _ = stdout.write_bytes(out, pem)
 }
 
-fn certificate(out: Stdout, label: String, der: Bytes) waits {
+fn certificate(out: Stdout, label: String, der: Bytes) {
     let mut pem: Bytes = list.new()
     assert(pki.certificate_pem(mut pem, der))
     emit(out, label, pem)
 }
 
-fn request(out: Stdout, label: String, der: Bytes) waits {
+fn request(out: Stdout, label: String, der: Bytes) {
     let mut pem: Bytes = list.new()
     assert(pki.request_pem(mut pem, der))
     emit(out, label, pem)
@@ -66,7 +66,7 @@ fn request(out: Stdout, label: String, der: Bytes) waits {
 /// pathLenConstraint 0, a P-256 leaf with every GeneralName form and a high-bit serial,
 /// a self-signed certificate valid from 2049-12-31T23:59:59Z to 2050-01-01T00:00:00Z, and
 /// P-256 and Ed25519 certification requests.
-pub fn main(out: Stdout) -> Result[(), Exit] waits {
+pub fn main(out: Stdout) -> Result[(), Exit] {
     let r = provide.random(5280)
     let (root_key, root_public) = ed_key(r)
     let root_subject = attrs([Country("NL"), Organization("Example"), CommonName("Example Root")])

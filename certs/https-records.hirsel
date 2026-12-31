@@ -160,7 +160,7 @@ fn plan_https(mut tx: store.Tx, h: Tables, a: DesiredHttps) -> Result[Option[Htt
     Ok(Some(HttpsChange(name: clone(a.name), entry: take entry, publish: true, h3: h3)))
 }
 
-fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] waits {
+fn change_https(p: Seed, take a: HttpsChange) -> Result[bool, Fault] {
     for g in p.dns {
         if g.entry != a.entry {
             continue
@@ -213,7 +213,7 @@ fn https_owner(zone: AddressZone, name: String) -> bool {
 fn advertise_run(
     mut ctx: runner.steps.Ctx[Seed],
     take job: HttpsRun,
-) -> Result[(), runner.steps.StepError[Fault]] waits {
+) -> Result[(), runner.steps.StepError[Fault]] {
     let HttpsRun(work: take work, granted: take granted, retry_ms: retry_ms) = take job
     let planned: Option[
         HttpsChange,
@@ -260,7 +260,7 @@ fn advertise(
     _snap: store.Snapshot,
     caller: runner.Caller,
     take work: HttpsWork,
-) -> Result[(), Capacity] waits {
+) -> Result[(), Capacity] {
     let mut granted: List[String] = list.new()
     for entry in g.seed.dns {
         if let Some(zone) = view entry.https_zone {

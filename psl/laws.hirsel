@@ -288,7 +288,7 @@ fn oracle_registered(
 }
 
 @test
-fn generated_table_matches_plain_psl_walk(d: Dir) -> Result[(), ()] waits {
+fn generated_table_matches_plain_psl_walk(d: Dir) -> Result[(), ()] {
     let mut snapshot = string.new()
     result.unwrap(std.file.read_string_bounded(d, mut snapshot, "public_suffix_list.dat", 1048576))
     let mut plain: Map[String, bool] = map.new()
