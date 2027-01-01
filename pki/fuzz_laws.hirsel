@@ -384,6 +384,51 @@ fn replace_first(data: Bytes, needle: Bytes, replacement: Bytes) -> Bytes {
     fail("needle not found in replace_first")
 }
 
+fn ia5_name(value: Bytes) -> Bytes {
+    let pair = der_seq([b"\x06\x03\x55\x04\x03", der_tlv(0x16, value)])
+    der_seq([der_tlv(0x31, pair)])
+}
+
+fn check_fixed_fields(cert: Bytes) {
+    let first = replace_first(cert, b"000229000000Z", b"970819134756Z")
+    let both = replace_first(first, b"24000229000000Z", b"21541231235837Z")
+    let parsed = result.unwrap(pki.parse_certificate(both))
+    assert(parsed.not_before == 871998476 && parsed.not_after == 5838047917)
+    for stamp in [b"000229000000Z", b"24000229000000Z"] {
+        for i in 0u64 .. list.len(stamp) - 1 {
+            for n in 0u64 .. 256 {
+                let c: u8 = int.truncate(n)
+                if c >= b'0' && c <= b'9' {
+                    continue
+                }
+                let mut changed = clone(stamp)
+                changed[i] = c
+                assert_parse_malformed(replace_first(cert, stamp, changed), "nondigit in validity")
+            }
+        }
+    }
+    let sizes: List[
+        u64,
+    ] = [0, 1, 7, 8, 9, 15, 16, 17, 119, 126, 127, 128, 129, 255, 256, 65535, 65536]
+    for n in sizes {
+        let mut value: Bytes = list.filled(n, b'a')
+        let text = result.unwrap(string.from_utf8(clone(value)))
+        let expected: List[pki.Attr] = [CommonName(text)]
+        assert(result.unwrap(pki.attributes(ia5_name(value))) == expected)
+        if n <= 17 {
+            for i in 0u64 .. n {
+                for invalid in [0u8, 0x80u8, 0xffu8] {
+                    value[i] = invalid
+                    let Error(Malformed) = pki.attributes(ia5_name(value)) else {
+                        fail("invalid IA5String byte at \(i) of \(n)")
+                    }
+                }
+                value[i] = b'a'
+            }
+        }
+    }
+}
+
 /// Class-level ASN.1 DER canonicalization and wire-parser fuzz oracle:
 /// exercises thousands of deterministic PRNG byte streams, exhaustive truncations,
 /// deep constructed tag nesting, indefinite/non-minimal/overflowing lengths, high-tag/EOC,
@@ -1026,6 +1071,7 @@ fn der_canonicalization_and_wire_parser_fuzz_oracle() -> Result[(), ()] {
         r,
     )
     assert(result.is_ok(pki.parse_certificate(good_leap)))
+    check_fixed_fields(good_leap)
 
     // 10. Trailing garbage bytes & bad PEM labels / malformed PEM framing.
     for extra in [b"\x00", b"\xff", b"\x30\x00"] {

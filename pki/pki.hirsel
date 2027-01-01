@@ -1029,10 +1029,7 @@ type Span {
     end: u64
 }
 
-// The length whose first octet, at pos, is 0x80 or more; pos moves past it.
-fn long_length(der: Bytes, mut pos: u64, end: u64) -> Option[u64] noalloc {
-    let width: u64 = int.widen(der[pos] - 128u8)
-    pos += 1
+fn long_length(der: Bytes, mut pos: u64, end: u64, width: u64) -> Option[u64] noalloc {
     if width == 0 || width > 4 || width > end - pos || der[pos] == 0 {
         return None
     }
@@ -1050,22 +1047,25 @@ fn long_length(der: Bytes, mut pos: u64, end: u64) -> Option[u64] noalloc {
 // The element with tag at `at`, before end, in minimal DER length form; at moves past it.
 // A tag that comes from the input needs single_octet first.
 fn element(der: Bytes, mut at: u64, end: u64, tag: u8) -> Option[Span] noalloc {
-    if at >= end || end - at < 2 || der[at] != tag {
+    if end < 2 || at > end - 2 {
         return None
     }
-    let mut pos = at + 1
-    let first = der[pos]
-    let len = if first < 128u8 {
-        pos += 1
-        int.widen(first)
+    let head: u16 = list.word_le(der, at)
+    if int.truncate(head) != tag {
+        return None
+    }
+    let mut pos = at + 2
+    let first: u64 = int.widen(head >> 8)
+    let len = if first < 128 {
+        first
     } else {
-        long_length(der, mut pos, end)?
+        long_length(der, mut pos, end, first - 128)?
     }
     if len > end - pos {
         return None
     }
     at = pos + len
-    Some(Span(start: pos, end: pos + len))
+    Some(Span(start: pos, end: at))
 }
 
 // Whether tag is a whole identifier: neither end-of-contents nor the high-tag-number form.
@@ -1087,6 +1087,18 @@ fn body(der: Bytes, span: Span) -> View[Bytes] in der noalloc {
 
 // The element with tag that fills span.
 fn sole(der: Bytes, span: Span, tag: u8) -> Result[Span, ParseError] noalloc {
+    if span.end < 2 || span.start > span.end - 2 {
+        return Error(Malformed)
+    }
+    let size = span.end - span.start
+    if size < 130 {
+        let head: u16 = list.word_be(der, span.start)
+        let expected: u16 = (int.widen(tag) << 8) | int.truncate(size - 2)
+        if head != expected {
+            return Error(Malformed)
+        }
+        return Ok(Span(start: span.start + 2, end: span.end))
+    }
     let mut at = span.start
     let Some(inner) = element(der, mut at, span.end, tag) else {
         return Error(Malformed)
@@ -1150,24 +1162,29 @@ fn printable_char(c: u8) -> bool noalloc {
     }
 }
 
+fn ascii_word(word: u64) -> bool noalloc {
+    ((word | int.wrapping_sub(word, 0x0101010101010101)) & 0x8080808080808080) == 0
+}
+
 // Whether every byte is 1 to 127.
 fn ascii_nonzero(value: Bytes) -> bool noalloc {
     let end = list.len(value)
+    if end < 8 {
+        for c in value {
+            if c == 0u8 || c >= 128u8 {
+                return false
+            }
+        }
+        return true
+    }
     let mut at = 0u64
-    while end - at >= 8 {
-        let word: u64 = list.word_le(value, at)
-        if ((word | int.wrapping_sub(word, 0x0101010101010101)) & 0x8080808080808080) != 0 {
+    while at < end - 8 {
+        if !ascii_word(list.word_le(value, at)) {
             return false
         }
         at += 8
     }
-    while at < end {
-        if value[at] == 0u8 || value[at] >= 128u8 {
-            return false
-        }
-        at += 1
-    }
-    true
+    ascii_word(list.word_le(value, end - 8))
 }
 
 fn valid_utf8_nonzero(value: Bytes) -> bool noalloc {
@@ -1297,47 +1314,57 @@ pub fn attributes(name: Bytes) -> Result[List[Attr], ParseError] {
     Ok(take attrs)
 }
 
-fn two(der: Bytes, at: u64) -> Option[u64] noalloc {
-    let high = der[at]
-    let low = der[at + 1]
-    if high < b'0' || high > b'9' || low < b'0' || low > b'9' {
+fn four_pairs(der: Bytes, at: u64) -> Option[u64] noalloc {
+    let digits: u64 = list.word_le(der, at) ^ 0x3030303030303030
+    let over = int.wrapping_add(digits & 0x7f7f7f7f7f7f7f7f, 0x7676767676767676)
+    if ((over | digits) & 0x8080808080808080) != 0 {
         return None
     }
-    let tens: u64 = int.widen(high - b'0')
-    let ones: u64 = int.widen(low - b'0')
-    Some(tens * 10 + ones)
+    Some(int.wrapping_add(int.wrapping_mul(digits, 10), digits >> 8) & 0x00ff00ff00ff00ff)
 }
 
 // A UTCTime for 1950 to 2049 or a GeneralizedTime, in Zulu with
 // seconds (RFC 5280 section 4.1.2.5), as Unix seconds.
 fn instant(der: Bytes, mut at: u64, end: u64) -> Option[i64] noalloc {
-    let tag = tag_at(der, at, end)?
-    let span = element(der, mut at, end, tag)?
-    let size = span.end - span.start
-    let mut from = span.start
-    let mut year = 0u64
-    if tag == 0x17u8 && size == 13 {
-        let short = two(der, from)?
-        year = if short >= 50 {
-            1900 + short
-        } else {
-            2000 + short
-        }
-        from += 2
-    } else if tag == 0x18u8 && size == 15 {
-        year = two(der, from)? * 100 + two(der, from + 2)?
-        from += 4
+    if at >= end || end - at < 15 {
+        return None
+    }
+    let header: u16 = list.word_be(der, at)
+    let utc = header == 0x170d
+    if !utc && (header != 0x180f || end - at < 17) {
+        return None
+    }
+    let from = at + 2
+    at += if utc {
+        15
     } else {
+        17
+    }
+    if der[at - 1] != b'Z' {
         return None
     }
-    if der[span.end - 1] != b'Z' {
-        return None
+    let head = four_pairs(der, from)?
+    let tail = four_pairs(der, at - 9)?
+    let first = head & 0xff
+    let next = (head >> 16) & 0xff
+    let year = if utc {
+        if first >= 50 {
+            1900 + first
+        } else {
+            2000 + first
+        }
+    } else {
+        first * 100 + next
     }
-    let month = two(der, from)?
-    let day = two(der, from + 2)?
-    let hour = two(der, from + 4)?
-    let minute = two(der, from + 6)?
-    let second = two(der, from + 8)?
+    let month = if utc {
+        next
+    } else {
+        (head >> 32) & 0xff
+    }
+    let day = tail & 0xff
+    let hour = (tail >> 16) & 0xff
+    let minute = (tail >> 32) & 0xff
+    let second = tail >> 48
     if second > 59 {
         return None
     }
@@ -1445,16 +1472,18 @@ fn read_algorithm(
 }
 
 fn read_bool(der: Bytes, mut at: u64, end: u64) -> Result[bool, ParseError] noalloc {
-    if tag_at(der, at, end) != Some(0x01u8) {
+    if at >= end || der[at] != 0x01u8 {
         return Ok(false)
     }
-    let Some(span) = element(der, mut at, end, 0x01) else {
-        return Error(Malformed)
-    }
     // DER writes only TRUE, as 0xff; a DEFAULT FALSE is absent (X.690 section 11.5).
-    if span.end - span.start != 1 || der[span.start] != 0xffu8 {
+    if end - at < 3 {
         return Error(Malformed)
     }
+    let encoded: u16 = list.word_be(der, at + 1)
+    if encoded != 0x01ff {
+        return Error(Malformed)
+    }
+    at += 3
     Ok(true)
 }
 
@@ -1949,14 +1978,11 @@ pub fn parse_certificate(der: Bytes) -> Result[ParsedCertificate, ParseError] in
     let mut k = tbs.start
     let mut v3 = false
     if tag_at(der, k, tbs.end) == Some(0xa0u8) {
-        let Some(version) = element(der, mut k, tbs.end, 0xa0) else {
-            return Error(Malformed)
-        }
-        let number = body(der, version)
         // v1 is the DEFAULT and so absent in DER; v2 has no extensions to carry.
-        if number != b"\x02\x01\x02" {
+        if tbs.end - k < 5 || list.slice(der, k, k + 5) != b"\xa0\x03\x02\x01\x02" {
             return Error(Malformed)
         }
+        k += 5
         v3 = true
     }
     let Some(serial_span) = element(der, mut k, tbs.end, 0x02) else {
