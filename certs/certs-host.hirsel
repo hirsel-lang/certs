@@ -186,7 +186,9 @@ pub fn serve(
     errors: Stderr,
     trace_sink: Telemetry,
     place: StaticFn[
-        fn(mut runner.Registry[certs.Grants, certs.Tables]) -> Result[(), runner.RegisterError] nowait,
+        fn(
+            mut runner.Registry[certs.Grants, certs.Tables],
+        ) -> Result[(), runner.RegisterError] nowait,
     ],
     schema: StaticFn[fn(mut store.Declare) -> Result[certs.Tables, store.Error] nowait],
 ) -> Result[(), Exit] {
@@ -207,7 +209,7 @@ pub fn serve(
             let mut base = installed_base(n, directory, c, random, tasks, a, errors, trace_sink)?
             base.place = place
             base.schema = schema
-            let seed = serving_seed(c, random, a, clone(config), to_ca, to_dns)?
+            let seed = serving_seed(c, random, a, clone(config), errors, to_ca, to_dns)?
             let Some(take held) = replace(mut ends, None) else {
                 return Error(Usage(Exit(status: 70u8)))
             }
@@ -325,6 +327,7 @@ fn serving_seed(
     random: Random,
     a: Args,
     take base: certs.Config,
+    errors: Stderr,
     to_ca: Sender[certs.Exchange],
     to_dns: Sender[certs.DnsExchange],
 ) -> Result[certs.Seed, runner.MainError] {
@@ -345,5 +348,6 @@ fn serving_seed(
         random: random,
         clock: c,
         config: take config,
+        errors: Some(errors),
     ))
 }

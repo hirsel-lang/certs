@@ -707,7 +707,7 @@ fn certificate_policy_defaults_and_origins() -> Result[(), ()] {
         || initial.domain.count != 25u64
         || initial.domain.window_ms != 604800000u64
         || !initial.name_set.active
-        || initial.name_set.count != 2u64
+        || initial.name_set.count != 5u64
         || initial.name_set.window_ms != 604800000u64
         || !initial.failures.active
         || initial.failures.count != 3u64

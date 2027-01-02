@@ -769,6 +769,42 @@ fn settings_with_dns(
     supplied: List[certs.Supplied],
     errors: List[certs.SupplyError],
 ) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
+    settings_with_stderr(
+        take backing,
+        sizes,
+        c,
+        r,
+        tasks,
+        n,
+        carrier,
+        dns,
+        config,
+        stream,
+        trace_sink,
+        advertise,
+        supplied,
+        errors,
+        None,
+    )
+}
+
+fn settings_with_stderr(
+    take backing: runner.Backing,
+    sizes: store.Settings,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    carrier: Sender[certs.Exchange],
+    dns: Sender[certs.DnsExchange],
+    config: certs.Config,
+    stream: u64,
+    trace_sink: Telemetry,
+    advertise: bool,
+    supplied: List[certs.Supplied],
+    errors: List[certs.SupplyError],
+    log_sink: Option[Stderr],
+) -> runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()] {
     let kek = match secret.seal(string.into_bytes("0123456789abcdef0123456789abcdef"), "wrap") {
         Ok(take sealed) => take sealed,
         Error(_) => fail("certs law: no KEK"),
@@ -807,6 +843,7 @@ fn settings_with_dns(
         random: provide.random(stream),
         clock: c,
         config: clone(config),
+        errors: log_sink,
     )
     let mut settings = match certs.place_config(
         take backing,
@@ -916,10 +953,7 @@ fn receive_within[T: send](inbox: Receiver[T], c: Clock, within_ms: u64) -> Opti
     }
 }
 
-fn commit[R, E](
-    mut db: store.Db,
-    take attempted: Result[store.Outcome[R, E], store.Error],
-) -> R {
+fn commit[R, E](mut db: store.Db, take attempted: Result[store.Outcome[R, E], store.Error]) -> R {
     match take attempted {
         Ok(Committed(store.Done(value: take value, ticket: ticket, ..))) => {
             result.unwrap(store.durable(mut db, ticket))
@@ -2938,10 +2972,7 @@ fn assert_https_request(request: std.http_client.Fetch, method: String, uri: Str
     }
 }
 
-fn next_https_exchange(
-    inbox: Receiver[certs.DnsExchange],
-    until: Until,
-) -> certs.DnsExchange {
+fn next_https_exchange(inbox: Receiver[certs.DnsExchange], until: Until) -> certs.DnsExchange {
     let Ok(take x) = channel.receive_until(inbox, until) else {
         fail("the certs Place never converged the served name's HTTPS record")
     }
@@ -3423,6 +3454,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                         errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
+                        config: None,
                     ),
                 )?
                 let z = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
@@ -3467,6 +3499,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                         errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
+                        config: None,
                     ),
                 )?
                 let z1 = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
@@ -3530,6 +3563,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                         errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
+                        config: None,
                     ),
                 )?
                 let a = match certs.zone_entry(tx, call_env.0, "*.deep.apps.example.org") {
@@ -3573,6 +3607,7 @@ fn host_dns_auto_resolves_single_provider_and_zone_names(
                         errors: Some(list.new()),
                         seq: 0u64,
                         entries: clone(call_env.1),
+                        config: None,
                     ),
                 )?
                 match certs.zone_entry(tx, call_env.0, "*.unmatched.example") {
@@ -3670,6 +3705,7 @@ fn reconcile_pair(
         entries: list.new(),
         supplied: Some(take pairs),
         errors: Some(list.new()),
+        config: None,
     )
     let change = store.run(
         mut db,
@@ -3708,12 +3744,7 @@ fn reconcile_pair(
 
 /// A refused replacement cannot change either half of the edge snapshot.
 @test
-fn supplied_pair_replacement(
-    d: Dir,
-    c: Clock,
-    entropy: Random,
-    tasks: Tasks,
-) -> Result[(), ()] {
+fn supplied_pair_replacement(d: Dir, c: Clock, entropy: Random, tasks: Tasks) -> Result[(), ()] {
     let dir = fresh_dir(d)
     name_it(dir, c, entropy, tasks, Http01)
     let r = provide.random(91u64)
@@ -3747,6 +3778,7 @@ fn supplied_pair_replacement(
         entries: list.new(),
         supplied: None,
         errors: Some([certs.SupplyError(name: NAME, reason: "mismatched key")]),
+        config: None,
     )
     let unchanged = store.run(
         mut db,
@@ -3798,7 +3830,13 @@ fn supplied_pair_replacement(
             certs.apply_host_dns(
                 mut tx,
                 e.0,
-                certs.ApplyHostDns(seq: 0u64, entries: list.new(), supplied: None, errors: None),
+                certs.ApplyHostDns(
+                    seq: 0u64,
+                    entries: list.new(),
+                    supplied: None,
+                    errors: None,
+                    config: None,
+                ),
             )?
             let Some(status) = certs.status_of(tx, e.0, NAME, 1800000000000u64) ?=> |_| Store else {
                 return Error(Store)
@@ -3810,5 +3848,413 @@ fn supplied_pair_replacement(
     commit(mut db, take removed)
     result.unwrap(store.close(take db))
     assert(renewal_armed(dir, c, NAME, false, 0u64))
+    Ok(())
+}
+
+type LogCollector: send {
+    port: Served[StreamOp],
+    lines: Sender[String]
+}
+
+fn collect_stderr_lines(take job: LogCollector) {
+    let LogCollector(port: take port, lines: take lines) = take job
+    let mut s = take port
+    let mut data: Bytes = list.new()
+    while let Some(take call) = provide.next(mut s) {
+        let Write(len: n) = provide.stream_op(call)
+        list.clear(mut data)
+        list.reserve(mut data, n)
+        provide.payload(call, 0, mut data)
+        if let Ok(()) = provide.reply(mut s, take call, provide.stream_reply(Done)) {
+            if let Ok(take text) = string.from_utf8(clone(data)) {
+                let _ = channel.send(lines, take text)
+            }
+        }
+    }
+}
+
+fn drain_logs(inbox: Receiver[String]) -> String {
+    let mut out = string.new()
+    while let Ok(take chunk) = channel.try_receive(inbox) {
+        string.push(mut out, chunk)
+    }
+    out
+}
+
+fn write_names_at(
+    dir: Dir,
+    c: Clock,
+    r: Random,
+    tasks: Tasks,
+    position: u64,
+    group: String,
+    incarnation: u64,
+    names: List[(String, runner.EdgeChallenge)],
+) {
+    let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+    let h = result.unwrap(store.bind_declaration(mut db, Migrate, certs.schema))
+    let mut feed_names: List[runner.EdgeFeedName] = list.new()
+    for (name, challenge) in names {
+        list.push(mut feed_names, runner.EdgeFeedName(name: clone(name), challenge: challenge))
+    }
+    let mut groups: List[runner.EdgeNameGroup] = list.new()
+    if list.len(feed_names) > 0u64 {
+        list.push(
+            mut groups,
+            runner.EdgeNameGroup(
+                group: string.from(group),
+                incarnation: incarnation,
+                names: take feed_names,
+            ),
+        )
+    }
+    let arg = runner.EdgeNames(
+        catalog: store.StoreId(hi: 1u64, lo: 1u64),
+        position: position,
+        groups: take groups,
+    )
+    let made = store.run(
+        mut db,
+        None,
+        (store.copy_env(h), store.copy_env(arg)),
+        fn(mut tx, call_env) -> Result[(), runner.EdgeNamesError] {
+            certs.write_edge_names(mut tx, call_env.0, call_env.1)
+        },
+    )
+    commit(mut db, take made)
+    result.unwrap(store.close(take db))
+}
+
+fn run_until_parked(
+    tasks: Tasks,
+    real: Clock,
+    c: Clock,
+    mut hand: ClockHand,
+    mut model: Ca,
+    r: Random,
+    inbox: Receiver[certs.Exchange],
+    take cfg: runner.PlaceConfig[certs.Grants, certs.Tables, certs.Seed, ()],
+) {
+    let mut parked_cfg = take cfg
+    parked_cfg.idle = Some(1u64)
+    let Running(handle: take handle, stop: take stop) = start_place(tasks, take parked_cfg)
+    let until = std.clock.deadline_after_ms(host.mono_ns(real), 20000u64)
+    loop {
+        let tick = std.clock.deadline_after_ms(host.mono_ns(real), 5u64)
+        match channel.receive_until(inbox, At(real, tick)) {
+            Ok(take x) => {
+                let reply = serve(mut model, x, r, host.mono_ns(c))
+                if let Some(what) = view model.violation {
+                    fail(clone(what))
+                }
+                result.unwrap(channel.send(x.reply, Replied(take reply)))
+            },
+            Error(Closed) => break,
+            Error(Empty) => {
+                let next = std.clock.deadline_after_ms(host.mono_ns(c), 5u64)
+                clock.advance_to(mut hand, next)
+            },
+        }
+        if host.mono_ns(real) >= until {
+            fail("certs law: Place did not park after \(model.last)")
+        }
+    }
+    let _ = result.unwrap(task.join(take handle))
+    let _ = take stop
+}
+
+/// Issue #2 + #3: A deferred order re-arms immediately on restart when `budget.name_set`
+/// rises (without waiting for the old 7-day window), and `renew` emits concise, bounded,
+/// non-secret operational lines to `stderr` for failure, deferral, and issuance.
+@test
+fn deferred_order_rearms_when_budget_rises(
+    d: Dir,
+    real: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] {
+    let dir = fresh_dir(d)
+    let (c, take wall) = provide.clock(0u64, EPOCH)
+    let mut hand = take wall
+    write_names_at(dir, c, r, tasks, 1u64, "site", 1u64, [(NAME, Http01)])
+
+    // Phase 1: tight budget (name_set = 1 / 7d) + failed validation -> attempt 1 fails,
+    // then attempt 2 enters Deferred(by: NameSet, until_ms: EPOCH + 7d).
+    let mut tight = law_config()
+    tight.name_set = certs.Limit(active: true, count: 1u64, window_ms: 604800000u64)
+    tight.failures = certs.Limit(active: true, count: 10u64, window_ms: 3600000u64)
+    tight.retry_initial_ms = 1000u64
+    tight.retry_max_ms = 1000u64
+
+    let mut model = ca(r, false, None)
+    let (log1_tx, log1_rx): (Sender[String], Receiver[String]) = channel.new(32u64)
+    let (err1, port1) = provide.stderr(bytes 8192u64, None)
+    let collector1 = task.spawn(
+        tasks,
+        bytes 65536u64,
+        LogCollector(port: take port1, lines: take log1_tx),
+        collect_stderr_lines,
+    )
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_with_stderr(
+            runner.disk_backing(dir),
+            runner.triggers.law_options().settings,
+            c,
+            r,
+            tasks,
+            n,
+            carrier,
+            dns,
+            tight,
+            7u64,
+            trace_sink,
+            false,
+            list.new(),
+            list.new(),
+            Some(err1),
+        )
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    // Advance wall clock by 1s so retry_at expires and attempt 2 hits NameSet budget.
+    clock.set_wall(mut hand, EPOCH + 1000u64)
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_with_stderr(
+            runner.disk_backing(dir),
+            runner.triggers.law_options().settings,
+            c,
+            r,
+            tasks,
+            n,
+            carrier,
+            dns,
+            tight,
+            8u64,
+            trace_sink,
+            false,
+            list.new(),
+            list.new(),
+            Some(err1),
+        )
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    let _ = task.cancel_join(take collector1)
+    let logs1 = drain_logs(log1_rx)
+    if !string.contains(logs1, "certs: order failed www.example.org cause=validation attempt=1") {
+        fail("certs law: missing order failed stderr log, got: \(logs1)")
+    }
+    if !string.contains(logs1, "certs: deferred www.example.org budget=name_set until=") {
+        fail("certs law: missing deferred stderr log, got: \(logs1)")
+    }
+    if string.contains(logs1, "BEGIN PRIVATE KEY") {
+        fail("certs law: stderr leaked key material")
+    }
+    // Verify Store status is Held(Deferred(by: NameSet, ..)).
+    {
+        let mut db = result.unwrap(store.open(tasks, dir, c, r, runner.triggers.law_options()))
+        let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
+        let read = store.run(
+            mut db,
+            None,
+            store.copy_env(h),
+            fn(mut tx, tables) -> Result[Option[certs.Status], store.Error] {
+                certs.status_of(tx, tables, NAME, EPOCH + 1000u64)
+            },
+        )
+        let Some(status) = commit(mut db, take read) else {
+            fail("certs law: missing status for deferred name")
+        }
+        result.unwrap(store.close(take db))
+        let Held(deferred) = status.state else {
+            fail("certs law: expected Held state before budget increase")
+        }
+        if deferred.by != NameSet || deferred.until_ms <= EPOCH + 600000000u64 {
+            fail("certs law: unexpected deferred budget or deadline")
+        }
+    }
+
+    // Phase 2: Host restarts at the SAME catalog position (position 1) with raised
+    // name_set budget (5 / 7d). Without advancing the clock by 7 days, sync_host_dns must
+    // re-arm the deferred order immediately and complete issuance.
+    write_names_at(dir, c, r, tasks, 1u64, "site", 1u64, [(NAME, Http01)])
+    let mut raised = tight
+    raised.name_set = certs.Limit(active: true, count: 5u64, window_ms: 604800000u64)
+    model.proved = true
+    let (log2_tx, log2_rx): (Sender[String], Receiver[String]) = channel.new(32u64)
+    let (err2, port2) = provide.stderr(bytes 8192u64, None)
+    let collector2 = task.spawn(
+        tasks,
+        bytes 65536u64,
+        LogCollector(port: take port2, lines: take log2_tx),
+        collect_stderr_lines,
+    )
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_with_stderr(
+            runner.disk_backing(dir),
+            runner.triggers.law_options().settings,
+            c,
+            r,
+            tasks,
+            n,
+            carrier,
+            dns,
+            raised,
+            9u64,
+            trace_sink,
+            false,
+            list.new(),
+            list.new(),
+            Some(err2),
+        )
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    let _ = task.cancel_join(take collector2)
+    let logs2 = drain_logs(log2_rx)
+    if !string.contains(logs2, "certs: issued www.example.org renew_at=") {
+        fail("certs law: missing issued stderr log, got: \(logs2)")
+    }
+    let mut opts = runner.triggers.law_options()
+    opts.settings.create = Some(false)
+    let Some(cert) = card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME) else {
+        fail("certs law: deferred order did not issue after budget rose")
+    }
+    if cert.chain != model.chains[list.len(model.chains) - 1u64] {
+        fail("certs law: wrong chain installed after budget rose")
+    }
+    Ok(())
+}
+
+/// Issue #4: Moving an exact DNS name to a new incarnation (`site@3` -> `site@4`) or a new
+/// group (`site@4` -> `samgalanakis@5`) on the same catalog with the same challenge retains
+/// the valid unexpired certificate with zero ACME orders, while challenge changes, expired
+/// certificates, and full removals still clear `h.certs`.
+@test
+fn cert_retained_across_group_rename_and_reincarnation(
+    d: Dir,
+    real: Clock,
+    r: Random,
+    tasks: Tasks,
+    n: Net,
+    trace_sink: Telemetry,
+) -> Result[(), ()] {
+    let dir = fresh_dir(d)
+    let (c, take wall) = provide.clock(0u64, EPOCH)
+    let mut hand = take wall
+    let mut model = ca(r, true, None)
+
+    // 1. Initial declaration under site@3 issues one certificate.
+    write_names_at(dir, c, r, tasks, 1u64, "site", 3u64, [(NAME, Http01)])
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink)
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    if list.len(model.orders) != 1u64 {
+        fail("certs law: expected exactly 1 initial order")
+    }
+    let mut opts = runner.triggers.law_options()
+    opts.settings.create = Some(false)
+    let Some(cert1) = card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME) else {
+        fail("certs law: initial certificate not installed")
+    }
+
+    // 2. Re-incarnation site@3 -> site@4 with same name and challenge retains the cert and
+    // sends zero ACME requests.
+    write_names_at(dir, c, r, tasks, 2u64, "site", 4u64, [(NAME, Http01)])
+    let Some(after_reinc) = card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME) else {
+        fail("certs law: certificate was deleted on site@3 -> site@4")
+    }
+    if after_reinc.chain != cert1.chain || after_reinc.key_wrap != cert1.key_wrap {
+        fail("certs law: certificate changed on re-incarnation")
+    }
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink)
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    if list.len(model.orders) != 1u64 {
+        fail("certs law: re-incarnation triggered an unnecessary ACME order")
+    }
+
+    // 3. Group rename site@4 -> samgalanakis@5 with same name and challenge retains the cert
+    // and sends zero ACME requests.
+    write_names_at(dir, c, r, tasks, 3u64, "samgalanakis", 5u64, [(NAME, Http01)])
+    let Some(after_rename) = card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME) else {
+        fail("certs law: certificate was deleted on site@4 -> samgalanakis@5")
+    }
+    if after_rename.chain != cert1.chain || after_rename.key_wrap != cert1.key_wrap {
+        fail("certs law: certificate changed on group rename")
+    }
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink)
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    if list.len(model.orders) != 1u64 {
+        fail("certs law: group rename triggered an unnecessary ACME order")
+    }
+
+    // 4. Expired certificate is NOT retained across a rename.
+    clock.set_wall(mut hand, cert1.not_after)
+    write_names_at(dir, c, r, tasks, 4u64, "fresh", 6u64, [(NAME, Http01)])
+    if option.is_some(card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME)) {
+        fail("certs law: expired certificate was retained across rename")
+    }
+
+    // Re-issue a valid cert at EPOCH so we can check challenge change and full removal.
+    clock.set_wall(mut hand, EPOCH)
+    {
+        let (carrier, inbox): (Sender[certs.Exchange], Receiver[certs.Exchange]) = channel.new(4u64)
+        let (dns, _): (Sender[certs.DnsExchange], Receiver[certs.DnsExchange]) = channel.new(1u64)
+        let cfg = settings_for(dir, c, r, tasks, n, carrier, dns, law_config(), trace_sink)
+        let _ = take carrier
+        run_until_parked(tasks, real, c, mut hand, mut model, r, inbox, take cfg)
+    }
+    if option.is_none(card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME)) {
+        fail("certs law: expired cert did not re-issue")
+    }
+
+    // 5. Challenge change (Http01 -> TlsAlpn01) still retires the old certificate.
+    write_names_at(dir, c, r, tasks, 5u64, "fresh", 6u64, [(NAME, TlsAlpn01)])
+    if option.is_some(card_in(result.unwrap(store.open(tasks, dir, c, r, opts)), NAME)) {
+        fail("certs law: challenge change retained old certificate")
+    }
+
+    // 6. Full removal clears the name and edge snapshot cleanly.
+    write_names_at(dir, c, r, tasks, 6u64, "", 0u64, list.new())
+    let mut db = result.unwrap(store.open(tasks, dir, c, r, opts))
+    let h = result.unwrap(store.bind_declaration(mut db, Open, certs.schema))
+    let check = store.run(
+        mut db,
+        None,
+        store.copy_env(h),
+        fn(mut tx, tables) -> Result[bool, store.Error] {
+            let no_status = option.is_none(certs.status_of(tx, tables, NAME, EPOCH)?)
+            let Snapshot(snap) = certs.read_edge(tx, tables)? else {
+                return Ok(false)
+            }
+            Ok(no_status && list.len(snap.certificates) == 0u64)
+        },
+    )
+    if !commit(mut db, take check) {
+        fail("certs law: full removal left stale state")
+    }
+    result.unwrap(store.close(take db))
     Ok(())
 }

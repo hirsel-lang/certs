@@ -50,7 +50,7 @@ pub fn defaults() -> Config {
         retry_max_ms: 21600000u64,
         orders: Limit(active: true, count: 150u64, window_ms: 10800000u64),
         domain: Limit(active: true, count: 25u64, window_ms: 604800000u64),
-        name_set: Limit(active: true, count: 2u64, window_ms: 604800000u64),
+        name_set: Limit(active: true, count: 5u64, window_ms: 604800000u64),
         failures: Limit(active: true, count: 3u64, window_ms: 3600000u64),
         dns_wait_ms: 600000u64,
     )
@@ -73,7 +73,7 @@ pub type BudgetSettings {
     orders: Option[LimitSetting],
     /// Defaults to 25 in 604,800 s: new orders per registered domain.
     domain: Option[LimitSetting],
-    /// Defaults to 2 in 604,800 s: new orders per name.
+    /// Defaults to 5 in 604,800 s: new orders per name (matches Let's Encrypt's 5/168h duplicate-certificate limit).
     name_set: Option[LimitSetting],
     /// Defaults to 3 in 3,600 s: failed validations per name.
     failures: Option[LimitSetting],
@@ -772,20 +772,25 @@ fn projected[R](take x: Result[R, store.Error]) -> Result[R, runner.EdgeNamesErr
     }
 }
 
-fn forget(mut tx: store.Tx, h: Tables, name: String) -> Result[(), store.Error] {
+fn retire_order(mut tx: store.Tx, h: Tables, name: String) -> Result[(), store.Error] {
     if let Some(row) = store.fetch(tx, h.orders, name)? {
         for route in row.routes {
             let _ = store.delete(mut tx, h.challenges, route)?
         }
     }
     let _ = store.delete(mut tx, h.orders, name)?
+    if let Some(seq) = store.fetch(tx, h.armed, name)? {
+        store.put(mut tx, h.armed, name, seq + 1u64)?
+    }
+    Ok(())
+}
+
+fn forget(mut tx: store.Tx, h: Tables, name: String) -> Result[(), store.Error] {
+    retire_order(mut tx, h, name)?
     let _ = store.delete(mut tx, h.certs, name)?
     let _ = store.delete(mut tx, h.rechecks, name)?
     let _ = store.delete(mut tx, h.supply_errors, name)?
     let _ = store.delete(mut tx, h.names, name)?
-    if let Some(seq) = store.fetch(tx, h.armed, name)? {
-        store.put(mut tx, h.armed, name, seq + 1u64)?
-    }
     Ok(())
 }
 
@@ -840,22 +845,37 @@ pub fn write_edge_names(
             map.insert(mut declared, clone(wanted.name), take row)
         }
     }
+    let now = store.info(mut tx).at
     let mut retired: List[String] = list.new()
+    let mut reassigned: List[String] = list.new()
     {
         let mut previous = store.range(tx, h.names, Unbounded, Unbounded) ?=> |_| StoreRefused
         while let Some((take name, take row)) = projected(store.next_in(tx, mut previous))? {
-            let unchanged = match map.get(declared, name) {
-                Some(
-                    next,
-                ) => next.group == row.group
-                    && next.incarnation == row.incarnation
-                    && acme.challenge_for(next.subject) == acme.challenge_for(row.subject),
-                None => false,
-            }
-            if unchanged {
-                let _ = map.remove(mut declared, name)
-            } else {
-                list.push(mut retired, take name)
+            match map.get(declared, name) {
+                Some(next) => {
+                    let same_challenge = acme.challenge_for(next.subject)
+                        == acme.challenge_for(row.subject)
+                    if next.group == row.group
+                        && next.incarnation == row.incarnation
+                        && same_challenge {
+                        let _ = map.remove(mut declared, name)
+                    } else if same_challenge {
+                        // Reuse a valid unexpired certificate when the same exact name and
+                        // challenge move to a new group or incarnation on the same catalog.
+                        let reusable = match projected(store.fetch(tx, h.certs, name))? {
+                            Some(cert) => cert.not_before < cert.not_after && now < cert.not_after,
+                            None => false,
+                        }
+                        if reusable {
+                            list.push(mut reassigned, take name)
+                        } else {
+                            list.push(mut retired, take name)
+                        }
+                    } else {
+                        list.push(mut retired, take name)
+                    }
+                },
+                None => list.push(mut retired, take name),
             }
         }
     }
@@ -863,10 +883,21 @@ pub fn write_edge_names(
         projected(forget(mut tx, h, name))?
         want_https(mut tx, h, name) ?=> |_| StoreRefused
     }
+    for name in reassigned {
+        projected(retire_order(mut tx, h, name))?
+    }
     for (name, row) in declared {
         projected(store.put(mut tx, h.names, name, clone(row)))?
         want_https(mut tx, h, name) ?=> |_| StoreRefused
-        if acme.challenge_for(row.subject) != Dns01 || projected(zone_entry(tx, h, name))? != None {
+        let operator_held = match projected(store.fetch(tx, h.certs, name))? {
+            Some(cert) => is_operator_certificate(cert),
+            None => false,
+        }
+        if !operator_held
+            && (
+                acme.challenge_for(row.subject) != Dns01
+                    || projected(zone_entry(tx, h, name))? != None
+            ) {
             arm(mut tx, h, name, AfterCommit) ?=> |_| StoreRefused
         }
     }
@@ -893,7 +924,8 @@ pub type ApplyHostDns: codec + send {
     supplied: Option[List[Supplied]] = None,
     errors: Option[List[SupplyError]] = None,
     seq: u64,
-    entries: List[String]
+    entries: List[String],
+    config: Option[Config] = None
 }
 
 fn supply_failed(errors: List[SupplyError], name: String) -> bool {
@@ -1043,6 +1075,54 @@ pub fn apply_host_dns(mut tx: store.Tx, h: Tables, arg: ApplyHostDns) -> Result[
                     arm(mut draft, h, name, AfterCommit)?
                 }
             }
+            if let Some(cfg) = view arg.config {
+                if cfg.contact != None && cfg.terms_agreed {
+                    let now = store.info(mut draft).at
+                    let mut held_orders: List[(String, OrderRow)] = list.new()
+                    {
+                        let mut orders = store.range(draft, h.orders, Unbounded, Unbounded)
+                            ?=> |_| Store
+                        while let Some(
+                            (take name, take row),
+                        ) = stored(store.next_in(draft, mut orders))? {
+                            if option.is_some(row.held) && row.retry_at <= now {
+                                list.push(mut held_orders, (take name, take row))
+                            }
+                        }
+                    }
+                    for (name, saved_row) in held_orders {
+                        let mut order_row = clone(saved_row)
+                        let Some(named) = stored(store.fetch(draft, h.names, name))? else {
+                            continue
+                        }
+                        if provided(supplied, name) || supply_failed(errors, name) {
+                            continue
+                        }
+                        if acme.challenge_for(named.subject) == Dns01
+                            && stored(zone_entry(draft, h, name))? == None {
+                            continue
+                        }
+                        let Some(held) = clone(order_row.held) else {
+                            continue
+                        }
+                        match deferred_by_budget(draft, h, name, order_row, held, cfg, now)? {
+                            None => {
+                                order_row.held = None
+                                stored(store.put(mut draft, h.orders, name, order_row))?
+                                arm(mut draft, h, name, AfterCommit)?
+                            },
+                            Some(take updated) => {
+                                if updated.until_ms < held.until_ms {
+                                    let until = updated.until_ms
+                                    order_row.held = Some(take updated)
+                                    stored(store.put(mut draft, h.orders, name, order_row))?
+                                    arm(mut draft, h, name, At(until))?
+                                }
+                            },
+                        }
+                    }
+                }
+            }
             Ok(())
         },
     )
@@ -1078,6 +1158,7 @@ fn sync_host_dns(
             entries: take entries,
             supplied: Some(clone(g.seed.supplied)),
             errors: Some(clone(g.seed.supply_errors)),
+            config: Some(clone(g.seed.config)),
         ),
         host_dns_run,
     )
@@ -1229,7 +1310,8 @@ pub type Seed: send {
     keks: List[Kek],
     random: Random,
     clock: Clock,
-    config: Config
+    config: Config,
+    errors: Option[Stderr]
 }
 
 fn seed_copy(s: Seed) -> Seed {
@@ -1258,6 +1340,7 @@ fn seed_copy(s: Seed) -> Seed {
         random: s.random,
         clock: s.clock,
         config: clone(s.config),
+        errors: s.errors,
     )
 }
 
@@ -1752,6 +1835,49 @@ fn count_order(
     count(mut tx, h, joined("orders/", config.directory), config.orders, now)?
     count(mut tx, h, budget_key(config, psl.domain_bucket(name)), config.domain, now)?
     count(mut tx, h, budget_key(config, joined("name/", name)), config.name_set, now)
+}
+
+fn deferred_by_budget(
+    tx: store.Tx,
+    h: Tables,
+    name: String,
+    row: OrderRow,
+    held: Deferred,
+    config: Config,
+    now: u64,
+) -> Result[Option[Deferred], Fault] {
+    if let Some(live) = view row.live {
+        if acme.directory(live.order) != config.directory {
+            return order_budget(tx, h, name, config, now)
+        }
+        let next = acme.at(live.order)
+        if next == NewOrder && !acme.has_replaces(live.order) {
+            return order_budget(tx, h, name, config, now)
+        }
+        if next == MarkReady {
+            if let Some(
+                until,
+            ) = closed(
+                tx,
+                h,
+                budget_key(config, joined("failures/", name)),
+                config.failures,
+                now,
+            )? {
+                return Ok(Some(Deferred(by: Failures, until_ms: until)))
+            }
+        }
+        return Ok(None)
+    }
+    if held.by == Failures {
+        if let Some(
+            until,
+        ) = closed(tx, h, budget_key(config, joined("failures/", name)), config.failures, now)? {
+            return Ok(Some(Deferred(by: Failures, until_ms: until)))
+        }
+        return Ok(None)
+    }
+    order_budget(tx, h, name, config, now)
 }
 
 // What must hold before the order's next request starts: a new order without `replaces`
@@ -2431,30 +2557,138 @@ fn wrapping(mut tx: store.Tx, h: Tables, held: Option[u32]) -> Result[u32, Fault
     Ok(gen)
 }
 
+type RunResult: codec + send {
+    outcome: Outcome,
+    cause: Option[String]
+}
+
+fn step_cause(stepped: Stepped) -> String {
+    match view stepped.next {
+        More(_) => string.from("more"),
+        Chain(..) => string.from("chain"),
+        Refused(failure) => match view failure {
+            Rejected(problem) => clone(problem.kind),
+            Validation(_) => string.from("validation"),
+            OrderInvalid(_) => string.from("orderInvalid"),
+            Unoffered => string.from("unoffered"),
+            ProfileUnavailable(_) => string.from("profileUnavailable"),
+        },
+        Unsent => string.from("unsent"),
+        Lost => string.from("lost"),
+        Unreadable => string.from("unreadable"),
+    }
+}
+
+fn log_budget(by: Budget) -> String {
+    match by {
+        Orders => string.from("orders"),
+        Domain => string.from("domain"),
+        NameSet => string.from("name_set"),
+        Failures => string.from("failures"),
+    }
+}
+
+fn push_log_field(mut out: String, text: String, max_bytes: u64) {
+    let raw = string.as_bytes(text)
+    let limit = order.min(list.len(raw), max_bytes)
+    let mut clean: Bytes = list.with_capacity(limit)
+    for i in 0u64 .. limit {
+        let b = raw[i]
+        if b >= 0x20u8 && b <= 0x7eu8 {
+            list.push(mut clean, b)
+        } else {
+            list.push(mut clean, b'?')
+        }
+    }
+    if let Ok(take safe) = string.from_utf8(take clean) {
+        string.push(mut out, safe)
+    }
+}
+
+fn push_log_time(mut out: String, ms: u64) {
+    if let Some(instant) = std.time.from_unix_ms(ms) {
+        if let Ok(()) = std.time.push_rfc3339(mut out, instant, 0i32, 0u8) {
+            return
+        }
+    }
+    string.push(mut out, "\(ms)ms")
+}
+
+fn log_renew(errors: Option[Stderr], name: String, outcome: Outcome, cause: Option[String]) {
+    let Some(sink) = errors else {
+        return
+    }
+    let mut line = string.with_capacity(192u64)
+    match view outcome {
+        Issued(renew_at) => {
+            string.push(mut line, "certs: issued ")
+            push_log_field(mut line, name, 255u64)
+            string.push(mut line, " renew_at=")
+            push_log_time(mut line, renew_at)
+            string.push(mut line, "\n")
+        },
+        Held(deferred) => {
+            string.push(mut line, "certs: deferred ")
+            push_log_field(mut line, name, 255u64)
+            string.push(mut line, " budget=")
+            string.push(mut line, log_budget(deferred.by))
+            string.push(mut line, " until=")
+            push_log_time(mut line, deferred.until_ms)
+            string.push(mut line, "\n")
+        },
+        Retrying(attempt, retry_at) => {
+            string.push(mut line, "certs: order failed ")
+            push_log_field(mut line, name, 255u64)
+            string.push(mut line, " cause=")
+            match view cause {
+                Some(why) => push_log_field(mut line, why, 128u64),
+                None => string.push(mut line, "unknown"),
+            }
+            string.push(mut line, " attempt=\(attempt) retry_at=")
+            push_log_time(mut line, retry_at)
+            string.push(mut line, "\n")
+        },
+        Unconfigured => {
+            string.push(mut line, "certs: unconfigured ")
+            push_log_field(mut line, name, 255u64)
+            string.push(mut line, "\n")
+        },
+        Doubtful => {
+            string.push(mut line, "certs: order doubtful ")
+            push_log_field(mut line, name, 255u64)
+            string.push(mut line, "\n")
+        },
+        Waiting(..) | Gone | Superseded | Stale | Stopped => return,
+    }
+    let _ = stderr.write(sink, line)
+}
+
 fn process(
     mut ctx: runner.steps.Ctx[Seed],
     take run: Run,
-) -> Result[Outcome, runner.steps.StepError[Fault]] {
+) -> Result[RunResult, runner.steps.StepError[Fault]] {
     let minting: MintAsk = match runner.steps.transaction(
         mut ctx,
         PrepareMint(name: clone(run.name), held: run.held),
         code.describe(prepare_mint),
     ) {
         Ok(Some(take ask)) => take ask,
-        Ok(None) => return Ok(Gone),
+        Ok(None) => return Ok(RunResult(outcome: Gone, cause: None)),
         Error(take stopped) => match view stopped {
-            Callback(
-                fault,
-            ) => return runner.steps.transaction(
-                mut ctx,
-                GiveUp(
-                    name: clone(run.name),
-                    seq: run.seq,
-                    config: clone(run.config),
-                    cause: fault_name(fault),
-                ),
-                code.describe(give_up),
-            ),
+            Callback(fault) => {
+                let why = fault_name(fault)
+                let outcome = runner.steps.transaction(
+                    mut ctx,
+                    GiveUp(
+                        name: clone(run.name),
+                        seq: run.seq,
+                        config: clone(run.config),
+                        cause: clone(why),
+                    ),
+                    code.describe(give_up),
+                )?
+                return Ok(RunResult(outcome: take outcome, cause: Some(take why)))
+            },
             InDoubt(..) | StaleAttempt | Cancelled | Cap => return Error(take stopped),
         },
     }
@@ -2472,18 +2706,20 @@ fn process(
                 take minting,
                 code.describe(mint),
             )?,
-            Callback(
-                fault,
-            ) => return runner.steps.transaction(
-                mut ctx,
-                GiveUp(
-                    name: clone(run.name),
-                    seq: run.seq,
-                    config: clone(run.config),
-                    cause: fault_name(fault),
-                ),
-                code.describe(give_up),
-            ),
+            Callback(fault) => {
+                let why = fault_name(fault)
+                let outcome = runner.steps.transaction(
+                    mut ctx,
+                    GiveUp(
+                        name: clone(run.name),
+                        seq: run.seq,
+                        config: clone(run.config),
+                        cause: clone(why),
+                    ),
+                    code.describe(give_up),
+                )?
+                return Ok(RunResult(outcome: take outcome, cause: Some(take why)))
+            },
             StaleAttempt | Cancelled | Cap => return Error(take stopped),
         },
     }
@@ -2499,17 +2735,18 @@ fn process(
     )?
     let (take first, take signer) = match take plan {
         Go(take o, take key) => (take o, take key),
-        Stop(take outcome) => return Ok(take outcome),
-        Recheck(
-            take ask,
-        ) => return schedule_renewal(mut ctx, run, minted.jitter, Some(take ask), false),
+        Stop(take outcome) => return Ok(RunResult(outcome: take outcome, cause: None)),
+        Recheck(take ask) => {
+            let outcome = schedule_renewal(mut ctx, run, minted.jitter, Some(take ask), false)?
+            return Ok(RunResult(outcome: take outcome, cause: None))
+        },
     }
     let mut order: acme.Order = take first
     let mut used = 3u64
     let mut presented: Option[String] = None
     loop {
         if used + 16u64 > STEP_CAP {
-            return runner.steps.transaction(
+            let outcome = runner.steps.transaction(
                 mut ctx,
                 GiveUp(
                     name: clone(run.name),
@@ -2518,7 +2755,8 @@ fn process(
                     cause: "steps",
                 ),
                 code.describe(give_up),
-            )
+            )?
+            return Ok(RunResult(outcome: take outcome, cause: Some(string.from("steps"))))
         }
         used += 2u64
         if let Some((take record, take value)) = to_present(order, presented) {
@@ -2530,7 +2768,7 @@ fn process(
             )?
             if !settled(done) {
                 // Not presented: the challenge is not marked ready, and the attempt fails.
-                return runner.steps.transaction(
+                let outcome = runner.steps.transaction(
                     mut ctx,
                     GiveUp(
                         name: clone(run.name),
@@ -2539,7 +2777,8 @@ fn process(
                         cause: "dns",
                     ),
                     code.describe(give_up),
-                )
+                )?
+                return Ok(RunResult(outcome: take outcome, cause: Some(string.from("dns"))))
             }
             presented = Some(take value)
         }
@@ -2562,18 +2801,20 @@ fn process(
                     code.describe(send),
                     code.describe(find),
                 )?,
-                Callback(
-                    fault,
-                ) => return runner.steps.transaction(
-                    mut ctx,
-                    GiveUp(
-                        name: clone(run.name),
-                        seq: run.seq,
-                        config: clone(run.config),
-                        cause: fault_name(fault),
-                    ),
-                    code.describe(give_up),
-                ),
+                Callback(fault) => {
+                    let why = fault_name(fault)
+                    let outcome = runner.steps.transaction(
+                        mut ctx,
+                        GiveUp(
+                            name: clone(run.name),
+                            seq: run.seq,
+                            config: clone(run.config),
+                            cause: clone(why),
+                        ),
+                        code.describe(give_up),
+                    )?
+                    return Ok(RunResult(outcome: take outcome, cause: Some(take why)))
+                },
                 StaleAttempt | Cancelled | Cap => return Error(take stopped),
             },
         }
@@ -2602,8 +2843,25 @@ fn process(
             Continue => {
                 order = clone(stepped.order)
             },
-            Done(take outcome) => return Ok(take outcome),
-            Fresh(take ask) => return schedule_renewal(mut ctx, run, minted.jitter, take ask, true),
+            Done(take outcome) => {
+                let why = match view outcome {
+                    Retrying(..) => Some(step_cause(stepped)),
+                    Issued(..)
+                        | Held(..)
+                        | Waiting(..)
+                        | Unconfigured
+                        | Gone
+                        | Superseded
+                        | Doubtful
+                        | Stale
+                        | Stopped => None,
+                }
+                return Ok(RunResult(outcome: take outcome, cause: take why))
+            },
+            Fresh(take ask) => {
+                let outcome = schedule_renewal(mut ctx, run, minted.jitter, take ask, true)?
+                return Ok(RunResult(outcome: take outcome, cause: None))
+            },
         }
     }
 }
@@ -2623,11 +2881,19 @@ fn renew(
         map.insert(mut allowed, index, seed_copy(g.seed))
     }
     let Renew(name: take name, seq: seq) = take arg
+    let log_name = clone(name)
+    let errors = g.seed.errors
     let run = Run(name: take name, seq: seq, config: clone(g.seed.config), held: newest(g.seed))
     match runner.steps.run(g.context, take allowed, take run, process) {
-        Ok(take outcome) => Ok(take outcome),
+        Ok(RunResult(outcome: take outcome, cause: take cause)) => {
+            log_renew(errors, log_name, outcome, cause)
+            Ok(take outcome)
+        },
         Error(StaleAttempt) => Ok(Stale),
-        Error(InDoubt(_)) => Ok(Doubtful),
+        Error(InDoubt(_)) => {
+            log_renew(errors, log_name, Doubtful, None)
+            Ok(Doubtful)
+        },
         Error(runner.steps.Callback(..) | runner.steps.Cancelled | runner.steps.Cap) => Ok(Stopped),
     }
 }
